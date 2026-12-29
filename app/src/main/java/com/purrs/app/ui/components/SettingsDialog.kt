@@ -34,6 +34,7 @@ import com.purrs.app.ui.theme.PurrsThemeTokens
 fun SettingsDialog(
     preferences: UserPreferences,
     activeSender: String,
+    serverRoomId: String,
     roomHashPrefix: String,
     connectionStatus: String,
     onDismiss: () -> Unit,
@@ -147,11 +148,18 @@ fun SettingsDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "${PurrsConstants.senderInitial(activeSender)} · #$roomHashPrefix · $connectionStatus",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${PurrsConstants.senderInitial(activeSender)} · $connectionStatus",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.text,
+                    )
+                    Text(
+                        text = "Room ${serverRoomId.take(8).ifEmpty { "—" }} · Hash #$roomHashPrefix",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                    )
+                }
                 FlatChipButton(
                     label = "Sync",
                     primary = false,

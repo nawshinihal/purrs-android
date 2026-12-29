@@ -12,6 +12,11 @@ import java.io.IOException
 import java.net.URLEncoder
 import javax.crypto.SecretKey
 
+private fun JSONObject.optNonNullString(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    return optString(key, "").takeIf { it.isNotEmpty() }
+}
+
 class PurrsApiClient(
     private val baseUrl: String,
     private val httpClient: OkHttpClient,
@@ -36,7 +41,9 @@ class PurrsApiClient(
             val rawBody = res.body?.string().orEmpty()
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
             if (!res.isSuccessful) {
-                throw IOException(json.optString("error", "Unable to open room (${res.code})"))
+                val serverErr = json.optNonNullString("error")
+                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Unable to open room"
+                throw IOException(msg)
             }
 
             val room = json.optJSONObject("room") ?: JSONObject()
@@ -47,10 +54,17 @@ class PurrsApiClient(
 
             val rawMessages = json.optJSONArray("messages")
             val messages = ArrayList<ChatMessage>(rawMessages?.length() ?: 0)
+            var decryptErrorCount = 0
+            var lastDecryptError: String? = null
             if (rawMessages != null) {
                 for (i in 0 until rawMessages.length()) {
                     val item = rawMessages.optJSONObject(i) ?: continue
-                    messages.add(decodeServerMessage(item, encryptionKey))
+                    val decoded = decodeServerMessage(item, encryptionKey)
+                    if (decoded.decryptError != null) {
+                        decryptErrorCount += 1
+                        lastDecryptError = decoded.decryptError
+                    }
+                    messages.add(decoded)
                 }
             }
 
@@ -64,12 +78,14 @@ class PurrsApiClient(
             }
 
             RoomSnapshot(
-                roomId = room.optString("id", ""),
+                roomId = room.optNonNullString("id") ?: "",
                 otherLastSeen = receipts?.optLong(other, 0L) ?: 0L,
                 otherOnline = online?.optBoolean(other, false) ?: false,
                 otherPresenceLastSeen = lastSeen?.optLong(other, 0L) ?: 0L,
                 messages = messages,
                 stickers = stickers,
+                decryptErrorCount = decryptErrorCount,
+                lastDecryptError = lastDecryptError,
             )
         }
     }
@@ -88,9 +104,11 @@ class PurrsApiClient(
         httpClient.newCall(req).execute().use { res ->
             val rawBody = res.body?.string().orEmpty()
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
-            val mediaKey = json.optString("media_key", "")
-            if (!res.isSuccessful || mediaKey.isEmpty()) {
-                throw IOException(json.optString("error", "Media upload failed (${res.code})"))
+            val mediaKey = json.optNonNullString("media_key")
+            if (!res.isSuccessful || mediaKey == null) {
+                val serverErr = json.optNonNullString("error")
+                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Media upload failed"
+                throw IOException(msg)
             }
             mediaKey
         }
@@ -111,9 +129,9 @@ class PurrsApiClient(
 
         httpClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
-                throw IOException("Media fetch failed (${res.code})")
+                throw IOException("HTTP ${res.code}: Media fetch failed")
             }
-            res.body?.bytes() ?: throw IOException("Empty media body")
+            res.body?.bytes() ?: throw IOException("HTTP ${res.code}: Empty media body")
         }
     }
 
@@ -142,7 +160,8 @@ class PurrsApiClient(
             if (!res.isSuccessful) {
                 val rawBody = res.body?.string().orEmpty()
                 val json = runCatching { JSONObject(rawBody) }.getOrNull()
-                throw IOException(json?.optString("error") ?: "Unable to save sticker")
+                val serverErr = json?.optNonNullString("error")
+                throw IOException(if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Unable to save sticker")
             }
         }
     }
@@ -156,7 +175,7 @@ class PurrsApiClient(
 
         httpClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
-                throw IOException("Unable to delete sticker (${res.code})")
+                throw IOException("HTTP ${res.code}: Unable to delete sticker")
             }
         }
     }
@@ -171,17 +190,12 @@ class PurrsApiClient(
 
         httpClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
-                throw IOException("Unable to clear room (${res.code})")
+                throw IOException("HTTP ${res.code}: Unable to clear room")
             }
         }
     }
 
     companion object {
-        private fun JSONObject.optNonNullString(key: String): String? {
-            if (!has(key) || isNull(key)) return null
-            return optString(key, "").takeIf { it.isNotEmpty() }
-        }
-
         fun decodeServerMessage(raw: JSONObject, key: SecretKey): ChatMessage {
             val mediaKey = raw.optNonNullString("media_key")
             val ciphertext = raw.optNonNullString("ciphertext") ?: ""
@@ -189,12 +203,14 @@ class PurrsApiClient(
 
             var text = ""
             var replyTo: ReplySnapshot? = null
+            var decryptError: String? = null
 
             if (mediaKey != null) {
                 replyTo = PurrsCrypto.decodeMediaReplyMetadata(ciphertext, key)
             } else if (ciphertext.isNotEmpty() && iv.isNotEmpty()) {
-                val plain = PurrsCrypto.decryptStringParts(ciphertext, iv, key)
-                val decoded = PurrsCrypto.decodePlainPayload(plain)
+                val dec = PurrsCrypto.decryptStringPartsWithError(ciphertext, iv, key)
+                decryptError = dec.error
+                val decoded = PurrsCrypto.decodePlainPayload(dec.plainText)
                 text = decoded.text
                 replyTo = decoded.replyTo
             }
@@ -229,6 +245,7 @@ class PurrsApiClient(
                 ts = if (raw.isNull("ts")) System.currentTimeMillis() else raw.optLong("ts", System.currentTimeMillis()),
                 edited = edited,
                 isOptimistic = false,
+                decryptError = decryptError,
             )
         }
 

@@ -23,6 +23,7 @@ data class ChatMessage(
     val edited: Boolean = false,
     val isOptimistic: Boolean = false,
     val localMediaPath: String? = null,
+    val decryptError: String? = null,
 )
 
 data class SavedSticker(
@@ -34,6 +35,7 @@ data class SavedSticker(
     val createdAt: Long = 0L,
     val isOptimistic: Boolean = false,
     val localMediaPath: String? = null,
+    val decryptError: String? = null,
 )
 
 data class RoomSnapshot(
@@ -43,6 +45,8 @@ data class RoomSnapshot(
     val otherPresenceLastSeen: Long,
     val messages: List<ChatMessage>,
     val stickers: List<SavedSticker>,
+    val decryptErrorCount: Int = 0,
+    val lastDecryptError: String? = null,
 )
 
 data class ActiveSession(

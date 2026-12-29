@@ -423,6 +423,7 @@ fun ChatScreen(
         SettingsDialog(
             preferences = state.preferences,
             activeSender = state.activeSender,
+            serverRoomId = state.serverRoomId,
             roomHashPrefix = state.roomHashPrefix,
             connectionStatus = state.connectionStatus,
             onDismiss = { showSettings = false },

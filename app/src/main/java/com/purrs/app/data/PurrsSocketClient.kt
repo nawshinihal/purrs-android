@@ -26,6 +26,7 @@ sealed interface PurrsSocketEvent {
         val lastSeen: Map<String, Long>,
     ) : PurrsSocketEvent
     data class JoinFailed(val message: String) : PurrsSocketEvent
+    data class ProtocolError(val message: String) : PurrsSocketEvent
     data class PresenceUpdate(
         val online: Map<String, Boolean>,
         val lastSeen: Map<String, Long>,
@@ -80,7 +81,7 @@ class PurrsSocketClient(
         isRoomJoined = false
 
         val options = IO.Options().apply {
-            path = "/socket.io/"
+            path = "/socket.io"
             transports = arrayOf("websocket", "polling")
             forceNew = true
             multiplex = false
@@ -160,7 +161,11 @@ class PurrsSocketClient(
         }
 
         s.on("send_message") { args ->
-            val obj = args.firstJsonObject() ?: return@on
+            val obj = args.firstJsonObject()
+            if (obj == null) {
+                _events.tryEmit(PurrsSocketEvent.ProtocolError("Malformed send_message event from server"))
+                return@on
+            }
             _events.tryEmit(PurrsSocketEvent.MessageReceived(obj))
         }
 

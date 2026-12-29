@@ -186,6 +186,7 @@ private fun SecretCodeStep(
                         cursorBrush = SolidColor(colors.accent),
                         visualTransformation = if (showCode) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
                             keyboardType = KeyboardType.Password,
                             autoCorrectEnabled = false,
                             imeAction = ImeAction.Next,

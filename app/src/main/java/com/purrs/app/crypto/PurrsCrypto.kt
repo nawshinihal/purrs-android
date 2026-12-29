@@ -28,6 +28,11 @@ data class DecodedPayload(
     val replyTo: ReplySnapshot?,
 )
 
+data class DecryptStringResult(
+    val plainText: String,
+    val error: String? = null,
+)
+
 /**
  * 100% protocol-compatible with Purrs Web Crypto implementation:
  * - Room hash: lowercase hex SHA-256(secretCode)
@@ -82,19 +87,28 @@ object PurrsCrypto {
         )
     }
 
-    fun decryptStringParts(ciphertext: String?, iv: String?, key: SecretKey?): String {
-        if (ciphertext.isNullOrEmpty() || iv.isNullOrEmpty()) return ""
-        if (key == null) return UNABLE_TO_DECRYPT
+    fun decryptStringPartsWithError(ciphertext: String?, iv: String?, key: SecretKey?): DecryptStringResult {
+        if (ciphertext.isNullOrEmpty() || iv.isNullOrEmpty()) {
+            return DecryptStringResult(plainText = "", error = null)
+        }
+        if (key == null) {
+            return DecryptStringResult(plainText = UNABLE_TO_DECRYPT, error = "Encryption key not initialized")
+        }
         return try {
             val ivBytes = Base64.decode(iv, Base64.DEFAULT)
             val cipherBytes = Base64.decode(ciphertext, Base64.DEFAULT)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, ivBytes))
             val plainBytes = cipher.doFinal(cipherBytes)
-            String(plainBytes, Charsets.UTF_8)
-        } catch (_: Exception) {
-            UNABLE_TO_DECRYPT
+            DecryptStringResult(plainText = String(plainBytes, Charsets.UTF_8), error = null)
+        } catch (e: Exception) {
+            val reason = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
+            DecryptStringResult(plainText = UNABLE_TO_DECRYPT, error = reason)
         }
+    }
+
+    fun decryptStringParts(ciphertext: String?, iv: String?, key: SecretKey?): String {
+        return decryptStringPartsWithError(ciphertext, iv, key).plainText
     }
 
     fun encryptBinaryBytes(plainBytes: ByteArray, key: SecretKey): EncryptedBinary {

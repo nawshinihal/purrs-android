@@ -54,6 +54,7 @@ data class PurrsUiState(
     val gateShakeNonce: Int = 0,
     // Chat state
     val activeSender: String = "me",
+    val serverRoomId: String = "",
     val roomHashPrefix: String = "",
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
@@ -265,6 +266,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 isAuthenticated = true,
                 isUnlocking = false,
                 activeSender = session.activeSender,
+                serverRoomId = "",
                 roomHashPrefix = session.roomHash.take(8),
                 isLoadingRoom = true,
                 roomError = null,
@@ -299,11 +301,17 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isLoadingRoom = false,
                         roomError = null,
+                        serverRoomId = snapshot.roomId,
                         otherReadTs = snapshot.otherLastSeen,
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = snapshot.otherPresenceLastSeen,
                         messages = snapshot.messages.sortedBy { m -> m.ts },
                         savedStickers = snapshot.stickers,
+                    )
+                }
+                if (snapshot.decryptErrorCount > 0) {
+                    showErrorToast(
+                        "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
                     )
                 }
                 socketClient.connect(session.roomHash, session.activeSender)
@@ -331,10 +339,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val session = activeSession ?: return
         showToast("Syncing room…")
         socketClient.connect(session.roomHash, session.activeSender)
-        syncRoomFromServer(showErrorOnFailure = true)
+        syncRoomFromServer(showStatusOnSuccess = true)
     }
 
-    private fun syncRoomFromServer(showErrorOnFailure: Boolean = false) {
+    private fun syncRoomFromServer(showStatusOnSuccess: Boolean = false) {
         val session = activeSession ?: return
         syncJob?.cancel()
         syncJob = viewModelScope.launch {
@@ -368,6 +376,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     } + inFlightOptimistic).sortedBy { it.ts }
 
                     state.copy(
+                        serverRoomId = snapshot.roomId.ifEmpty { state.serverRoomId },
                         otherReadTs = maxOf(state.otherReadTs, snapshot.otherLastSeen),
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = maxOf(state.otherPresenceLastSeen, snapshot.otherPresenceLastSeen),
@@ -375,11 +384,17 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         savedStickers = snapshot.stickers,
                     )
                 }
+                if (snapshot.decryptErrorCount > 0) {
+                    showErrorToast(
+                        "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
+                    )
+                } else if (showStatusOnSuccess) {
+                    val roomTag = snapshot.roomId.take(8).ifEmpty { session.roomHash.take(8) }
+                    showToast("Synced room #$roomTag · ${snapshot.messages.size} msgs")
+                }
                 markRoomAsSeen()
             } catch (t: Throwable) {
-                if (showErrorOnFailure) {
-                    showErrorToast(t.message ?: "Unable to sync room")
-                }
+                showErrorToast("Fetch failed: ${t.message ?: "Network error"}")
             }
         }
     }
@@ -408,7 +423,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val session = activeSession ?: return
         if (foreground) {
             socketClient.ensureConnected(session.roomHash, session.activeSender)
-            syncRoomFromServer(showErrorOnFailure = false)
+            syncRoomFromServer(showStatusOnSuccess = false)
             markRoomAsSeen()
         } else {
             setLocalTyping(false)
@@ -423,162 +438,180 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 val session = activeSession ?: return@collect
                 val other = PurrsConstants.otherSender(session.activeSender)
 
-                when (event) {
-                    PurrsSocketEvent.TransportConnected -> {
-                        // Do NOT turn dot green until join_room is ACKed ok:true
-                        _uiState.update {
-                            it.copy(
-                                isConnected = false,
-                                connectionStatus = "Joining room…",
-                            )
+                try {
+                    when (event) {
+                        PurrsSocketEvent.TransportConnected -> {
+                            // Do NOT turn dot green until join_room is ACKed ok:true
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    connectionStatus = "Joining room…",
+                                )
+                            }
                         }
-                    }
 
-                    is PurrsSocketEvent.Disconnected -> {
-                        _uiState.update {
-                            it.copy(
-                                isConnected = false,
-                                connectionStatus = "Reconnecting…",
-                                otherIsTyping = false,
-                            )
+                        is PurrsSocketEvent.Disconnected -> {
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    connectionStatus = "Reconnecting…",
+                                    otherIsTyping = false,
+                                )
+                            }
                         }
-                    }
 
-                    is PurrsSocketEvent.ConnectError -> {
-                        _uiState.update {
-                            it.copy(
-                                isConnected = false,
-                                connectionStatus = "Connection error",
-                            )
+                        is PurrsSocketEvent.ConnectError -> {
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    connectionStatus = "Connection error",
+                                )
+                            }
+                            showErrorToast("Socket error: ${event.message}")
                         }
-                        showErrorToast("Socket error: ${event.message}")
-                    }
 
-                    is PurrsSocketEvent.JoinFailed -> {
-                        _uiState.update {
-                            it.copy(
-                                isConnected = false,
-                                connectionStatus = "Join failed",
-                            )
+                        is PurrsSocketEvent.JoinFailed -> {
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    connectionStatus = "Join failed",
+                                )
+                            }
+                            showErrorToast("Room join error: ${event.message}")
                         }
-                        showErrorToast(event.message)
-                    }
 
-                    is PurrsSocketEvent.JoinedRoom -> {
-                        val isReconnect = hasCompletedInitialJoin
-                        hasCompletedInitialJoin = true
-                        _uiState.update { state ->
-                            state.copy(
-                                isConnected = true,
-                                connectionStatus = "Connected",
-                                otherOnline = event.online[other] ?: state.otherOnline,
-                                otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
-                            )
+                        is PurrsSocketEvent.ProtocolError -> {
+                            showErrorToast("Socket error: ${event.message}")
                         }
-                        if (isReconnect) {
-                            // Catch up on any messages sent while disconnected
-                            syncRoomFromServer(showErrorOnFailure = false)
-                        }
-                        markRoomAsSeen()
-                    }
 
-                    is PurrsSocketEvent.PresenceUpdate -> {
-                        _uiState.update { state ->
-                            state.copy(
-                                otherOnline = event.online[other] ?: state.otherOnline,
-                                otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
-                            )
-                        }
-                    }
-
-                    is PurrsSocketEvent.Typing -> {
-                        if (event.sender == other) {
-                            _uiState.update { it.copy(otherIsTyping = event.isTyping) }
-                        }
-                    }
-
-                    is PurrsSocketEvent.Seen -> {
-                        if (event.sender == other && event.ts > 0L) {
+                        is PurrsSocketEvent.JoinedRoom -> {
+                            val isReconnect = hasCompletedInitialJoin
+                            hasCompletedInitialJoin = true
+                            val prevRoomId = _uiState.value.serverRoomId
+                            if (prevRoomId.isNotEmpty() && event.roomId.isNotEmpty() && prevRoomId != event.roomId) {
+                                showErrorToast("Room ID mismatch: REST=$prevRoomId vs WS=${event.roomId}")
+                            }
                             _uiState.update { state ->
-                                state.copy(otherReadTs = maxOf(state.otherReadTs, event.ts))
+                                state.copy(
+                                    serverRoomId = event.roomId.ifEmpty { state.serverRoomId },
+                                    isConnected = true,
+                                    connectionStatus = "Connected",
+                                    otherOnline = event.online[other] ?: state.otherOnline,
+                                    otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
+                                )
+                            }
+                            if (isReconnect) {
+                                syncRoomFromServer(showStatusOnSuccess = false)
+                            }
+                            markRoomAsSeen()
+                        }
+
+                        is PurrsSocketEvent.PresenceUpdate -> {
+                            _uiState.update { state ->
+                                state.copy(
+                                    otherOnline = event.online[other] ?: state.otherOnline,
+                                    otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
+                                )
                             }
                         }
-                    }
 
-                    is PurrsSocketEvent.PurrShake -> {
-                        if (event.by != session.activeSender) {
-                            _uiState.update { it.copy(purrShakeNonce = it.purrShakeNonce + 1) }
+                        is PurrsSocketEvent.Typing -> {
+                            if (event.sender == other) {
+                                _uiState.update { it.copy(otherIsTyping = event.isTyping) }
+                            }
                         }
-                    }
 
-                    is PurrsSocketEvent.MessageReceived -> {
-                        val decoded = withContext(Dispatchers.Default) {
-                            PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
-                        }
-                        if (activeSession?.roomHash != session.roomHash) return@collect
-                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
-                        markRoomAsSeen()
-                    }
-
-                    is PurrsSocketEvent.MessageEdited -> {
-                        val decoded = withContext(Dispatchers.Default) {
-                            PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
-                        }
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map { m ->
-                                    if (m.id == decoded.id) decoded.copy(localMediaPath = m.localMediaPath) else m
+                        is PurrsSocketEvent.Seen -> {
+                            if (event.sender == other && event.ts > 0L) {
+                                _uiState.update { state ->
+                                    state.copy(otherReadTs = maxOf(state.otherReadTs, event.ts))
                                 }
-                            )
+                            }
                         }
-                    }
 
-                    is PurrsSocketEvent.MessageUnsent -> {
-                        if (voicePlayback.value.activeMessageId == event.id) {
+                        is PurrsSocketEvent.PurrShake -> {
+                            if (event.by != session.activeSender) {
+                                _uiState.update { it.copy(purrShakeNonce = it.purrShakeNonce + 1) }
+                            }
+                        }
+
+                        is PurrsSocketEvent.MessageReceived -> {
+                            val decoded = withContext(Dispatchers.Default) {
+                                PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
+                            }
+                            if (activeSession?.roomHash != session.roomHash) return@collect
+                            if (decoded.decryptError != null) {
+                                showErrorToast("Decrypt failed: ${decoded.decryptError}")
+                            }
+                            reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
+                            markRoomAsSeen()
+                        }
+
+                        is PurrsSocketEvent.MessageEdited -> {
+                            val decoded = withContext(Dispatchers.Default) {
+                                PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
+                            }
+                            if (decoded.decryptError != null) {
+                                showErrorToast("Decrypt failed: ${decoded.decryptError}")
+                            }
+                            _uiState.update { state ->
+                                state.copy(
+                                    messages = state.messages.map { m ->
+                                        if (m.id == decoded.id) decoded.copy(localMediaPath = m.localMediaPath) else m
+                                    }
+                                )
+                            }
+                        }
+
+                        is PurrsSocketEvent.MessageUnsent -> {
+                            if (voicePlayback.value.activeMessageId == event.id) {
+                                voicePlayer.stop()
+                            }
+                            _uiState.update { state ->
+                                state.copy(messages = state.messages.filterNot { it.id == event.id })
+                            }
+                        }
+
+                        is PurrsSocketEvent.ReactionUpdated -> {
+                            _uiState.update { state ->
+                                state.copy(
+                                    messages = state.messages.map { m ->
+                                        if (m.id == event.id) m.copy(reactions = event.reactions) else m
+                                    }
+                                )
+                            }
+                        }
+
+                        is PurrsSocketEvent.StickerCreated -> {
+                            val parsed = PurrsApiClient.parseSavedSticker(event.raw)
+                            _uiState.update { state ->
+                                val filtered = state.savedStickers.filterNot {
+                                    it.id == parsed.id || (it.isOptimistic && it.mediaKey == parsed.mediaKey)
+                                }
+                                state.copy(savedStickers = listOf(parsed) + filtered)
+                            }
+                        }
+
+                        is PurrsSocketEvent.StickerDeleted -> {
+                            _uiState.update { state ->
+                                state.copy(savedStickers = state.savedStickers.filterNot { it.id == event.id })
+                            }
+                        }
+
+                        PurrsSocketEvent.RoomCleared -> {
                             voicePlayer.stop()
-                        }
-                        _uiState.update { state ->
-                            state.copy(messages = state.messages.filterNot { it.id == event.id })
-                        }
-                    }
-
-                    is PurrsSocketEvent.ReactionUpdated -> {
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = state.messages.map { m ->
-                                    if (m.id == event.id) m.copy(reactions = event.reactions) else m
-                                }
-                            )
-                        }
-                    }
-
-                    is PurrsSocketEvent.StickerCreated -> {
-                        val parsed = PurrsApiClient.parseSavedSticker(event.raw)
-                        _uiState.update { state ->
-                            val filtered = state.savedStickers.filterNot {
-                                it.id == parsed.id || (it.isOptimistic && it.mediaKey == parsed.mediaKey)
+                            _uiState.update {
+                                it.copy(
+                                    messages = emptyList(),
+                                    replyTarget = null,
+                                    editTarget = null,
+                                    otherIsTyping = false,
+                                )
                             }
-                            state.copy(savedStickers = listOf(parsed) + filtered)
                         }
                     }
-
-                    is PurrsSocketEvent.StickerDeleted -> {
-                        _uiState.update { state ->
-                            state.copy(savedStickers = state.savedStickers.filterNot { it.id == event.id })
-                        }
-                    }
-
-                    PurrsSocketEvent.RoomCleared -> {
-                        voicePlayer.stop()
-                        _uiState.update {
-                            it.copy(
-                                messages = emptyList(),
-                                replyTarget = null,
-                                editTarget = null,
-                                otherIsTyping = false,
-                            )
-                        }
-                    }
+                } catch (t: Throwable) {
+                    showErrorToast("Socket handler error: ${t.message ?: t.javaClass.simpleName}")
                 }
             }
         }
@@ -693,20 +726,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         setLocalTyping(false)
 
-        // Handle editing an existing text message
+        // Handle editing an existing text message (only apply after server ACK)
         val editMsg = state.editTarget
         if (editMsg != null) {
-            val previousText = editMsg.text
-            val previousEdited = editMsg.edited
-            _uiState.update {
-                it.copy(
-                    draftText = "",
-                    editTarget = null,
-                    messages = it.messages.map { m ->
-                        if (m.id == editMsg.id) m.copy(text = trimmed, edited = true) else m
-                    },
-                )
-            }
+            _uiState.update { it.copy(draftText = "", editTarget = null) }
             viewModelScope.launch {
                 try {
                     val enc = withContext(Dispatchers.Default) {
@@ -716,24 +739,23 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     val result = socketClient.emitEditMessage(editMsg.id, enc.ciphertext, enc.iv)
-                    result.onFailure { err ->
-                        _uiState.update { s ->
-                            s.copy(
-                                messages = s.messages.map { m ->
-                                    if (m.id == editMsg.id) m.copy(text = previousText, edited = previousEdited) else m
-                                }
-                            )
-                        }
-                        showErrorToast(err.message ?: "Unable to save edit")
-                    }
-                } catch (t: Throwable) {
-                    _uiState.update { s ->
-                        s.copy(
-                            messages = s.messages.map { m ->
-                                if (m.id == editMsg.id) m.copy(text = previousText, edited = previousEdited) else m
+                    result.fold(
+                        onSuccess = {
+                            _uiState.update { s ->
+                                s.copy(
+                                    messages = s.messages.map { m ->
+                                        if (m.id == editMsg.id) m.copy(text = trimmed, edited = true) else m
+                                    }
+                                )
                             }
-                        )
-                    }
+                        },
+                        onFailure = { err ->
+                            _uiState.update { s -> s.copy(editTarget = editMsg, draftText = trimmed) }
+                            showErrorToast(err.message ?: "Unable to save edit")
+                        },
+                    )
+                } catch (t: Throwable) {
+                    _uiState.update { s -> s.copy(editTarget = editMsg, draftText = trimmed) }
                     showErrorToast(t.message ?: "Unable to save edit")
                 }
             }
@@ -1204,24 +1226,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             showErrorToast("Not connected to room — unable to react")
             return
         }
-
-        _uiState.update { state ->
-            state.copy(
-                messages = state.messages.map { m ->
-                    if (m.id == messageId) {
-                        val nextMap = m.reactions.toMutableMap()
-                        if (nextReaction == null) {
-                            nextMap.remove(session.activeSender)
-                        } else {
-                            nextMap[session.activeSender] = nextReaction
-                        }
-                        m.copy(reactions = nextMap)
-                    } else {
-                        m
-                    }
-                }
-            )
-        }
+        // Wait for server reaction_update broadcast to confirm state
     }
 
     fun unsendMessage(messageId: String) {
