@@ -1,0 +1,392 @@
+package com.purrs.app.ui.screens
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.purrs.app.ui.theme.PurrsThemeTokens
+import com.purrs.app.ui.viewmodel.GateStep
+import com.purrs.app.ui.viewmodel.PurrsUiState
+import kotlin.math.roundToInt
+
+@Composable
+fun GateScreen(
+    state: PurrsUiState,
+    onSecretCodeChanged: (String) -> Unit,
+    onSubmitSecretCode: () -> Unit,
+    onInitialChanged: (String) -> Unit,
+    onStayLoggedInChanged: (Boolean) -> Unit,
+    onSubmitInitial: () -> Unit,
+    onBackToCode: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val shakeOffset = remember { Animatable(0f) }
+
+    LaunchedEffect(state.gateShakeNonce) {
+        if (state.gateShakeNonce > 0) {
+            for (target in listOf(-10f, 10f, -6f, 6f, 0f)) {
+                shakeOffset.animateTo(target, animationSpec = tween(durationMillis = 48))
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .systemBarsPadding()
+            .imePadding()
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 340.dp)
+                .fillMaxWidth()
+                .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state.gateStep == GateStep.CODE) {
+                SecretCodeStep(
+                    code = state.secretCodeInput,
+                    isUnlocking = state.isUnlocking,
+                    error = state.gateError,
+                    onCodeChanged = onSecretCodeChanged,
+                    onSubmit = onSubmitSecretCode,
+                )
+            } else {
+                InitialStep(
+                    initial = state.initialInput,
+                    stayLoggedIn = state.stayLoggedIn,
+                    error = state.gateError,
+                    onInitialChanged = onInitialChanged,
+                    onStayLoggedInChanged = onStayLoggedInChanged,
+                    onSubmit = onSubmitInitial,
+                    onBack = onBackToCode,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecretCodeStep(
+    code: String,
+    isUnlocking: Boolean,
+    error: String?,
+    onCodeChanged: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    var showCode by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+
+    Text(
+        text = "Secret Code",
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+        ),
+        color = colors.textMuted,
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(46.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surface)
+                .border(
+                    width = 1.dp,
+                    color = if (focused) colors.accent else colors.borderStrong,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .padding(start = 14.dp, end = 4.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (code.isEmpty()) {
+                        Text(
+                            text = "Enter secret code",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.placeholder,
+                        )
+                    }
+                    BasicTextField(
+                        value = code,
+                        onValueChange = onCodeChanged,
+                        enabled = !isUnlocking,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
+                        cursorBrush = SolidColor(colors.accent),
+                        visualTransformation = if (showCode) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { onSubmit() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focused = it.isFocused },
+                    )
+                }
+
+                IconButton(
+                    onClick = { showCode = !showCode },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showCode) "Hide code" else "Show code",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = onSubmit,
+            enabled = !isUnlocking && code.isNotBlank(),
+            shape = RoundedCornerShape(8.dp),
+            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accent,
+                contentColor = colors.accentFg,
+                disabledContainerColor = colors.borderStrong,
+                disabledContentColor = colors.surface,
+            ),
+            modifier = Modifier.height(46.dp),
+        ) {
+            if (isUnlocking) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accentFg,
+                )
+            } else {
+                Text(
+                    text = "Open",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+                )
+            }
+        }
+    }
+
+    if (!error.isNullOrEmpty()) {
+        Text(
+            text = error,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.error,
+        )
+    }
+}
+
+@Composable
+private fun InitialStep(
+    initial: String,
+    stayLoggedIn: Boolean,
+    error: String?,
+    onInitialChanged: (String) -> Unit,
+    onStayLoggedInChanged: (Boolean) -> Unit,
+    onSubmit: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    var focused by remember { mutableStateOf(false) }
+
+    Text(
+        text = "Initial",
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+        ),
+        color = colors.textMuted,
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(46.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surface)
+                .border(
+                    width = 1.dp,
+                    color = if (focused) colors.accent else colors.borderStrong,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (initial.isEmpty()) {
+                Text(
+                    text = "T / H",
+                    style = MaterialTheme.typography.bodyLarge.copy(letterSpacing = 1.5.sp),
+                    color = colors.placeholder,
+                )
+            }
+            BasicTextField(
+                value = initial,
+                onValueChange = onInitialChanged,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = colors.text,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    letterSpacing = 1.5.sp,
+                ),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Go,
+                ),
+                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused },
+            )
+        }
+
+        Button(
+            onClick = onSubmit,
+            shape = RoundedCornerShape(8.dp),
+            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accent,
+                contentColor = colors.accentFg,
+            ),
+            modifier = Modifier.height(46.dp),
+        ) {
+            Text(
+                text = "Enter",
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onStayLoggedInChanged(!stayLoggedIn) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = stayLoggedIn,
+            onCheckedChange = onStayLoggedInChanged,
+            colors = CheckboxDefaults.colors(
+                checkedColor = colors.accent,
+                uncheckedColor = colors.borderStrong,
+                checkmarkColor = colors.accentFg,
+            ),
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "Stay logged in on this device",
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = colors.textMuted,
+        )
+    }
+
+    if (!error.isNullOrEmpty()) {
+        Text(
+            text = error,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.error,
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(6.dp))
+                .clickable { onBack() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = "Change code",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+        }
+    }
+}

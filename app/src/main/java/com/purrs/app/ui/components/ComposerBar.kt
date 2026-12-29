@@ -1,0 +1,413 @@
+package com.purrs.app.ui.components
+
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.ReplySnapshot
+import com.purrs.app.ui.theme.PurrsThemeTokens
+
+@Composable
+fun ComposerBar(
+    draftText: String,
+    replyTarget: ReplySnapshot?,
+    editTarget: ChatMessage?,
+    pendingImageUri: Uri?,
+    isProcessingImage: Boolean,
+    isRecordingVoice: Boolean,
+    recordingElapsedSec: Int,
+    onDraftChanged: (String) -> Unit,
+    onSendText: () -> Unit,
+    onClearReply: () -> Unit,
+    onCancelEdit: () -> Unit,
+    onPickImage: () -> Unit,
+    onClearPendingImage: () -> Unit,
+    onSendPendingImage: (asSticker: Boolean, saveToStickers: Boolean) -> Unit,
+    onOpenEmojiStickerSheet: () -> Unit,
+    onStartVoiceRecord: () -> Unit,
+    onCancelVoiceRecord: () -> Unit,
+    onSendVoiceRecord: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+        // Reply or Edit preview strip
+        if (editTarget != null) {
+            ContextStrip(
+                label = "Editing message…",
+                onClose = onCancelEdit,
+            )
+        } else if (replyTarget != null) {
+            val who = PurrsConstants.senderInitial(replyTarget.sender)
+            ContextStrip(
+                label = "Replying to $who: \"${replyTarget.text}\"",
+                onClose = onClearReply,
+            )
+        }
+
+        // Pending image preview strip (resizes to <=512x512 WebP before encrypt/upload)
+        if (pendingImageUri != null) {
+            PendingImageStrip(
+                uri = pendingImageUri,
+                onSendPhoto = { onSendPendingImage(false, false) },
+                onSendSticker = { onSendPendingImage(true, false) },
+                onSaveSticker = { onSendPendingImage(true, true) },
+                onCancel = onClearPendingImage,
+            )
+        } else if (isProcessingImage) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surfaceSubtle)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accent,
+                )
+                Text(
+                    text = "Optimizing 512px WebP & encrypting…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+            }
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+        }
+
+        if (isRecordingVoice) {
+            VoiceRecordingBar(
+                elapsedSec = recordingElapsedSec,
+                onCancel = onCancelVoiceRecord,
+                onSend = onSendVoiceRecord,
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp, max = 120.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.bg)
+                        .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (draftText.isEmpty()) {
+                        Text(
+                            text = "Write a purr...",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.placeholder,
+                        )
+                    }
+                    BasicTextField(
+                        value = draftText,
+                        onValueChange = onDraftChanged,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
+                        cursorBrush = SolidColor(colors.accent),
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                // Voice note mic button
+                IconButton(
+                    onClick = onStartVoiceRecord,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = "Record voice note",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                // Image / Sticker photo picker
+                IconButton(
+                    onClick = onPickImage,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Image,
+                        contentDescription = "Pick image or sticker",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                // Emoji & Stickers drawer
+                IconButton(
+                    onClick = onOpenEmojiStickerSheet,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SentimentSatisfiedAlt,
+                        contentDescription = "Emojis and stickers",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+
+                // Send button
+                val canSend = draftText.isNotBlank()
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) colors.accent else colors.border)
+                        .clickable(enabled = canSend, onClick = onSendText),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Send",
+                        tint = if (canSend) colors.accentFg else colors.textMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextStrip(
+    label: String,
+    onClose: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceSubtle)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .height(18.dp)
+                .background(colors.quoteBorder),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel",
+                tint = colors.textMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+    HorizontalDivider(thickness = 1.dp, color = colors.border)
+}
+
+@Composable
+private fun PendingImageStrip(
+    uri: Uri,
+    onSendPhoto: () -> Unit,
+    onSendSticker: () -> Unit,
+    onSaveSticker: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceSubtle)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AsyncImage(
+            model = uri,
+            contentDescription = "Selected image preview",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp)),
+        )
+
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FlatChipButton(
+                label = "Photo",
+                primary = true,
+                onClick = onSendPhoto,
+            )
+            FlatChipButton(
+                label = "Sticker",
+                primary = false,
+                onClick = onSendSticker,
+            )
+            FlatChipButton(
+                label = "Save",
+                primary = false,
+                onClick = onSaveSticker,
+            )
+        }
+
+        IconButton(
+            onClick = onCancel,
+            modifier = Modifier.size(30.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Cancel image",
+                tint = colors.textMuted,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+    HorizontalDivider(thickness = 1.dp, color = colors.border)
+}
+
+@Composable
+private fun VoiceRecordingBar(
+    elapsedSec: Int,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFD9534F)),
+            )
+            Text(
+                text = formatVoiceSeconds(elapsedSec),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.text,
+            )
+            Text(
+                text = "/ ${formatVoiceSeconds(PurrsConstants.MAX_VOICE_SECONDS)}",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = colors.textMuted,
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlatChipButton(label = "Cancel", primary = false, onClick = onCancel)
+            FlatChipButton(label = "Send", primary = true, onClick = onSend)
+        }
+    }
+}
+
+@Composable
+fun FlatChipButton(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PurrsThemeTokens.colors
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (primary) colors.accent else colors.surface)
+            .border(
+                width = 1.dp,
+                color = if (primary) colors.accent else colors.borderStrong,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+            color = if (primary) colors.accentFg else colors.text,
+        )
+    }
+}

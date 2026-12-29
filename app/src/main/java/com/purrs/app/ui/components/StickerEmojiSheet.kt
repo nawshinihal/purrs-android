@@ -1,0 +1,290 @@
+package com.purrs.app.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.SavedSticker
+import com.purrs.app.media.EncryptedMediaRequest
+import com.purrs.app.ui.theme.PurrsThemeTokens
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StickerEmojiSheet(
+    savedStickers: List<SavedSticker>,
+    onDismiss: () -> Unit,
+    onSelectEmoji: (String) -> Unit,
+    onSelectEmojiSticker: (String) -> Unit,
+    onSelectSavedSticker: (SavedSticker) -> Unit,
+    onDeleteSavedSticker: (SavedSticker) -> Unit,
+    onPickStickerFromGallery: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Emojis, 1 = Stickers
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SegmentedTab(
+                    label = "Emojis",
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    modifier = Modifier.weight(1f),
+                )
+                SegmentedTab(
+                    label = "Stickers",
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            if (activeTab == 0) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(7),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp),
+                ) {
+                    items(PurrsConstants.QUICK_EMOJIS) { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectEmoji(emoji) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = emoji, fontSize = 24.sp)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    // Pick image from gallery to create/send a 512px WebP sticker
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceSubtle)
+                            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                            .clickable {
+                                onDismiss()
+                                onPickStickerFromGallery()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Pick photo for 512px WebP sticker",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.text,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        items(savedStickers, key = { "saved_${it.id}" }) { sticker ->
+                            SavedStickerTile(
+                                sticker = sticker,
+                                onClick = {
+                                    onDismiss()
+                                    onSelectSavedSticker(sticker)
+                                },
+                                onDelete = { onDeleteSavedSticker(sticker) },
+                            )
+                        }
+
+                        items(PurrsConstants.EMOJI_STICKERS, key = { "emoji_$it" }) { emoji ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surfaceSubtle)
+                                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onSelectEmojiSticker(emoji)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(text = emoji, fontSize = 32.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedStickerTile(
+    sticker: SavedSticker,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = PurrsThemeTokens.colors
+    val model: Any = remember(sticker.localMediaPath, sticker.mediaKey, sticker.iv) {
+        val local = sticker.localMediaPath?.let { File(it) }?.takeIf { it.exists() }
+        local ?: EncryptedMediaRequest(
+            mediaKey = sticker.mediaKey,
+            iv = sticker.iv,
+            mimeType = sticker.mimeType,
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.surfaceSubtle)
+            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(model)
+                .crossfade(100)
+                .build(),
+            contentDescription = "Saved sticker",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.matchParentSize(),
+        )
+
+        if (!sticker.isOptimistic) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(colors.toastBg.copy(alpha = 0.78f))
+                    .clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove sticker",
+                    tint = colors.toastFg,
+                    modifier = Modifier.size(11.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentedTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PurrsThemeTokens.colors
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) colors.iconActiveBg else colors.surface)
+            .border(
+                width = 1.dp,
+                color = if (selected) colors.borderStrong else colors.border,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) colors.text else colors.textMuted,
+        )
+    }
+}

@@ -1,0 +1,75 @@
+package com.purrs.app
+
+import android.app.Application
+import android.os.Build
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.purrs.app.data.MediaRepository
+import com.purrs.app.data.PurrsApiClient
+import com.purrs.app.data.PurrsSocketClient
+import com.purrs.app.data.SessionStore
+import com.purrs.app.media.EncryptedMediaFetcher
+import com.purrs.app.media.EncryptedMediaKeyer
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+class PurrsApplication : Application(), ImageLoaderFactory {
+
+    lateinit var okHttpClient: OkHttpClient
+        private set
+    lateinit var apiClient: PurrsApiClient
+        private set
+    lateinit var socketClient: PurrsSocketClient
+        private set
+    lateinit var mediaRepository: MediaRepository
+        private set
+    lateinit var sessionStore: SessionStore
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        okHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+
+        apiClient = PurrsApiClient(BuildConfig.PURRS_BASE_URL, okHttpClient)
+        socketClient = PurrsSocketClient(BuildConfig.PURRS_BASE_URL, okHttpClient)
+        mediaRepository = MediaRepository(this, apiClient)
+        sessionStore = SessionStore(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient(okHttpClient)
+            .components {
+                add(EncryptedMediaKeyer())
+                add(EncryptedMediaFetcher.Factory(mediaRepository))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "purrs_coil_cache"))
+                    .maxSizeBytes(50L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(120)
+            .build()
+    }
+}

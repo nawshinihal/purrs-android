@@ -1,0 +1,423 @@
+package com.purrs.app.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.ReplySnapshot
+import com.purrs.app.media.EncryptedMediaRequest
+import com.purrs.app.media.VoicePlaybackState
+import com.purrs.app.ui.theme.PurrsThemeTokens
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MessageRow(
+    message: ChatMessage,
+    isOutgoing: Boolean,
+    isGroupedWithPrev: Boolean,
+    showMeta: Boolean,
+    isSeen: Boolean,
+    compactMode: Boolean,
+    voicePlayback: VoicePlaybackState,
+    onLongPress: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onImageClick: () -> Unit,
+    onToggleVoice: () -> Unit,
+    onSeekVoice: (Float) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val topPadding = when {
+        isGroupedWithPrev && compactMode -> 2.dp
+        isGroupedWithPrev -> 3.dp
+        compactMode -> 6.dp
+        else -> 10.dp
+    }
+
+    val isEmojiSticker = message.type == "sticker" && message.mediaKey == null && message.localMediaPath == null
+    val isImageSticker = message.type == "sticker" && (message.mediaKey != null || message.localMediaPath != null)
+    val isPhoto = message.type == "image" || message.type == "gif-mood"
+    val isVoice = message.type == "voice"
+
+    val bubbleShape = RoundedCornerShape(
+        topStart = if (!isOutgoing && isGroupedWithPrev) 6.dp else 16.dp,
+        topEnd = if (isOutgoing && isGroupedWithPrev) 6.dp else 16.dp,
+        bottomStart = 16.dp,
+        bottomEnd = 16.dp,
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = topPadding),
+        horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 292.dp)
+                .alpha(if (message.isOptimistic) 0.78f else 1f)
+                .combinedClickable(
+                    onClick = {
+                        if (isPhoto || isImageSticker) onImageClick()
+                    },
+                    onDoubleClick = onDoubleTap,
+                    onLongClick = onLongPress,
+                ),
+        ) {
+            when {
+                isEmojiSticker -> {
+                    Column(horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start) {
+                        message.replyTo?.let { reply ->
+                            ReplyQuoteBlock(reply = reply, modifier = Modifier.padding(bottom = 4.dp))
+                        }
+                        Text(
+                            text = message.text,
+                            fontSize = 46.sp,
+                            lineHeight = 52.sp,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+
+                isImageSticker -> {
+                    Column(horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start) {
+                        message.replyTo?.let { reply ->
+                            ReplyQuoteBlock(reply = reply, modifier = Modifier.padding(bottom = 4.dp))
+                        }
+                        EncryptedAsyncMedia(
+                            message = message,
+                            contentDescription = "Sticker",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(152.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+                }
+
+                isPhoto -> {
+                    Column(
+                        modifier = Modifier
+                            .clip(bubbleShape)
+                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                            .padding(4.dp),
+                    ) {
+                        message.replyTo?.let { reply ->
+                            ReplyQuoteBlock(
+                                reply = reply,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                            )
+                        }
+                        EncryptedAsyncMedia(
+                            message = message,
+                            contentDescription = "Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .widthIn(min = 160.dp, max = 264.dp)
+                                .heightIn(min = 120.dp, max = 280.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+                }
+
+                isVoice -> {
+                    Column(
+                        modifier = Modifier
+                            .clip(bubbleShape)
+                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                            .padding(
+                                horizontal = if (compactMode) 10.dp else 12.dp,
+                                vertical = if (compactMode) 8.dp else 10.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        message.replyTo?.let { reply ->
+                            ReplyQuoteBlock(reply = reply)
+                        }
+                        VoiceNoteBubble(
+                            message = message,
+                            playbackState = voicePlayback,
+                            onTogglePlay = onToggleVoice,
+                            onSeek = onSeekVoice,
+                        )
+                    }
+                }
+
+                else -> {
+                    // Text message (or lightweight fallback for web-only message types)
+                    val displayText = if (message.type == "game") {
+                        "[Mini-game — open on web to play]"
+                    } else {
+                        message.text
+                    }
+                    Column(
+                        modifier = Modifier
+                            .clip(bubbleShape)
+                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                            .padding(
+                                horizontal = if (compactMode) 11.dp else 13.dp,
+                                vertical = if (compactMode) 6.dp else 8.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        message.replyTo?.let { reply ->
+                            ReplyQuoteBlock(reply = reply)
+                        }
+                        Text(
+                            text = displayText,
+                            style = if (compactMode) {
+                                MaterialTheme.typography.bodyMedium
+                            } else {
+                                MaterialTheme.typography.bodyLarge
+                            },
+                            color = if (message.type == "game") colors.textMuted else colors.text,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Reaction badges
+        if (message.reactions.isNotEmpty()) {
+            ReactionBadgeRow(
+                reactions = message.reactions,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+
+        // Compact metadata (timestamp + edited + Sent/Seen/Sending…)
+        if (showMeta || message.isOptimistic) {
+            val timeLabel = remember(message.ts) { formatMessageTime(message.ts) }
+            val statusText = when {
+                !isOutgoing -> null
+                message.isOptimistic -> "Sending…"
+                isSeen -> "Seen"
+                else -> "Sent"
+            }
+
+            Row(
+                modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = colors.textMuted,
+                )
+                if (message.edited) {
+                    Text(
+                        text = "· edited",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = colors.textMuted,
+                    )
+                }
+                if (statusText != null) {
+                    Text(
+                        text = "· $statusText",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = if (isSeen) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (isSeen) colors.statusSeen else colors.statusSent,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EncryptedAsyncMedia(
+    message: ChatMessage,
+    contentDescription: String,
+    contentScale: ContentScale,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val colors = PurrsThemeTokens.colors
+
+    val model: Any? = remember(message.localMediaPath, message.mediaKey, message.iv, message.mimeType) {
+        val local = message.localMediaPath?.let { File(it) }?.takeIf { it.exists() }
+        when {
+            local != null -> local
+            message.mediaKey != null && message.iv.isNotEmpty() -> EncryptedMediaRequest(
+                mediaKey = message.mediaKey,
+                iv = message.iv,
+                mimeType = message.mimeType,
+            )
+            else -> null
+        }
+    }
+
+    Box(
+        modifier = modifier.background(colors.surfaceSubtle),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (model != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(model)
+                    .crossfade(120)
+                    .build(),
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+        if (message.isOptimistic) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.toastBg.copy(alpha = 0.72f))
+                    .padding(6.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.toastFg,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyQuoteBlock(
+    reply: ReplySnapshot,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PurrsThemeTokens.colors
+    Row(
+        modifier = modifier
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.quoteBg)
+            .padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .fillMaxHeight()
+                .background(colors.quoteBorder),
+        )
+        Spacer(modifier = Modifier.width(7.dp))
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            Text(
+                text = PurrsConstants.senderInitial(reply.sender),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.quoteSender,
+            )
+            Text(
+                text = reply.text,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReactionBadgeRow(
+    reactions: Map<String, String>,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PurrsThemeTokens.colors
+    val grouped = remember(reactions) {
+        reactions.values
+            .mapNotNull { PurrsConstants.REACTION_EMOJI_MAP[it] }
+            .groupingBy { it }
+            .eachCount()
+    }
+    if (grouped.isEmpty()) return
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surface)
+            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(12.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        grouped.forEach { (emoji, count) ->
+            Text(
+                text = if (count > 1) "$emoji $count" else emoji,
+                fontSize = 12.sp,
+                color = colors.text,
+            )
+        }
+    }
+}
+
+@Composable
+fun DaySeparator(label: String) {
+    val colors = PurrsThemeTokens.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.surfaceSubtle)
+                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+private fun formatMessageTime(ts: Long): String {
+    val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    return fmt.format(Date(ts))
+}

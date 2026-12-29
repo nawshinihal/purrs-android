@@ -1,0 +1,825 @@
+package com.purrs.app.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.PurrsAccent
+import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.SavedSticker
+import com.purrs.app.media.VoicePlaybackState
+import com.purrs.app.ui.components.ComposerBar
+import com.purrs.app.ui.components.DaySeparator
+import com.purrs.app.ui.components.FlatChipButton
+import com.purrs.app.ui.components.ImageLightbox
+import com.purrs.app.ui.components.MessageRow
+import com.purrs.app.ui.components.SettingsDialog
+import com.purrs.app.ui.components.StickerEmojiSheet
+import com.purrs.app.ui.theme.PurrsThemeTokens
+import com.purrs.app.ui.viewmodel.PurrsUiState
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private sealed interface ChatListItem {
+    val stableKey: String
+    val itemType: String
+
+    data class DayHeader(val dayKey: String, val label: String) : ChatListItem {
+        override val stableKey: String = "day_$dayKey"
+        override val itemType: String = "day_header"
+    }
+
+    data class MessageEntry(
+        val message: ChatMessage,
+        val isGroupedWithPrev: Boolean,
+        val showMeta: Boolean,
+    ) : ChatListItem {
+        override val stableKey: String = "msg_${message.id}"
+        override val itemType: String = "msg_${message.type}"
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    state: PurrsUiState,
+    voicePlayback: VoicePlaybackState,
+    onDraftChanged: (String) -> Unit,
+    onSendText: () -> Unit,
+    onAppendEmoji: (String) -> Unit,
+    onSendEmojiSticker: (String) -> Unit,
+    onSendSavedSticker: (SavedSticker) -> Unit,
+    onDeleteSavedSticker: (SavedSticker) -> Unit,
+    onImagePicked: (android.net.Uri?) -> Unit,
+    onClearPendingImage: () -> Unit,
+    onSendPendingImage: (asSticker: Boolean, saveToStickers: Boolean) -> Unit,
+    onStartVoiceRecord: () -> Unit,
+    onCancelVoiceRecord: () -> Unit,
+    onSendVoiceRecord: () -> Unit,
+    onToggleVoicePlayback: (ChatMessage) -> Unit,
+    onSeekVoicePlayback: (ChatMessage, Float) -> Unit,
+    onReplyTo: (ChatMessage) -> Unit,
+    onClearReply: () -> Unit,
+    onEditMessage: (ChatMessage) -> Unit,
+    onCancelEdit: () -> Unit,
+    onUnsendMessage: (String) -> Unit,
+    onToggleReaction: (String, String) -> Unit,
+    onSendPurr: () -> Unit,
+    onOpenLightbox: (ChatMessage) -> Unit,
+    onCloseLightbox: () -> Unit,
+    onRetryLoad: () -> Unit,
+    onSetDarkMode: (Boolean) -> Unit,
+    onSetAccent: (PurrsAccent) -> Unit,
+    onSetCompactMode: (Boolean) -> Unit,
+    onLogout: () -> Unit,
+    onShowToast: (String) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var showEmojiSheet by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    // Subtle purr shake animation + haptic feedback
+    val shakeOffset = remember { Animatable(0f) }
+    LaunchedEffect(state.purrShakeNonce) {
+        if (state.purrShakeNonce > 0) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            for (dx in listOf(-7f, 7f, -5f, 5f, -2f, 2f, 0f)) {
+                shakeOffset.animateTo(dx, animationSpec = tween(42))
+            }
+        }
+    }
+
+    // Native Android Photo Picker (no legacy storage permissions needed)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        onImagePicked(uri)
+    }
+
+    // Audio recording permission launcher
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onStartVoiceRecord()
+        } else {
+            onShowToast("Microphone permission required")
+        }
+    }
+
+    val launchVoiceRecord = {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            onStartVoiceRecord()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val launchImagePicker = {
+        photoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    // Build reverse-ordered list for bottom-anchored LazyColumn(reverseLayout = true)
+    val reversedItems = remember(state.messages) {
+        buildReversedChatItems(state.messages)
+    }
+
+    val listState = rememberLazyListState()
+    val showJumpBottom by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 3 }
+    }
+
+    // Auto-scroll smoothly when new message arrives near bottom or user sends optimistic message
+    val latestMsgId = state.messages.lastOrNull()?.id
+    val latestIsMine = state.messages.lastOrNull()?.sender == state.activeSender
+    LaunchedEffect(latestMsgId) {
+        if (latestMsgId != null && (latestIsMine || listState.firstVisibleItemIndex <= 2)) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
+    ) {
+        // Flat minimalist header
+        ChatHeader(
+            activeSender = state.activeSender,
+            isConnected = state.isConnected,
+            otherOnline = state.otherOnline,
+            otherPresenceLastSeen = state.otherPresenceLastSeen,
+            onPurrClick = onSendPurr,
+            onSettingsClick = { showSettings = true },
+        )
+
+        // Messages stage
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            when {
+                state.isLoadingRoom -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accent,
+                        )
+                    }
+                }
+
+                state.roomError != null -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = state.roomError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.error,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        FlatChipButton(
+                            label = "Retry",
+                            primary = true,
+                            onClick = onRetryLoad,
+                        )
+                    }
+                }
+
+                reversedItems.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "No purrs yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted,
+                        )
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(
+                            items = reversedItems,
+                            key = { it.stableKey },
+                            contentType = { it.itemType },
+                        ) { entry ->
+                            when (entry) {
+                                is ChatListItem.DayHeader -> DaySeparator(label = entry.label)
+                                is ChatListItem.MessageEntry -> {
+                                    val msg = entry.message
+                                    val isOutgoing = msg.sender == state.activeSender
+                                    val isSeen = isOutgoing && !msg.isOptimistic && msg.ts <= state.otherReadTs
+                                    MessageRow(
+                                        message = msg,
+                                        isOutgoing = isOutgoing,
+                                        isGroupedWithPrev = entry.isGroupedWithPrev,
+                                        showMeta = entry.showMeta,
+                                        isSeen = isSeen,
+                                        compactMode = state.preferences.compactMode,
+                                        voicePlayback = voicePlayback,
+                                        onLongPress = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            actionTargetMessage = msg
+                                        },
+                                        onDoubleTap = {
+                                            if (!msg.isOptimistic) {
+                                                onToggleReaction(msg.id, "love")
+                                            }
+                                        },
+                                        onImageClick = { onOpenLightbox(msg) },
+                                        onToggleVoice = { onToggleVoicePlayback(msg) },
+                                        onSeekVoice = { frac -> onSeekVoicePlayback(msg, frac) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Jump to latest button
+            AnimatedVisibility(
+                visible = showJumpBottom,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .border(BorderStroke(1.dp, colors.borderStrong), CircleShape)
+                        .clickable {
+                            coroutineScope.launch { listState.animateScrollToItem(0) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = "Jump to latest",
+                        tint = colors.text,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            // Flat toast pill
+            AnimatedVisibility(
+                visible = state.toastMessage != null,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+            ) {
+                state.toastMessage?.let { text ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.toastBg)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.toastFg,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Real-time typing indicator
+        AnimatedVisibility(visible = state.otherIsTyping) {
+            TypingIndicatorRow()
+        }
+
+        // Bottom composer bar
+        ComposerBar(
+            draftText = state.draftText,
+            replyTarget = state.replyTarget,
+            editTarget = state.editTarget,
+            pendingImageUri = state.pendingImageUri,
+            isProcessingImage = state.isProcessingImage,
+            isRecordingVoice = state.isRecordingVoice,
+            recordingElapsedSec = state.recordingElapsedSec,
+            onDraftChanged = onDraftChanged,
+            onSendText = onSendText,
+            onClearReply = onClearReply,
+            onCancelEdit = onCancelEdit,
+            onPickImage = launchImagePicker,
+            onClearPendingImage = onClearPendingImage,
+            onSendPendingImage = onSendPendingImage,
+            onOpenEmojiStickerSheet = { showEmojiSheet = true },
+            onStartVoiceRecord = launchVoiceRecord,
+            onCancelVoiceRecord = onCancelVoiceRecord,
+            onSendVoiceRecord = onSendVoiceRecord,
+        )
+    }
+
+    // Emoji & Sticker Picker Bottom Sheet
+    if (showEmojiSheet) {
+        StickerEmojiSheet(
+            savedStickers = state.savedStickers,
+            onDismiss = { showEmojiSheet = false },
+            onSelectEmoji = onAppendEmoji,
+            onSelectEmojiSticker = onSendEmojiSticker,
+            onSelectSavedSticker = onSendSavedSticker,
+            onDeleteSavedSticker = onDeleteSavedSticker,
+            onPickStickerFromGallery = launchImagePicker,
+        )
+    }
+
+    // Long-press Message Actions & Quick Reactions Sheet
+    actionTargetMessage?.let { target ->
+        MessageActionSheet(
+            message = target,
+            activeSender = state.activeSender,
+            onDismiss = { actionTargetMessage = null },
+            onReact = { key ->
+                actionTargetMessage = null
+                onToggleReaction(target.id, key)
+            },
+            onReply = {
+                actionTargetMessage = null
+                onReplyTo(target)
+            },
+            onEdit = {
+                actionTargetMessage = null
+                onEditMessage(target)
+            },
+            onUnsend = {
+                actionTargetMessage = null
+                onUnsendMessage(target.id)
+            },
+        )
+    }
+
+    // Appearance & Security Settings Dialog
+    if (showSettings) {
+        SettingsDialog(
+            preferences = state.preferences,
+            onDismiss = { showSettings = false },
+            onSetDarkMode = onSetDarkMode,
+            onSetAccent = onSetAccent,
+            onSetCompactMode = onSetCompactMode,
+            onLogout = onLogout,
+        )
+    }
+
+    // Full-screen Image/Sticker Lightbox
+    state.lightboxMedia?.let { media ->
+        ImageLightbox(media = media, onDismiss = onCloseLightbox)
+    }
+}
+
+@Composable
+private fun ChatHeader(
+    activeSender: String,
+    isConnected: Boolean,
+    otherOnline: Boolean,
+    otherPresenceLastSeen: Long,
+    onPurrClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val otherInitial = PurrsConstants.senderInitial(PurrsConstants.otherSender(activeSender))
+    val presenceText = if (otherOnline) {
+        "$otherInitial online"
+    } else {
+        formatRelativeLastSeen(otherPresenceLastSeen, otherInitial)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Purrs",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceSubtle)
+                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (otherOnline) colors.statusOnline else colors.statusOffline),
+                    )
+                    Text(
+                        text = presenceText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (isConnected) colors.statusOnline else colors.statusOffline),
+                )
+
+                IconButton(
+                    onClick = onPurrClick,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pets,
+                        contentDescription = "Send a purr",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onSettingsClick,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.border)
+    }
+}
+
+@Composable
+private fun TypingIndicatorRow() {
+    val colors = PurrsThemeTokens.colors
+    val infiniteTransition = rememberInfiniteTransition(label = "typing")
+    val dot1 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse),
+        label = "d1",
+    )
+    val dot2 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(500, delayMillis = 150), RepeatMode.Reverse),
+        label = "d2",
+    )
+    val dot3 by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(500, delayMillis = 300), RepeatMode.Reverse),
+        label = "d3",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = "Typing",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+        )
+        listOf(dot1, dot2, dot3).forEach { alphaVal ->
+            Box(
+                modifier = Modifier
+                    .size(4.dp)
+                    .alpha(alphaVal)
+                    .clip(CircleShape)
+                    .background(colors.textMuted),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageActionSheet(
+    message: ChatMessage,
+    activeSender: String,
+    onDismiss: () -> Unit,
+    onReact: (String) -> Unit,
+    onReply: () -> Unit,
+    onEdit: () -> Unit,
+    onUnsend: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isMine = message.sender == activeSender
+    val myCurrentReaction = message.reactions[activeSender]
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Quick Reactions Row
+            if (!message.isOptimistic) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    PurrsConstants.REACTIONS.forEach { reaction ->
+                        val selected = myCurrentReaction == reaction.key
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) colors.iconActiveBg else colors.surfaceSubtle)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) colors.accent else colors.border,
+                                    shape = CircleShape,
+                                )
+                                .clickable { onReact(reaction.key) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = reaction.emoji, fontSize = 22.sp)
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
+            }
+
+            ActionMenuRow(
+                icon = Icons.AutoMirrored.Rounded.Reply,
+                label = "Reply",
+                tint = colors.text,
+                onClick = onReply,
+            )
+
+            if (isMine && message.type == "text" && !message.isOptimistic) {
+                ActionMenuRow(
+                    icon = Icons.Rounded.Edit,
+                    label = "Edit",
+                    tint = colors.text,
+                    onClick = onEdit,
+                )
+            }
+
+            if (isMine && !message.isOptimistic) {
+                ActionMenuRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Unsend",
+                    tint = colors.error,
+                    onClick = onUnsend,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun ActionMenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = tint,
+        )
+    }
+}
+
+private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListItem> {
+    if (messages.isEmpty()) return emptyList()
+
+    val chronological = ArrayList<ChatListItem>(messages.size + 4)
+    var lastDayKey = ""
+
+    for (i in messages.indices) {
+        val msg = messages[i]
+        val prev = messages.getOrNull(i - 1)
+        val next = messages.getOrNull(i + 1)
+
+        val dayKey = getDayKey(msg.ts)
+        if (dayKey != lastDayKey) {
+            chronological.add(ChatListItem.DayHeader(dayKey, formatDayLabel(msg.ts)))
+            lastDayKey = dayKey
+        }
+
+        val isGroupedWithPrev = prev != null &&
+            prev.sender == msg.sender &&
+            getDayKey(prev.ts) == dayKey &&
+            (msg.ts - prev.ts) in 0L..PurrsConstants.GROUP_WINDOW_MS
+
+        val isLastInGroup = next == null ||
+            next.sender != msg.sender ||
+            getDayKey(next.ts) != dayKey ||
+            (next.ts - msg.ts) > PurrsConstants.GROUP_WINDOW_MS
+
+        chronological.add(
+            ChatListItem.MessageEntry(
+                message = msg,
+                isGroupedWithPrev = isGroupedWithPrev,
+                showMeta = isLastInGroup || msg.edited || msg.isOptimistic,
+            )
+        )
+    }
+
+    return chronological.asReversed()
+}
+
+private fun getDayKey(timestamp: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
+    return "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}"
+}
+
+private fun formatDayLabel(timestamp: Long): String {
+    val now = Calendar.getInstance()
+    val target = Calendar.getInstance().apply { timeInMillis = timestamp }
+
+    val startOfToday = Calendar.getInstance().apply {
+        set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val startOfTarget = Calendar.getInstance().apply {
+        set(target.get(Calendar.YEAR), target.get(Calendar.MONTH), target.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val diffDays = ((startOfToday - startOfTarget) / 86_400_000L).toInt()
+    return when (diffDays) {
+        0 -> "Today"
+        1 -> "Yesterday"
+        else -> {
+            val pattern = if (target.get(Calendar.YEAR) == now.get(Calendar.YEAR)) "MMM d" else "MMM d, yyyy"
+            SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestamp))
+        }
+    }
+}
+
+private fun formatRelativeLastSeen(ts: Long, initial: String): String {
+    if (ts <= 0L) return "$initial offline"
+    val diffMs = (System.currentTimeMillis() - ts).coerceAtLeast(0L)
+    val diffMin = (diffMs / 60_000L).toInt()
+    if (diffMin < 1) return "$initial active just now"
+    if (diffMin < 60) return "$initial active ${diffMin}m ago"
+    val diffHr = diffMin / 60
+    if (diffHr < 24) return "$initial active ${diffHr}h ago"
+    val diffDays = diffHr / 24
+    return "$initial active ${diffDays}d ago"
+}
