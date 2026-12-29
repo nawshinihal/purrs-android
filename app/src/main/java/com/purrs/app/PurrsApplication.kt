@@ -22,6 +22,8 @@ class PurrsApplication : Application(), ImageLoaderFactory {
 
     lateinit var okHttpClient: OkHttpClient
         private set
+    lateinit var socketOkHttpClient: OkHttpClient
+        private set
     lateinit var apiClient: PurrsApiClient
         private set
     lateinit var socketClient: PurrsSocketClient
@@ -33,15 +35,26 @@ class PurrsApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+
+        // Standard REST / media OkHttpClient with bounded request timeouts
         okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+
+        // Dedicated Socket.IO OkHttpClient: readTimeout=0 prevents OkHttp from killing
+        // idle WebSocket / long-polling connections between Engine.IO heartbeats.
+        socketOkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
 
         apiClient = PurrsApiClient(BuildConfig.PURRS_BASE_URL, okHttpClient)
-        socketClient = PurrsSocketClient(BuildConfig.PURRS_BASE_URL, okHttpClient)
+        socketClient = PurrsSocketClient(BuildConfig.PURRS_BASE_URL, socketOkHttpClient)
         mediaRepository = MediaRepository(this, apiClient)
         sessionStore = SessionStore(this)
     }

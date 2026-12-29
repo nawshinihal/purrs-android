@@ -5,6 +5,7 @@ import com.purrs.app.data.ReplySnapshot
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
@@ -48,7 +49,7 @@ object PurrsCrypto {
             .digest(input.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(digest.size * 2)
         for (b in digest) {
-            sb.append(String.format("%02x", b))
+            sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xff))
         }
         return sb.toString()
     }

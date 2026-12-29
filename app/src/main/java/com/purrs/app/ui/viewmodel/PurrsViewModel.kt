@@ -54,7 +54,9 @@ data class PurrsUiState(
     val gateShakeNonce: Int = 0,
     // Chat state
     val activeSender: String = "me",
-    val isConnected: Boolean = false,
+    val roomHashPrefix: String = "",
+    val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
+    val connectionStatus: String = "Disconnected",
     val isLoadingRoom: Boolean = false,
     val roomError: String? = null,
     val otherOnline: Boolean = false,
@@ -73,6 +75,7 @@ data class PurrsUiState(
     val recordingElapsedSec: Int = 0,
     val lightboxMedia: LightboxMedia? = null,
     val toastMessage: String? = null,
+    val toastIsError: Boolean = false,
     val purrShakeNonce: Int = 0,
     val preferences: UserPreferences = UserPreferences(),
 )
@@ -100,12 +103,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingKey: SecretKey? = null
 
     private var activeSession: ActiveSession? = null
+    private var hasCompletedInitialJoin: Boolean = false
     private var isAppForeground: Boolean = true
     private var isTypingLocal: Boolean = false
     private var typingDebounceJob: Job? = null
     private var typingStopJob: Job? = null
     private var recordingTimerJob: Job? = null
     private var toastJob: Job? = null
+    private var syncJob: Job? = null
 
     init {
         observeSocketEvents()
@@ -244,13 +249,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         enterRoom(session)
     }
 
-    // ---------- Room Lifecycle ----------
+    // ---------- Room Lifecycle & Sync ----------
 
     private fun enterRoom(session: ActiveSession) {
+        syncJob?.cancel()
         socketClient.disconnect()
         voicePlayer.stop()
         voiceRecorder.cancel()
         activeSession = session
+        hasCompletedInitialJoin = false
         mediaRepository.setSession(session)
 
         _uiState.update {
@@ -258,9 +265,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 isAuthenticated = true,
                 isUnlocking = false,
                 activeSender = session.activeSender,
+                roomHashPrefix = session.roomHash.take(8),
                 isLoadingRoom = true,
                 roomError = null,
                 isConnected = false,
+                connectionStatus = "Connecting…",
                 otherOnline = false,
                 otherPresenceLastSeen = 0L,
                 otherReadTs = 0L,
@@ -300,12 +309,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 socketClient.connect(session.roomHash, session.activeSender)
             } catch (t: Throwable) {
                 if (activeSession?.roomHash != session.roomHash) return@launch
+                val err = t.message ?: "Unable to connect to Purrs."
                 _uiState.update {
                     it.copy(
                         isLoadingRoom = false,
-                        roomError = t.message ?: "Unable to connect to Purrs.",
+                        roomError = err,
+                        connectionStatus = "Error",
                     )
                 }
+                showErrorToast(err)
             }
         }
     }
@@ -315,7 +327,65 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         enterRoom(session)
     }
 
+    fun reconnectAndSync() {
+        val session = activeSession ?: return
+        showToast("Syncing room…")
+        socketClient.connect(session.roomHash, session.activeSender)
+        syncRoomFromServer(showErrorOnFailure = true)
+    }
+
+    private fun syncRoomFromServer(showErrorOnFailure: Boolean = false) {
+        val session = activeSession ?: return
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            try {
+                val snapshot = apiClient.openRoom(
+                    codeHash = session.roomHash,
+                    encryptionKey = session.encryptionKey,
+                    activeSender = session.activeSender,
+                )
+                if (activeSession?.roomHash != session.roomHash) return@launch
+
+                _uiState.update { state ->
+                    // Preserve any currently in-flight optimistic messages alongside fresh server history
+                    val serverById = snapshot.messages.associateBy { it.id }
+                    val inFlightOptimistic = state.messages.filter { opt ->
+                        opt.isOptimistic && !serverById.containsKey(opt.id) &&
+                            snapshot.messages.none { srv ->
+                                srv.sender == opt.sender && (
+                                    (opt.mediaKey != null && srv.mediaKey == opt.mediaKey) ||
+                                        (opt.mediaKey == null && srv.type == opt.type && srv.text == opt.text)
+                                    )
+                            }
+                    }
+                    val existingLocalPaths = state.messages
+                        .mapNotNull { m -> m.localMediaPath?.let { p -> m.id to p } }
+                        .toMap()
+
+                    val merged = (snapshot.messages.map { m ->
+                        val localPath = existingLocalPaths[m.id]
+                        if (localPath != null) m.copy(localMediaPath = localPath) else m
+                    } + inFlightOptimistic).sortedBy { it.ts }
+
+                    state.copy(
+                        otherReadTs = maxOf(state.otherReadTs, snapshot.otherLastSeen),
+                        otherOnline = snapshot.otherOnline,
+                        otherPresenceLastSeen = maxOf(state.otherPresenceLastSeen, snapshot.otherPresenceLastSeen),
+                        messages = merged,
+                        savedStickers = snapshot.stickers,
+                    )
+                }
+                markRoomAsSeen()
+            } catch (t: Throwable) {
+                if (showErrorOnFailure) {
+                    showErrorToast(t.message ?: "Unable to sync room")
+                }
+            }
+        }
+    }
+
     fun logout() {
+        syncJob?.cancel()
         setLocalTyping(false)
         cancelVoiceRecording()
         voicePlayer.stop()
@@ -323,6 +393,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         mediaRepository.clearCache()
         sessionStore.clearSession()
         activeSession = null
+        hasCompletedInitialJoin = false
         pendingCode = null
         pendingHash = null
         pendingKey = null
@@ -334,7 +405,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegroundChanged(foreground: Boolean) {
         isAppForeground = foreground
+        val session = activeSession ?: return
         if (foreground) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            syncRoomFromServer(showErrorOnFailure = false)
             markRoomAsSeen()
         } else {
             setLocalTyping(false)
@@ -350,20 +424,60 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 val other = PurrsConstants.otherSender(session.activeSender)
 
                 when (event) {
-                    PurrsSocketEvent.Connected -> {
-                        _uiState.update { it.copy(isConnected = true) }
+                    PurrsSocketEvent.TransportConnected -> {
+                        // Do NOT turn dot green until join_room is ACKed ok:true
+                        _uiState.update {
+                            it.copy(
+                                isConnected = false,
+                                connectionStatus = "Joining room…",
+                            )
+                        }
                     }
 
-                    PurrsSocketEvent.Disconnected -> {
-                        _uiState.update { it.copy(isConnected = false, otherIsTyping = false) }
+                    is PurrsSocketEvent.Disconnected -> {
+                        _uiState.update {
+                            it.copy(
+                                isConnected = false,
+                                connectionStatus = "Reconnecting…",
+                                otherIsTyping = false,
+                            )
+                        }
+                    }
+
+                    is PurrsSocketEvent.ConnectError -> {
+                        _uiState.update {
+                            it.copy(
+                                isConnected = false,
+                                connectionStatus = "Connection error",
+                            )
+                        }
+                        showErrorToast("Socket error: ${event.message}")
+                    }
+
+                    is PurrsSocketEvent.JoinFailed -> {
+                        _uiState.update {
+                            it.copy(
+                                isConnected = false,
+                                connectionStatus = "Join failed",
+                            )
+                        }
+                        showErrorToast(event.message)
                     }
 
                     is PurrsSocketEvent.JoinedRoom -> {
+                        val isReconnect = hasCompletedInitialJoin
+                        hasCompletedInitialJoin = true
                         _uiState.update { state ->
                             state.copy(
+                                isConnected = true,
+                                connectionStatus = "Connected",
                                 otherOnline = event.online[other] ?: state.otherOnline,
                                 otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
                             )
+                        }
+                        if (isReconnect) {
+                            // Catch up on any messages sent while disconnected
+                            syncRoomFromServer(showErrorOnFailure = false)
                         }
                         markRoomAsSeen()
                     }
@@ -402,43 +516,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
                         }
                         if (activeSession?.roomHash != session.roomHash) return@collect
-
-                        _uiState.update { state ->
-                            val updated = state.messages.toMutableList()
-                            // 1. Replace by exact server id if already present
-                            var idx = updated.indexOfFirst { it.id == decoded.id }
-                            // 2. Reconcile optimistic media message by mediaKey
-                            if (idx == -1 && decoded.mediaKey != null && decoded.sender == session.activeSender) {
-                                idx = updated.indexOfFirst { it.isOptimistic && it.mediaKey == decoded.mediaKey }
-                            }
-                            // 3. Reconcile optimistic text/emoji-sticker message
-                            if (idx == -1 && decoded.mediaKey == null && decoded.sender == session.activeSender) {
-                                idx = updated.indexOfFirst {
-                                    it.isOptimistic && it.type == decoded.type && it.text == decoded.text
-                                }
-                            }
-
-                            if (idx != -1) {
-                                val existingLocalPath = updated[idx].localMediaPath
-                                updated[idx] = decoded.copy(
-                                    localMediaPath = existingLocalPath ?: decoded.localMediaPath,
-                                    isOptimistic = false,
-                                )
-                            } else {
-                                updated.add(decoded)
-                            }
-                            updated.sortBy { it.ts }
-
-                            val nextOtherLastSeen = if (decoded.sender == other) {
-                                maxOf(state.otherPresenceLastSeen, decoded.ts)
-                            } else {
-                                state.otherPresenceLastSeen
-                            }
-                            state.copy(
-                                messages = updated,
-                                otherPresenceLastSeen = nextOtherLastSeen,
-                            )
-                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
                         markRoomAsSeen()
                     }
 
@@ -506,7 +584,56 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Composer, Optimistic Messaging, Reactions, Edits, Unsend ----------
+    private fun reconcileServerMessage(
+        decoded: ChatMessage,
+        preferredOptimisticId: String?,
+    ) {
+        val session = activeSession ?: return
+        val other = PurrsConstants.otherSender(session.activeSender)
+
+        _uiState.update { state ->
+            val updated = state.messages.toMutableList()
+            // 1. Replace by exact server id if already reconciled
+            var idx = updated.indexOfFirst { it.id == decoded.id }
+            // 2. Replace specific optimistic item from ACK
+            if (idx == -1 && preferredOptimisticId != null) {
+                idx = updated.indexOfFirst { it.id == preferredOptimisticId }
+            }
+            // 3. Reconcile optimistic media message by mediaKey
+            if (idx == -1 && decoded.mediaKey != null && decoded.sender == session.activeSender) {
+                idx = updated.indexOfFirst { it.isOptimistic && it.mediaKey == decoded.mediaKey }
+            }
+            // 4. Reconcile optimistic text/emoji-sticker message
+            if (idx == -1 && decoded.mediaKey == null && decoded.sender == session.activeSender) {
+                idx = updated.indexOfFirst {
+                    it.isOptimistic && it.type == decoded.type && it.text == decoded.text
+                }
+            }
+
+            if (idx != -1) {
+                val existingLocalPath = updated[idx].localMediaPath
+                updated[idx] = decoded.copy(
+                    localMediaPath = existingLocalPath ?: decoded.localMediaPath,
+                    isOptimistic = false,
+                )
+            } else {
+                updated.add(decoded.copy(isOptimistic = false))
+            }
+            updated.sortBy { it.ts }
+
+            val nextOtherLastSeen = if (decoded.sender == other) {
+                maxOf(state.otherPresenceLastSeen, decoded.ts)
+            } else {
+                state.otherPresenceLastSeen
+            }
+            state.copy(
+                messages = updated,
+                otherPresenceLastSeen = nextOtherLastSeen,
+            )
+        }
+    }
+
+    // ---------- Composer, Strict ACK Messaging, Reactions, Edits, Unsend ----------
 
     fun onDraftTextChanged(newText: String) {
         _uiState.update { it.copy(draftText = newText.take(4000)) }
@@ -521,7 +648,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private fun setLocalTyping(typing: Boolean) {
         typingDebounceJob?.cancel()
         typingStopJob?.cancel()
-        if (!socketClient.isConnected || activeSession == null) {
+        if (!socketClient.isReadyForRoom || activeSession == null) {
             isTypingLocal = false
             return
         }
@@ -529,7 +656,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             if (!isTypingLocal) {
                 typingDebounceJob = viewModelScope.launch {
                     delay(220L)
-                    if (!isTypingLocal && socketClient.isConnected) {
+                    if (!isTypingLocal && socketClient.isReadyForRoom) {
                         isTypingLocal = true
                         socketClient.emitTyping(true)
                     }
@@ -558,11 +685,19 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
         setLocalTyping(false)
 
         // Handle editing an existing text message
         val editMsg = state.editTarget
         if (editMsg != null) {
+            val previousText = editMsg.text
+            val previousEdited = editMsg.edited
             _uiState.update {
                 it.copy(
                     draftText = "",
@@ -580,17 +715,32 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             session.encryptionKey,
                         )
                     }
-                    socketClient.emitEditMessage(editMsg.id, enc.ciphertext, enc.iv) { err ->
-                        viewModelScope.launch { showToast(err) }
+                    val result = socketClient.emitEditMessage(editMsg.id, enc.ciphertext, enc.iv)
+                    result.onFailure { err ->
+                        _uiState.update { s ->
+                            s.copy(
+                                messages = s.messages.map { m ->
+                                    if (m.id == editMsg.id) m.copy(text = previousText, edited = previousEdited) else m
+                                }
+                            )
+                        }
+                        showErrorToast(err.message ?: "Unable to save edit")
                     }
-                } catch (_: Throwable) {
-                    showToast("Unable to save edit")
+                } catch (t: Throwable) {
+                    _uiState.update { s ->
+                        s.copy(
+                            messages = s.messages.map { m ->
+                                if (m.id == editMsg.id) m.copy(text = previousText, edited = previousEdited) else m
+                            }
+                        )
+                    }
+                    showErrorToast(t.message ?: "Unable to save edit")
                 }
             }
             return
         }
 
-        // Optimistic UI: append immediately on tap
+        // Optimistic UI: shows "Sending…" (NEVER "Sent") until server ACKs ok:true with saved message
         val replySnapshot = state.replyTarget
         val tempId = "opt-${UUID.randomUUID()}"
         val optimisticMsg = ChatMessage(
@@ -619,21 +769,34 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         session.encryptionKey,
                     )
                 }
-                socketClient.emitTextMessage("text", enc.ciphertext, enc.iv) { err ->
-                    viewModelScope.launch {
-                        rollbackOptimisticMessage(tempId)
-                        showToast(err)
-                    }
-                }
-            } catch (_: Throwable) {
-                rollbackOptimisticMessage(tempId)
-                showToast("Unable to send message")
+                val result = socketClient.emitTextMessage("text", enc.ciphertext, enc.iv)
+                result.fold(
+                    onSuccess = { serverMsgJson ->
+                        val decoded = withContext(Dispatchers.Default) {
+                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
+                    },
+                    onFailure = { err ->
+                        rollbackOptimisticMessage(tempId, restoreDraft = trimmed, restoreReply = replySnapshot)
+                        showErrorToast(err.message ?: "Message failed to send")
+                    },
+                )
+            } catch (t: Throwable) {
+                rollbackOptimisticMessage(tempId, restoreDraft = trimmed, restoreReply = replySnapshot)
+                showErrorToast(t.message ?: "Unable to send message")
             }
         }
     }
 
     fun sendEmojiSticker(emoji: String) {
         val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
         val replySnapshot = _uiState.value.replyTarget
         setLocalTyping(false)
 
@@ -663,15 +826,22 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         session.encryptionKey,
                     )
                 }
-                socketClient.emitTextMessage("sticker", enc.ciphertext, enc.iv) { err ->
-                    viewModelScope.launch {
+                val result = socketClient.emitTextMessage("sticker", enc.ciphertext, enc.iv)
+                result.fold(
+                    onSuccess = { serverMsgJson ->
+                        val decoded = withContext(Dispatchers.Default) {
+                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
+                    },
+                    onFailure = { err ->
                         rollbackOptimisticMessage(tempId)
-                        showToast(err)
-                    }
-                }
-            } catch (_: Throwable) {
+                        showErrorToast(err.message ?: "Sticker failed to send")
+                    },
+                )
+            } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId)
-                showToast("Unable to send sticker")
+                showErrorToast(t.message ?: "Unable to send sticker")
             }
         }
     }
@@ -695,8 +865,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     mimeType = item.mimeType,
                     extension = if (item.mimeType.contains("gif")) "gif" else "webp",
                 )
-            } catch (_: Throwable) {
-                showToast("Unable to send saved sticker")
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to send saved sticker")
             }
         }
     }
@@ -706,6 +876,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 apiClient.deleteCustomSticker(session.roomHash, item.id)
+            }.onFailure { err ->
+                showErrorToast(err.message ?: "Unable to delete sticker")
             }
         }
     }
@@ -724,6 +896,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun sendPendingImage(asSticker: Boolean, saveToStickers: Boolean = false) {
         val session = activeSession ?: return
         val uri = _uiState.value.pendingImageUri ?: return
+        if (!saveToStickers && !socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
         _uiState.update { it.copy(pendingImageUri = null, isProcessingImage = true) }
 
         viewModelScope.launch {
@@ -748,7 +926,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (t: Throwable) {
                 _uiState.update { it.copy(isProcessingImage = false) }
-                showToast(t.message ?: "Unable to process image")
+                showErrorToast(t.message ?: "Unable to process image")
             }
         }
     }
@@ -799,7 +977,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(savedStickers = state.savedStickers.filterNot { it.id == tempId })
             }
-            showToast(t.message ?: "Unable to save sticker")
+            showErrorToast(t.message ?: "Unable to save sticker")
         }
     }
 
@@ -811,6 +989,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         durationSec: Int? = null,
     ) {
         val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
         val replySnapshot = _uiState.value.replyTarget
         setLocalTyping(false)
 
@@ -848,7 +1032,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 val mediaKey = apiClient.uploadEncryptedMedia(enc.encryptedBytes, session.roomHash)
                 val cachedFile = mediaRepository.cachePlainBytes(mediaKey, plainBytes)
 
-                // Link optimistic bubble to confirmed media_key so reconciliation has zero flicker
+                // Link optimistic bubble to confirmed media_key while still in "Sending…" state
                 _uiState.update { state ->
                     state.copy(
                         messages = state.messages.map { m ->
@@ -869,22 +1053,29 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     PurrsCrypto.encodeMediaReplyMetadata(replySnapshot, session.encryptionKey)
                 }
 
-                socketClient.emitMediaMessage(
+                val result = socketClient.emitMediaMessage(
                     type = type,
                     ciphertext = metaCiphertext,
                     iv = enc.iv,
                     mediaKey = mediaKey,
                     mimeType = mimeType,
                     durationSec = durationSec,
-                ) { err ->
-                    viewModelScope.launch {
+                )
+                result.fold(
+                    onSuccess = { serverMsgJson ->
+                        val decoded = withContext(Dispatchers.Default) {
+                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
+                    },
+                    onFailure = { err ->
                         rollbackOptimisticMessage(tempId)
-                        showToast(err)
-                    }
-                }
+                        showErrorToast(err.message ?: "Media message failed to send")
+                    },
+                )
             } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId)
-                showToast(t.message ?: "Unable to upload media")
+                showErrorToast(t.message ?: "Unable to upload media")
             }
         }
     }
@@ -895,7 +1086,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         if (activeSession == null || _uiState.value.isRecordingVoice) return
         voicePlayer.stop()
         try {
-            voiceRecorder.start(useOpus = false) // AAC in MPEG-4 container (audio/mp4) for universal playback
+            voiceRecorder.start(useOpus = false)
             _uiState.update { it.copy(isRecordingVoice = true, recordingElapsedSec = 0) }
 
             recordingTimerJob?.cancel()
@@ -916,7 +1107,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Throwable) {
             voiceRecorder.cancel()
             _uiState.update { it.copy(isRecordingVoice = false, recordingElapsedSec = 0) }
-            showToast("Microphone unavailable")
+            showErrorToast("Microphone unavailable")
         }
     }
 
@@ -928,8 +1119,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendVoiceRecording() {
-        recordingTimerJob?.cancel()
+        val job = recordingTimerJob
         recordingTimerJob = null
+        job?.cancel()
+
         val recorded = voiceRecorder.stopAndFinalize()
         _uiState.update { it.copy(isRecordingVoice = false, recordingElapsedSec = 0) }
 
@@ -955,11 +1148,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleVoicePlayback(message: ChatMessage) {
-        voicePlayer.toggleOrPlay(message) { err -> showToast(err) }
+        voicePlayer.toggleOrPlay(message) { err -> showErrorToast(err) }
     }
 
     fun seekVoicePlayback(message: ChatMessage, fraction: Float) {
-        voicePlayer.seekTo(message, fraction) { err -> showToast(err) }
+        voicePlayer.seekTo(message, fraction) { err -> showErrorToast(err) }
     }
 
     // ---------- Message Actions (Reply, Edit, Unsend, Reactions, Purr) ----------
@@ -1006,7 +1199,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val currentMine = currentMsg.reactions[session.activeSender]
         val nextReaction = if (currentMine == reactionKey) null else reactionKey
 
-        // Optimistic reaction update
+        if (!socketClient.emitReactionUpdate(messageId, nextReaction)) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to react")
+            return
+        }
+
         _uiState.update { state ->
             state.copy(
                 messages = state.messages.map { m ->
@@ -1024,30 +1222,35 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
-        socketClient.emitReactionUpdate(messageId, nextReaction)
     }
 
     fun unsendMessage(messageId: String) {
+        val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to unsend")
+            return
+        }
         if (_uiState.value.editTarget?.id == messageId) cancelEditMessage()
         if (_uiState.value.replyTarget?.id == messageId) clearReplyTarget()
 
-        socketClient.emitUnsendMessage(messageId) { err ->
-            viewModelScope.launch {
-                if (err != null) {
-                    showToast("Unable to unsend")
-                } else {
-                    showToast("Message unsent")
-                }
-            }
+        viewModelScope.launch {
+            val result = socketClient.emitUnsendMessage(messageId)
+            result.fold(
+                onSuccess = { showToast("Message unsent") },
+                onFailure = { err -> showErrorToast(err.message ?: "Unable to unsend") },
+            )
         }
     }
 
     fun sendPurrNudge() {
         val session = activeSession ?: return
-        _uiState.update { it.copy(purrShakeNonce = it.purrShakeNonce + 1) }
-        if (socketClient.isConnected) {
-            socketClient.emitPurrShake(session.activeSender)
+        if (!socketClient.emitPurrShake(session.activeSender)) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to send purr")
+            return
         }
+        _uiState.update { it.copy(purrShakeNonce = it.purrShakeNonce + 1) }
         showToast("Purr sent")
     }
 
@@ -1091,7 +1294,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Internal Helpers ----------
 
     private fun markRoomAsSeen() {
-        if (!isAppForeground || !socketClient.isConnected || activeSession == null) return
+        if (!isAppForeground || !socketClient.isReadyForRoom || activeSession == null) return
         val latestTs = _uiState.value.messages
             .filterNot { it.isOptimistic }
             .maxOfOrNull { it.ts } ?: return
@@ -1100,23 +1303,41 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun rollbackOptimisticMessage(tempId: String) {
+    private fun rollbackOptimisticMessage(
+        tempId: String,
+        restoreDraft: String? = null,
+        restoreReply: ReplySnapshot? = null,
+    ) {
         _uiState.update { state ->
-            state.copy(messages = state.messages.filterNot { it.id == tempId })
+            state.copy(
+                messages = state.messages.filterNot { it.id == tempId },
+                draftText = if (restoreDraft != null && state.draftText.isEmpty()) restoreDraft else state.draftText,
+                replyTarget = if (restoreReply != null && state.replyTarget == null) restoreReply else state.replyTarget,
+            )
         }
     }
 
     fun showToast(message: String) {
         toastJob?.cancel()
-        _uiState.update { it.copy(toastMessage = message) }
+        _uiState.update { it.copy(toastMessage = message, toastIsError = false) }
         toastJob = viewModelScope.launch {
             delay(1800L)
-            _uiState.update { it.copy(toastMessage = null) }
+            _uiState.update { it.copy(toastMessage = null, toastIsError = false) }
+        }
+    }
+
+    fun showErrorToast(message: String) {
+        toastJob?.cancel()
+        _uiState.update { it.copy(toastMessage = message, toastIsError = true) }
+        toastJob = viewModelScope.launch {
+            delay(3600L)
+            _uiState.update { it.copy(toastMessage = null, toastIsError = false) }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        syncJob?.cancel()
         recordingTimerJob?.cancel()
         voiceRecorder.cancel()
         voicePlayer.release()

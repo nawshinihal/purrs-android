@@ -6,17 +6,26 @@ import io.socket.client.Socket
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 sealed interface PurrsSocketEvent {
-    data object Connected : PurrsSocketEvent
-    data object Disconnected : PurrsSocketEvent
+    data object TransportConnected : PurrsSocketEvent
+    data class Disconnected(val reason: String) : PurrsSocketEvent
+    data class ConnectError(val message: String) : PurrsSocketEvent
     data class JoinedRoom(
         val roomId: String,
         val online: Map<String, Boolean>,
         val lastSeen: Map<String, Long>,
     ) : PurrsSocketEvent
+    data class JoinFailed(val message: String) : PurrsSocketEvent
     data class PresenceUpdate(
         val online: Map<String, Boolean>,
         val lastSeen: Map<String, Long>,
@@ -37,9 +46,23 @@ class PurrsSocketClient(
     private val baseUrl: String,
     private val okHttpClient: OkHttpClient,
 ) {
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+
+    @Volatile
     private var socket: Socket? = null
+
+    @Volatile
     private var activeCodeHash: String? = null
+
+    @Volatile
     private var activeSender: String = "me"
+
+    @Volatile
+    var isRoomJoined: Boolean = false
+        private set
+
+    @Volatile
+    private var joinRetryTask: ScheduledFuture<*>? = null
 
     private val _events = MutableSharedFlow<PurrsSocketEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<PurrsSocketEvent> = _events.asSharedFlow()
@@ -47,17 +70,25 @@ class PurrsSocketClient(
     val isConnected: Boolean
         get() = socket?.connected() == true
 
+    val isReadyForRoom: Boolean
+        get() = isConnected && isRoomJoined
+
     fun connect(codeHash: String, sender: String) {
         disconnect()
         activeCodeHash = codeHash
         activeSender = sender
+        isRoomJoined = false
 
         val options = IO.Options().apply {
+            path = "/socket.io/"
             transports = arrayOf("websocket", "polling")
+            forceNew = true
+            multiplex = false
             reconnection = true
             reconnectionAttempts = Int.MAX_VALUE
             reconnectionDelay = 1000L
             reconnectionDelayMax = 5000L
+            timeout = 20_000L
             callFactory = okHttpClient
             webSocketFactory = okHttpClient
         }
@@ -66,12 +97,28 @@ class PurrsSocketClient(
         socket = s
 
         s.on(Socket.EVENT_CONNECT) {
-            _events.tryEmit(PurrsSocketEvent.Connected)
-            emitJoinRoom()
+            isRoomJoined = false
+            _events.tryEmit(PurrsSocketEvent.TransportConnected)
+            emitJoinRoom(s)
         }
 
-        s.on(Socket.EVENT_DISCONNECT) {
-            _events.tryEmit(PurrsSocketEvent.Disconnected)
+        s.on(Socket.EVENT_DISCONNECT) { args ->
+            isRoomJoined = false
+            cancelJoinRetry()
+            val reason = args.firstOrNull()?.toString() ?: "disconnected"
+            _events.tryEmit(PurrsSocketEvent.Disconnected(reason))
+        }
+
+        s.on(Socket.EVENT_CONNECT_ERROR) { args ->
+            isRoomJoined = false
+            val err = args.firstOrNull()?.let { arg ->
+                when (arg) {
+                    is Throwable -> arg.message ?: arg.javaClass.simpleName
+                    is JSONObject -> arg.optString("message", arg.toString())
+                    else -> arg.toString()
+                }
+            } ?: "Connection error"
+            _events.tryEmit(PurrsSocketEvent.ConnectError(err))
         }
 
         s.on("presence_update") { args ->
@@ -168,15 +215,54 @@ class PurrsSocketClient(
         s.connect()
     }
 
-    private fun emitJoinRoom() {
+    fun ensureConnected(codeHash: String, sender: String) {
+        val current = socket
+        if (current == null || activeCodeHash != codeHash || activeSender != sender) {
+            connect(codeHash, sender)
+            return
+        }
+        if (!current.connected()) {
+            isRoomJoined = false
+            current.connect()
+        } else if (!isRoomJoined) {
+            emitJoinRoom(current)
+        }
+    }
+
+    private fun emitJoinRoom(targetSocket: Socket) {
+        cancelJoinRetry()
         val hash = activeCodeHash ?: return
+        if (socket !== targetSocket || !targetSocket.connected()) return
+
         val payload = JSONObject()
             .put("codeHash", hash)
             .put("sender", activeSender)
 
-        socket?.emit("join_room", payload, Ack { args ->
-            val res = args.firstJsonObject() ?: return@Ack
-            if (res.has("error") && !res.isNull("error")) return@Ack
+        var handled = false
+        val timeoutFuture = scheduler.schedule({
+            if (!handled && socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
+                handled = true
+                _events.tryEmit(PurrsSocketEvent.JoinFailed("Room join timed out — retrying…"))
+                scheduleJoinRetry(targetSocket)
+            }
+        }, JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+
+        targetSocket.emit("join_room", arrayOf<Any>(payload), Ack { args ->
+            if (handled) return@Ack
+            handled = true
+            timeoutFuture.cancel(false)
+
+            if (socket !== targetSocket) return@Ack
+            val res = args.firstJsonObject()
+            val err = res?.extractError()
+            if (res == null || err != null || (res.has("ok") && !res.optBoolean("ok", false))) {
+                isRoomJoined = false
+                _events.tryEmit(PurrsSocketEvent.JoinFailed(err ?: "Unable to join room"))
+                scheduleJoinRetry(targetSocket)
+                return@Ack
+            }
+
+            isRoomJoined = true
             _events.tryEmit(
                 PurrsSocketEvent.JoinedRoom(
                     roomId = res.optString("room_id", ""),
@@ -187,34 +273,43 @@ class PurrsSocketClient(
         })
     }
 
-    fun emitTextMessage(
+    private fun scheduleJoinRetry(targetSocket: Socket) {
+        cancelJoinRetry()
+        joinRetryTask = scheduler.schedule({
+            if (socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
+                emitJoinRoom(targetSocket)
+            }
+        }, 2500L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelJoinRetry() {
+        joinRetryTask?.cancel(false)
+        joinRetryTask = null
+    }
+
+    suspend fun emitTextMessage(
         type: String,
         ciphertext: String,
         iv: String,
-        onAckError: (String) -> Unit = {},
-    ) {
+    ): Result<JSONObject> {
         val payload = JSONObject()
             .put("type", type)
             .put("ciphertext", ciphertext)
             .put("iv", iv)
-        socket?.emit("send_message", payload, Ack { args ->
-            val res = args.firstJsonObject()
-            val err = res?.optString("error", "")
-            if (!err.isNullOrEmpty() && !res.isNull("error")) {
-                onAckError(err)
-            }
-        })
+        return emitWithAck("send_message", payload).mapCatching { res ->
+            res.optJSONObject("message")
+                ?: throw IOException("Server did not confirm saved message.")
+        }
     }
 
-    fun emitMediaMessage(
+    suspend fun emitMediaMessage(
         type: String,
         ciphertext: String,
         iv: String,
         mediaKey: String,
         mimeType: String,
         durationSec: Int? = null,
-        onAckError: (String) -> Unit = {},
-    ) {
+    ): Result<JSONObject> {
         val payload = JSONObject()
             .put("type", type)
             .put("ciphertext", ciphertext)
@@ -222,66 +317,107 @@ class PurrsSocketClient(
             .put("media_key", mediaKey)
             .put("mime_type", mimeType)
             .put("duration", durationSec ?: JSONObject.NULL)
-
-        socket?.emit("send_message", payload, Ack { args ->
-            val res = args.firstJsonObject()
-            val err = res?.optString("error", "")
-            if (!err.isNullOrEmpty() && !res.isNull("error")) {
-                onAckError(err)
-            }
-        })
+        return emitWithAck("send_message", payload).mapCatching { res ->
+            res.optJSONObject("message")
+                ?: throw IOException("Server did not confirm saved media message.")
+        }
     }
 
-    fun emitEditMessage(
+    suspend fun emitEditMessage(
         id: String,
         ciphertext: String,
         iv: String,
-        onAckError: (String) -> Unit = {},
-    ) {
+    ): Result<Unit> {
         val payload = JSONObject()
             .put("id", id)
             .put("ciphertext", ciphertext)
             .put("iv", iv)
-
-        socket?.emit("edit_message", payload, Ack { args ->
-            val res = args.firstJsonObject()
-            val err = res?.optString("error", "")
-            if (!err.isNullOrEmpty() && !res.isNull("error")) {
-                onAckError(err)
-            }
-        })
+        return emitWithAck("edit_message", payload).map { Unit }
     }
 
-    fun emitUnsendMessage(id: String, onAck: (error: String?) -> Unit = {}) {
+    suspend fun emitUnsendMessage(id: String): Result<Unit> {
         val payload = JSONObject().put("id", id)
-        socket?.emit("unsend_message", payload, Ack { args ->
-            val res = args.firstJsonObject()
-            val err = res?.optString("error", "")?.takeIf { it.isNotEmpty() && !res.isNull("error") }
-            onAck(err)
-        })
+        return emitWithAck("unsend_message", payload).map { Unit }
     }
 
-    fun emitReactionUpdate(id: String, reaction: String?) {
+    fun emitReactionUpdate(id: String, reaction: String?): Boolean {
+        val s = socket ?: return false
+        if (!s.connected() || !isRoomJoined) return false
         val payload = JSONObject()
             .put("id", id)
             .put("reaction", reaction ?: JSONObject.NULL)
-        socket?.emit("reaction_update", payload)
+        s.emit("reaction_update", payload)
+        return true
     }
 
     fun emitTyping(isTyping: Boolean) {
-        socket?.emit("typing", JSONObject().put("isTyping", isTyping))
+        val s = socket ?: return
+        if (!s.connected() || !isRoomJoined) return
+        s.emit("typing", JSONObject().put("isTyping", isTyping))
     }
 
     fun emitSeen(ts: Long) {
-        if (ts <= 0L) return
-        socket?.emit("seen", JSONObject().put("ts", ts))
+        val s = socket ?: return
+        if (ts <= 0L || !s.connected() || !isRoomJoined) return
+        s.emit("seen", JSONObject().put("ts", ts))
     }
 
-    fun emitPurrShake(sender: String) {
-        socket?.emit("purr_shake", JSONObject().put("sender", sender))
+    fun emitPurrShake(sender: String): Boolean {
+        val s = socket ?: return false
+        if (!s.connected() || !isRoomJoined) return false
+        s.emit("purr_shake", JSONObject().put("sender", sender))
+        return true
+    }
+
+    private suspend fun emitWithAck(
+        event: String,
+        payload: JSONObject,
+        timeoutMs: Long = ACK_TIMEOUT_MS,
+    ): Result<JSONObject> {
+        val s = socket
+            ?: return Result.failure(IOException("Not connected to Purrs server."))
+        if (!s.connected()) {
+            return Result.failure(IOException("Connection offline — waiting to reconnect."))
+        }
+        if (!isRoomJoined) {
+            return Result.failure(IOException("Not joined to room yet — please wait a moment."))
+        }
+
+        return try {
+            val res = withTimeout(timeoutMs) {
+                suspendCancellableCoroutine<JSONObject> { cont ->
+                    s.emit(event, arrayOf<Any>(payload), Ack { args ->
+                        if (!cont.isActive) return@Ack
+                        val obj = args.firstJsonObject()
+                        if (obj == null) {
+                            cont.resume(JSONObject().put("error", "Empty server acknowledgment."))
+                        } else {
+                            cont.resume(obj)
+                        }
+                    })
+                }
+            }
+            val err = res.extractError()
+            if (err != null) {
+                Result.failure(IOException(err))
+            } else if (res.has("ok") && !res.optBoolean("ok", false)) {
+                Result.failure(IOException("Server rejected $event."))
+            } else {
+                Result.success(res)
+            }
+        } catch (t: Throwable) {
+            val msg = if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                "Server did not acknowledge message (timed out)."
+            } else {
+                t.message ?: "Socket emit failed."
+            }
+            Result.failure(IOException(msg))
+        }
     }
 
     fun disconnect() {
+        cancelJoinRetry()
+        isRoomJoined = false
         socket?.let {
             it.off()
             it.disconnect()
@@ -298,6 +434,11 @@ class PurrsSocketClient(
             is String -> runCatching { JSONObject(first) }.getOrNull()
             else -> null
         }
+    }
+
+    private fun JSONObject.extractError(): String? {
+        if (!has("error") || isNull("error")) return null
+        return optString("error", "").takeIf { it.isNotEmpty() }
     }
 
     private fun parseOnlineMap(obj: JSONObject?): Map<String, Boolean> {
@@ -320,5 +461,10 @@ class PurrsSocketClient(
             result[k] = obj.optLong(k, 0L)
         }
         return result
+    }
+
+    companion object {
+        private const val JOIN_TIMEOUT_MS = 10_000L
+        private const val ACK_TIMEOUT_MS = 10_000L
     }
 }

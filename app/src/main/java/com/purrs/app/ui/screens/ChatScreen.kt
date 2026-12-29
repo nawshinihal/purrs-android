@@ -143,6 +143,7 @@ fun ChatScreen(
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onRetryLoad: () -> Unit,
+    onReconnectAndSync: () -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
@@ -236,6 +237,7 @@ fun ChatScreen(
             isConnected = state.isConnected,
             otherOnline = state.otherOnline,
             otherPresenceLastSeen = state.otherPresenceLastSeen,
+            onStatusDotClick = onReconnectAndSync,
             onPurrClick = onSendPurr,
             onSettingsClick = { showSettings = true },
         )
@@ -343,8 +345,11 @@ fun ChatScreen(
                 },
             )
 
-            // Flat toast pill
-            ToastPillOverlay(message = state.toastMessage)
+            // Flat toast / error pill
+            ToastPillOverlay(
+                message = state.toastMessage,
+                isError = state.toastIsError,
+            )
         }
 
         // Real-time typing indicator
@@ -417,10 +422,14 @@ fun ChatScreen(
     if (showSettings) {
         SettingsDialog(
             preferences = state.preferences,
+            activeSender = state.activeSender,
+            roomHashPrefix = state.roomHashPrefix,
+            connectionStatus = state.connectionStatus,
             onDismiss = { showSettings = false },
             onSetDarkMode = onSetDarkMode,
             onSetAccent = onSetAccent,
             onSetCompactMode = onSetCompactMode,
+            onReconnectAndSync = onReconnectAndSync,
             onLogout = onLogout,
         )
     }
@@ -467,6 +476,7 @@ private fun BoxScope.JumpToLatestButton(
 @Composable
 private fun BoxScope.ToastPillOverlay(
     message: String?,
+    isError: Boolean,
 ) {
     val colors = PurrsThemeTokens.colors
     AnimatedVisibility(
@@ -475,19 +485,19 @@ private fun BoxScope.ToastPillOverlay(
         exit = fadeOut(tween(180)),
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .padding(top = 12.dp),
+            .padding(top = 12.dp, start = 16.dp, end = 16.dp),
     ) {
         message?.let { text ->
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(colors.toastBg)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .background(if (isError) colors.error else colors.toastBg)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 Text(
                     text = text,
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.toastFg,
+                    color = if (isError) androidx.compose.ui.graphics.Color.White else colors.toastFg,
                 )
             }
         }
@@ -500,6 +510,7 @@ private fun ChatHeader(
     isConnected: Boolean,
     otherOnline: Boolean,
     otherPresenceLastSeen: Long,
+    onStatusDotClick: () -> Unit,
     onPurrClick: () -> Unit,
     onSettingsClick: () -> Unit,
 ) {
@@ -564,11 +575,18 @@ private fun ChatHeader(
             ) {
                 Box(
                     modifier = Modifier
-                        .padding(end = 4.dp)
-                        .size(7.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
-                        .background(if (isConnected) colors.statusOnline else colors.statusOffline),
-                )
+                        .clickable(onClick = onStatusDotClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) colors.statusOnline else colors.statusOffline),
+                    )
+                }
 
                 IconButton(
                     onClick = onPurrClick,

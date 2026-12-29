@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
                         onOpenLightbox = viewModel::openLightbox,
                         onCloseLightbox = viewModel::closeLightbox,
                         onRetryLoad = viewModel::retryOpenRoom,
+                        onReconnectAndSync = viewModel::reconnectAndSync,
                         onSetDarkMode = viewModel::setDarkMode,
                         onSetAccent = viewModel::setAccent,
                         onSetCompactMode = viewModel::setCompactMode,

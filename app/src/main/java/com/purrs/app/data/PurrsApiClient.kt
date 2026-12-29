@@ -177,10 +177,15 @@ class PurrsApiClient(
     }
 
     companion object {
+        private fun JSONObject.optNonNullString(key: String): String? {
+            if (!has(key) || isNull(key)) return null
+            return optString(key, "").takeIf { it.isNotEmpty() }
+        }
+
         fun decodeServerMessage(raw: JSONObject, key: SecretKey): ChatMessage {
-            val mediaKey = raw.optString("media_key", "").takeIf { it.isNotEmpty() && !raw.isNull("media_key") }
-            val ciphertext = raw.optString("ciphertext", "")
-            val iv = raw.optString("iv", "")
+            val mediaKey = raw.optNonNullString("media_key")
+            val ciphertext = raw.optNonNullString("ciphertext") ?: ""
+            val iv = raw.optNonNullString("iv") ?: ""
 
             var text = ""
             var replyTo: ReplySnapshot? = null
@@ -200,8 +205,8 @@ class PurrsApiClient(
                 val keys = reactionsObj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    val v = reactionsObj.optString(k, "")
-                    if (v.isNotEmpty() && !reactionsObj.isNull(k)) {
+                    val v = reactionsObj.optNonNullString(k)
+                    if (v != null) {
                         reactions[k] = v
                     }
                 }
@@ -211,28 +216,29 @@ class PurrsApiClient(
                 (!raw.isNull("edited_at") && raw.optLong("edited_at", 0L) > 0L)
 
             return ChatMessage(
-                id = raw.optString("id", ""),
-                sender = if (raw.optString("sender") == "him") "him" else "me",
-                type = raw.optString("type", "text").ifEmpty { "text" },
+                id = raw.optNonNullString("id") ?: "",
+                sender = if (raw.optNonNullString("sender") == "him") "him" else "me",
+                type = raw.optNonNullString("type") ?: "text",
                 text = text,
                 replyTo = replyTo,
                 mediaKey = mediaKey,
                 iv = iv,
-                mimeType = raw.optString("mime_type", "").takeIf { it.isNotEmpty() && !raw.isNull("mime_type") },
-                durationSec = raw.optInt("duration", 0),
+                mimeType = raw.optNonNullString("mime_type"),
+                durationSec = if (raw.isNull("duration")) 0 else raw.optInt("duration", 0),
                 reactions = reactions,
-                ts = raw.optLong("ts", System.currentTimeMillis()),
+                ts = if (raw.isNull("ts")) System.currentTimeMillis() else raw.optLong("ts", System.currentTimeMillis()),
                 edited = edited,
+                isOptimistic = false,
             )
         }
 
         fun parseSavedSticker(raw: JSONObject): SavedSticker = SavedSticker(
-            id = raw.optString("id", ""),
-            mediaKey = raw.optString("media_key", ""),
-            iv = raw.optString("iv", ""),
-            mimeType = raw.optString("mime_type", "image/webp").ifEmpty { "image/webp" },
-            label = raw.optString("label", "sticker").ifEmpty { "sticker" },
-            createdAt = raw.optLong("created_at", 0L),
+            id = raw.optNonNullString("id") ?: "",
+            mediaKey = raw.optNonNullString("media_key") ?: "",
+            iv = raw.optNonNullString("iv") ?: "",
+            mimeType = raw.optNonNullString("mime_type") ?: "image/webp",
+            label = raw.optNonNullString("label") ?: "sticker",
+            createdAt = if (raw.isNull("created_at")) 0L else raw.optLong("created_at", 0L),
         )
     }
 }

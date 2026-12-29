@@ -26,16 +26,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.purrs.app.data.PurrsAccent
+import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.ui.theme.PurrsThemeTokens
 
 @Composable
 fun SettingsDialog(
     preferences: UserPreferences,
+    activeSender: String,
+    roomHashPrefix: String,
+    connectionStatus: String,
     onDismiss: () -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
+    onReconnectAndSync: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -127,6 +132,34 @@ fun SettingsDialog(
                         onClick = { onSetCompactMode(true) },
                     )
                 }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            Text(
+                text = "Connection",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textMuted,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${PurrsConstants.senderInitial(activeSender)} · #$roomHashPrefix · $connectionStatus",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                FlatChipButton(
+                    label = "Sync",
+                    primary = false,
+                    onClick = {
+                        onDismiss()
+                        onReconnectAndSync()
+                    },
+                )
             }
 
             HorizontalDivider(thickness = 1.dp, color = colors.border)
