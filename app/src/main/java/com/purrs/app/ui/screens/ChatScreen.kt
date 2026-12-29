@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -335,58 +336,15 @@ fun ChatScreen(
             }
 
             // Jump to latest button
-            AnimatedVisibility(
+            JumpToLatestButton(
                 visible = showJumpBottom,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(150)),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(14.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .border(BorderStroke(1.dp, colors.borderStrong), CircleShape)
-                        .clickable {
-                            coroutineScope.launch { listState.animateScrollToItem(0) }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowDownward,
-                        contentDescription = "Jump to latest",
-                        tint = colors.text,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+                onClick = {
+                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                },
+            )
 
             // Flat toast pill
-            AnimatedVisibility(
-                visible = state.toastMessage != null,
-                enter = fadeIn(tween(140)),
-                exit = fadeOut(tween(180)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp),
-            ) {
-                state.toastMessage?.let { text ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.toastBg)
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.toastFg,
-                        )
-                    }
-                }
-            }
+            ToastPillOverlay(message = state.toastMessage)
         }
 
         // Real-time typing indicator
@@ -470,6 +428,69 @@ fun ChatScreen(
     // Full-screen Image/Sticker Lightbox
     state.lightboxMedia?.let { media ->
         ImageLightbox(media = media, onDismiss = onCloseLightbox)
+    }
+}
+
+@Composable
+private fun BoxScope.JumpToLatestButton(
+    visible: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(150)),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(14.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ArrowDownward,
+                contentDescription = "Jump to latest",
+                tint = colors.text,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.ToastPillOverlay(
+    message: String?,
+) {
+    val colors = PurrsThemeTokens.colors
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(tween(140)),
+        exit = fadeOut(tween(180)),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 12.dp),
+    ) {
+        message?.let { text ->
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.toastBg)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.toastFg,
+                )
+            }
+        }
     }
 }
 
