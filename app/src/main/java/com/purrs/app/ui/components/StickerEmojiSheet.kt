@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -188,7 +189,10 @@ fun StickerEmojiSheet(
                                 .fillMaxWidth()
                                 .weight(1f),
                         ) {
-                            items(savedStickers, key = { "saved_${it.id}" }) { sticker ->
+                            itemsIndexed(
+                                savedStickers,
+                                key = { idx, sticker -> "saved_${idx}_${sticker.id}" },
+                            ) { _, sticker ->
                                 SavedStickerTile(
                                     sticker = sticker,
                                     onClick = {

@@ -91,7 +91,7 @@ class AppUpdater(
             Result.success(info)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }
@@ -161,7 +161,7 @@ class AppUpdater(
             Result.success(file)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         }
     }

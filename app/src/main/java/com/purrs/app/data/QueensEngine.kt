@@ -67,8 +67,19 @@ object QueensEngine {
         if (fallback != null) return fallback
 
         // Guaranteed deterministic fallback board (verified valid)
+        return fallbackBoard(seed)
+    }
+
+    fun fallbackBoard(seed: Long = 1001L): QueensBoard {
         val safeCols = intArrayOf(1, 3, 5, 0, 2, 4)
-        val safeRegions = growContiguousRegions(Random(42L), safeCols, DEFAULT_SIZE)
+        val safeRegions = intArrayOf(
+            0, 0, 0, 1, 1, 1,
+            0, 2, 2, 1, 2, 2,
+            3, 3, 2, 2, 2, 2,
+            3, 3, 3, 4, 4, 5,
+            3, 4, 4, 4, 5, 5,
+            4, 4, 5, 5, 5, 5,
+        )
         return QueensBoard(seed = seed, size = DEFAULT_SIZE, regions = safeRegions, solutionCols = safeCols)
     }
 

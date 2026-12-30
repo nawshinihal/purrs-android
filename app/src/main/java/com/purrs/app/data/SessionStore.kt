@@ -35,10 +35,10 @@ class SessionStore(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun getOrCreateDeviceId(): String {
-        val existing = prefs.getString(KEY_DEVICE_ID, null)?.trim()
+        val existing = runCatching { prefs.getString(KEY_DEVICE_ID, null)?.trim() }.getOrNull()
         if (!existing.isNullOrEmpty()) return existing
         val created = "dev-${UUID.randomUUID()}"
-        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+        runCatching { prefs.edit().putString(KEY_DEVICE_ID, created).apply() }
         return created
     }
 
@@ -74,10 +74,12 @@ class SessionStore(context: Context) {
     }
 
     fun loadSession(): SavedCredentials? {
-        val code = prefs.getString(KEY_CODE, null)?.trim()
-        val sender = prefs.getString(KEY_SENDER, null)?.trim()
-        if (code.isNullOrEmpty() || sender.isNullOrEmpty()) return null
-        return SavedCredentials(secretCode = code, sender = sender)
+        return runCatching {
+            val code = prefs.getString(KEY_CODE, null)?.trim()
+            val sender = prefs.getString(KEY_SENDER, null)?.trim()
+            if (code.isNullOrEmpty() || sender.isNullOrEmpty()) null
+            else SavedCredentials(secretCode = code, sender = sender)
+        }.getOrNull()
     }
 
     fun clearSession() {
@@ -100,7 +102,7 @@ class SessionStore(context: Context) {
     }
 
     fun loadSavedRooms(): List<SavedRoom> {
-        val raw = prefs.getString(KEY_SAVED_ROOMS, null)
+        val raw = runCatching { prefs.getString(KEY_SAVED_ROOMS, null) }.getOrNull()
         val parsed = mutableListOf<SavedRoom>()
         if (!raw.isNullOrEmpty()) {
             runCatching {
@@ -131,19 +133,21 @@ class SessionStore(context: Context) {
         }
 
         // Migrate any legacy single saved session into savedRooms automatically
-        val legacySession = loadSession()
-        if (legacySession != null) {
-            val hash = PurrsCrypto.sha256Hex(legacySession.secretCode)
-            if (parsed.none { it.roomHash == hash }) {
-                val migrated = SavedRoom(
-                    secretCode = legacySession.secretCode,
-                    roomHash = hash,
-                    sender = legacySession.sender,
-                    isLegacyRoom = PurrsConstants.isLegacyTwoUserSender(legacySession.sender),
-                    lastUsedAt = System.currentTimeMillis(),
-                )
-                parsed.add(0, migrated)
-                saveRoomsList(parsed)
+        runCatching {
+            val legacySession = loadSession()
+            if (legacySession != null) {
+                val hash = PurrsCrypto.sha256Hex(legacySession.secretCode)
+                if (parsed.none { it.roomHash == hash }) {
+                    val migrated = SavedRoom(
+                        secretCode = legacySession.secretCode,
+                        roomHash = hash,
+                        sender = legacySession.sender,
+                        isLegacyRoom = PurrsConstants.isLegacyTwoUserSender(legacySession.sender),
+                        lastUsedAt = System.currentTimeMillis(),
+                    )
+                    parsed.add(0, migrated)
+                    saveRoomsList(parsed)
+                }
             }
         }
 
@@ -175,27 +179,29 @@ class SessionStore(context: Context) {
     }
 
     fun loadPreferences(): UserPreferences {
-        val modeKey = prefs.getString(KEY_EXPERIENCE_MODE, null)
-        var mode = ExperienceMode.entries.firstOrNull { it.key == modeKey }
+        return runCatching {
+            val modeKey = runCatching { prefs.getString(KEY_EXPERIENCE_MODE, null) }.getOrNull()
+            var mode = ExperienceMode.entries.firstOrNull { it.key == modeKey }
 
-        // Existing Room 1 users upgrading from earlier versions skip first-launch mode onboarding
-        if (mode == null && loadSession() != null) {
-            mode = ExperienceMode.CLASSIC
-            prefs.edit().putString(KEY_EXPERIENCE_MODE, mode.key).apply()
-        }
+            // Existing Room 1 users upgrading from earlier versions skip first-launch mode onboarding
+            if (mode == null && loadSession() != null) {
+                mode = ExperienceMode.CLASSIC
+                runCatching { prefs.edit().putString(KEY_EXPERIENCE_MODE, mode.key).apply() }
+            }
 
-        val dark = prefs.getBoolean(KEY_DARK, false)
-        val accentKey = prefs.getString(KEY_ACCENT, PurrsAccent.SLATE.key)
-        val accent = PurrsAccent.entries.firstOrNull { it.key == accentKey } ?: PurrsAccent.SLATE
-        val compact = prefs.getBoolean(KEY_COMPACT, false)
-        val largeText = prefs.getBoolean(KEY_LARGE_TEXT, false)
-        return UserPreferences(
-            experienceMode = mode,
-            darkMode = dark,
-            accent = accent,
-            compactMode = compact,
-            largeText = largeText,
-        )
+            val dark = runCatching { prefs.getBoolean(KEY_DARK, false) }.getOrDefault(false)
+            val accentKey = runCatching { prefs.getString(KEY_ACCENT, PurrsAccent.SLATE.key) }.getOrNull()
+            val accent = PurrsAccent.entries.firstOrNull { it.key == accentKey } ?: PurrsAccent.SLATE
+            val compact = runCatching { prefs.getBoolean(KEY_COMPACT, false) }.getOrDefault(false)
+            val largeText = runCatching { prefs.getBoolean(KEY_LARGE_TEXT, false) }.getOrDefault(false)
+            UserPreferences(
+                experienceMode = mode,
+                darkMode = dark,
+                accent = accent,
+                compactMode = compact,
+                largeText = largeText,
+            )
+        }.getOrElse { UserPreferences() }
     }
 
     fun savePreferences(userPrefs: UserPreferences) {

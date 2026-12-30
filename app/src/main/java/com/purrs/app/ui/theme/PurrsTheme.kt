@@ -1,5 +1,6 @@
 package com.purrs.app.ui.theme
 
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -7,13 +8,18 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.content.res.ResourcesCompat
 import com.purrs.app.R
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.PurrsAccent
@@ -162,14 +168,65 @@ private fun darkPurrsColors(accent: PurrsAccent): PurrsColors {
 
 val LocalPurrsColors = staticCompositionLocalOf { lightPurrsColors(PurrsAccent.SLATE) }
 
-val InterFontFamily = FontFamily(
-    Font(R.font.inter_regular, FontWeight.Normal),
-    Font(R.font.inter_medium, FontWeight.Medium),
-    Font(R.font.inter_semibold, FontWeight.SemiBold),
-    Font(R.font.inter_bold, FontWeight.Bold),
-)
+@Volatile
+private var cachedPurrsFontFamily: FontFamily? = null
+
+/**
+ * Safely resolves the bundled Inter font family on first use, validating all four
+ * static TTF resources before exposing them to Compose and using OptionalLocal so
+ * font resolution can never throw on startup. Falls back cleanly to SansSerif.
+ */
+private fun resolvePurrsFontFamily(context: Context): FontFamily {
+    cachedPurrsFontFamily?.let { return it }
+    val appContext = context.applicationContext
+    val resolved = runCatching {
+        val required = intArrayOf(
+            R.font.inter_regular,
+            R.font.inter_medium,
+            R.font.inter_semibold,
+            R.font.inter_bold,
+        )
+        val allLoaded = required.all { resId ->
+            runCatching { ResourcesCompat.getFont(appContext, resId) }.getOrNull() != null
+        }
+        if (allLoaded) {
+            FontFamily(
+                Font(
+                    resId = R.font.inter_regular,
+                    weight = FontWeight.Normal,
+                    style = FontStyle.Normal,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+                Font(
+                    resId = R.font.inter_medium,
+                    weight = FontWeight.Medium,
+                    style = FontStyle.Normal,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+                Font(
+                    resId = R.font.inter_semibold,
+                    weight = FontWeight.SemiBold,
+                    style = FontStyle.Normal,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+                Font(
+                    resId = R.font.inter_bold,
+                    weight = FontWeight.Bold,
+                    style = FontStyle.Normal,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+            )
+        } else {
+            FontFamily.SansSerif
+        }
+    }.getOrElse { FontFamily.SansSerif }
+
+    cachedPurrsFontFamily = resolved
+    return resolved
+}
 
 private fun buildPurrsTypography(
+    fontFamily: FontFamily,
     experienceMode: ExperienceMode,
     largeText: Boolean,
 ): Typography {
@@ -219,46 +276,46 @@ private fun buildPurrsTypography(
 
     return Typography(
         titleMedium = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = titleSize,
             lineHeight = titleLine,
             letterSpacing = (-0.2).sp,
         ),
         titleSmall = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = titleSmallSize,
             lineHeight = titleSmallLine,
             letterSpacing = (-0.2).sp,
         ),
         bodyLarge = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodyLargeSize,
             lineHeight = bodyLargeLine,
             letterSpacing = (-0.05).sp,
         ),
         bodyMedium = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodyMediumSize,
             lineHeight = bodyMediumLine,
         ),
         bodySmall = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodySmallSize,
             lineHeight = bodySmallLine,
         ),
         labelMedium = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = labelMediumSize,
             lineHeight = labelMediumLine,
         ),
         labelSmall = TextStyle(
-            fontFamily = InterFontFamily,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = labelSmallSize,
             lineHeight = labelSmallLine,
@@ -275,6 +332,11 @@ fun PurrsTheme(
     largeText: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
+    val fontFamily = remember(context.applicationContext) {
+        resolvePurrsFontFamily(context)
+    }
+
     val colors = when {
         darkMode -> darkPurrsColors(accent)
         experienceMode == ExperienceMode.COMFORT -> comfortLightPurrsColors(accent)
@@ -311,7 +373,13 @@ fun PurrsTheme(
         )
     }
 
-    val typography = buildPurrsTypography(experienceMode = experienceMode, largeText = largeText)
+    val typography = remember(fontFamily, experienceMode, largeText) {
+        buildPurrsTypography(
+            fontFamily = fontFamily,
+            experienceMode = experienceMode,
+            largeText = largeText,
+        )
+    }
 
     CompositionLocalProvider(LocalPurrsColors provides colors) {
         MaterialTheme(

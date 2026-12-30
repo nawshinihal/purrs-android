@@ -22,23 +22,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val voicePlayback by viewModel.voicePlayback.collectAsStateWithLifecycle()
 
             LaunchedEffect(state.preferences.darkMode) {
-                if (state.preferences.darkMode) {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-                    )
-                } else {
-                    enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                    )
+                runCatching {
+                    if (state.preferences.darkMode) {
+                        enableEdgeToEdge(
+                            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                        )
+                    } else {
+                        enableEdgeToEdge(
+                            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                        )
+                    }
                 }
             }
 
@@ -157,11 +159,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.onAppForegroundChanged(true)
+        runCatching { viewModel.onAppForegroundChanged(true) }
     }
 
     override fun onPause() {
         super.onPause()
-        viewModel.onAppForegroundChanged(false)
+        runCatching { viewModel.onAppForegroundChanged(false) }
     }
 }

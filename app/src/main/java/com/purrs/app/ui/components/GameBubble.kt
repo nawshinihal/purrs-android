@@ -133,8 +133,8 @@ private fun RpsGameCard(
 
     val bothPicked = if (otherKey.isNotEmpty()) (hasMe && hasHim) else (rps.size >= 2)
     val statusText = when {
-        hasMe && hasHim -> {
-            val w = PurrsConstants.getRpsWinner(mePick!!, himPick!!)
+        !mePick.isNullOrEmpty() && !himPick.isNullOrEmpty() -> {
+            val w = PurrsConstants.getRpsWinner(mePick, himPick)
             if (w == "draw") "Draw" else "${PurrsConstants.displayName(w, nicknames)} wins"
         }
         bothPicked -> "Revealed"
@@ -165,34 +165,36 @@ private fun RpsGameCard(
         }
 
         if (bothPicked) {
-            val entries = if (hasMe && hasHim) {
-                listOf("me" to mePick!!, "him" to himPick!!)
+            val entries = if (!mePick.isNullOrEmpty() && !himPick.isNullOrEmpty()) {
+                listOf("me" to mePick, "him" to himPick)
             } else {
                 rps.entries.take(2).map { it.key to it.value }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.surface)
-                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RpsRevealSide(
-                    label = PurrsConstants.displayName(entries[0].first, nicknames),
-                    emoji = PurrsConstants.RPS_EMOJI_MAP[entries[0].second] ?: "?",
-                )
-                Text(
-                    text = "vs",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
-                )
-                RpsRevealSide(
-                    label = PurrsConstants.displayName(entries[1].first, nicknames),
-                    emoji = PurrsConstants.RPS_EMOJI_MAP[entries[1].second] ?: "?",
-                )
+            if (entries.size >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surface)
+                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RpsRevealSide(
+                        label = PurrsConstants.displayName(entries[0].first, nicknames),
+                        emoji = PurrsConstants.RPS_EMOJI_MAP[entries[0].second] ?: "?",
+                    )
+                    Text(
+                        text = "vs",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                    )
+                    RpsRevealSide(
+                        label = PurrsConstants.displayName(entries[1].first, nicknames),
+                        emoji = PurrsConstants.RPS_EMOJI_MAP[entries[1].second] ?: "?",
+                    )
+                }
             }
 
             if (enabled) {
@@ -373,7 +375,10 @@ private fun GuessMyAnswerCard(
 ) {
     val colors = PurrsThemeTokens.colors
     val prompts = PurrsConstants.GMA_PROMPTS
-    val prompt = prompts[state.gmaPromptIdx % prompts.size]
+    val safePromptIdx = if (prompts.isEmpty()) 0 else {
+        ((state.gmaPromptIdx % prompts.size) + prompts.size) % prompts.size
+    }
+    val prompt = prompts.getOrElse(safePromptIdx) { "Guess my answer" }
     val answers = state.gmaAnswers
     val myAnswer = answers[activeSender]
     val otherKey = PurrsConstants.otherSender(activeSender)
@@ -419,8 +424,8 @@ private fun GuessMyAnswerCard(
             color = colors.text,
         )
 
-        if (revealed) {
-            val isMatch = myAnswer!!.trim().equals(otherAnswer!!.trim(), ignoreCase = true)
+        if (revealed && !myAnswer.isNullOrBlank() && !otherAnswer.isNullOrBlank()) {
+            val isMatch = myAnswer.trim().equals(otherAnswer.trim(), ignoreCase = true)
             AnimatedVisibility(
                 visible = true,
                 enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
@@ -547,7 +552,10 @@ private fun QueensGameCard(
     onNewBoard: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val board = remember(state.queensSeed) { QueensEngine.generateBoard(state.queensSeed) }
+    val board = remember(state.queensSeed) {
+        runCatching { QueensEngine.generateBoard(state.queensSeed) }
+            .getOrElse { QueensEngine.fallbackBoard(state.queensSeed) }
+    }
     val n = board.size
 
     var crowns by remember(messageId, state.queensSeed, state.queensRound) { mutableStateOf(emptySet<Int>()) }
@@ -744,7 +752,7 @@ private fun QueensGameCard(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     for (c in 0 until n) {
                         val idx = r * n + c
-                        val regId = board.regions[idx]
+                        val regId = if (idx in board.regions.indices) board.regions[idx].coerceAtLeast(0) else 0
                         val bgColor = regionColors[regId % regionColors.size]
                         val isCrown = idx in crowns
                         val isConflict = idx in conflicts

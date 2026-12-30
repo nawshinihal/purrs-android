@@ -203,13 +203,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var updateJob: Job? = null
 
     init {
-        observeSocketEvents()
-        tryAutoResumeSession()
-        checkForUpdates(manual = false)
+        runCatching { observeSocketEvents() }
+        runCatching { tryAutoResumeSession() }
+        runCatching { checkForUpdates(manual = false) }
     }
 
     private fun tryAutoResumeSession() {
-        val saved = sessionStore.loadSession() ?: return
+        val saved = runCatching { sessionStore.loadSession() }.getOrNull() ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isUnlocking = true, gateError = null) }
             try {
@@ -227,7 +227,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 enterRoom(session)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 _uiState.update { it.copy(isUnlocking = false) }
             }
         }
@@ -3231,36 +3231,48 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            _uiState.update { it.copy(updateState = UpdateState.Checking) }
-            val result = appUpdater.checkForUpdate()
-            result.fold(
-                onSuccess = { info ->
-                    if (info != null) {
-                        _uiState.update {
-                            it.copy(
-                                updateState = UpdateState.Available(info),
-                                showUpdateDialog = true,
-                            )
+            try {
+                _uiState.update { it.copy(updateState = UpdateState.Checking) }
+                val result = appUpdater.checkForUpdate()
+                result.fold(
+                    onSuccess = { info ->
+                        if (info != null) {
+                            _uiState.update {
+                                it.copy(
+                                    updateState = UpdateState.Available(info),
+                                    showUpdateDialog = true,
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(updateState = UpdateState.UpToDate(BuildConfig.VERSION_NAME))
+                            }
+                            if (manual) {
+                                showToast("Up to date (v${BuildConfig.VERSION_NAME})")
+                            }
                         }
-                    } else {
-                        _uiState.update {
-                            it.copy(updateState = UpdateState.UpToDate(BuildConfig.VERSION_NAME))
-                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Unable to check for updates"
                         if (manual) {
-                            showToast("Up to date (v${BuildConfig.VERSION_NAME})")
+                            _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
+                            showErrorToast("Update check failed: $msg")
+                        } else {
+                            _uiState.update { it.copy(updateState = UpdateState.Idle) }
                         }
-                    }
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: "Unable to check for updates"
-                    if (manual) {
-                        _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
-                        showErrorToast("Update check failed: $msg")
-                    } else {
-                        _uiState.update { it.copy(updateState = UpdateState.Idle) }
-                    }
-                },
-            )
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (manual) {
+                    val msg = t.message ?: "Unable to check for updates"
+                    _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
+                    showErrorToast("Update check failed: $msg")
+                } else {
+                    _uiState.update { it.copy(updateState = UpdateState.Idle) }
+                }
+            }
         }
     }
 

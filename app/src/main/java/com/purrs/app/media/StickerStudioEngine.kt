@@ -79,13 +79,17 @@ object StickerStudioEngine {
             val moduleInstallClient = ModuleInstall.getClient(appContext)
             moduleInstallClient.areModulesAvailable(segmenter)
                 .addOnSuccessListener { avail ->
-                    if (!avail.areModulesAvailable()) {
-                        val request = ModuleInstallRequest.newBuilder()
-                            .addApi(segmenter)
-                            .build()
-                        moduleInstallClient.installModules(request)
+                    runCatching {
+                        if (!avail.areModulesAvailable()) {
+                            val request = ModuleInstallRequest.newBuilder()
+                                .addApi(segmenter)
+                                .build()
+                            moduleInstallClient.installModules(request)
+                                .addOnFailureListener { /* non-critical background prefetch */ }
+                        }
                     }
                 }
+                .addOnFailureListener { /* non-critical background prefetch */ }
         }
     }
 

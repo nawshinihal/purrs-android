@@ -145,8 +145,11 @@ private sealed interface ChatListItem {
     val stableKey: String
     val itemType: String
 
-    data class DayHeader(val dayKey: String, val label: String) : ChatListItem {
-        override val stableKey: String = "day_$dayKey"
+    data class DayHeader(
+        val dayKey: String,
+        val label: String,
+        override val stableKey: String = "day_$dayKey",
+    ) : ChatListItem {
         override val itemType: String = "day_header"
     }
 
@@ -154,8 +157,8 @@ private sealed interface ChatListItem {
         val message: ChatMessage,
         val isGroupedWithPrev: Boolean,
         val showMeta: Boolean,
+        override val stableKey: String = "msg_${message.id}",
     ) : ChatListItem {
-        override val stableKey: String = "msg_${message.id}"
         override val itemType: String = "msg_${message.type}"
     }
 }
@@ -243,9 +246,11 @@ fun ChatScreen(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
 
-    val purrSoundPlayer = remember(appContext) { PurrSoundPlayer(appContext) }
+    val purrSoundPlayer = remember(appContext) {
+        runCatching { PurrSoundPlayer(appContext) }.getOrNull()
+    }
     DisposableEffect(purrSoundPlayer) {
-        onDispose { purrSoundPlayer.release() }
+        onDispose { runCatching { purrSoundPlayer?.release() } }
     }
 
     var showEmojiSheet by remember { mutableStateOf(false) }
@@ -262,7 +267,7 @@ fun ChatScreen(
     var highlightJob by remember { mutableStateOf<Job?>(null) }
 
     val performPanicExit: () -> Unit = {
-        purrSoundPlayer.release()
+        runCatching { purrSoundPlayer?.release() }
         onPanicExit()
         context.findActivity()?.finishAndRemoveTask()
         exitProcess(0)
@@ -337,7 +342,7 @@ fun ChatScreen(
             }.getOrDefault(false)
 
             if (saved) {
-                purrSoundPlayer.reload()
+                runCatching { purrSoundPlayer?.reload() }
                 withContext(Dispatchers.Main) {
                     onShowToast("Custom purr sound updated 🐾")
                 }
@@ -528,7 +533,13 @@ fun ChatScreen(
             lastObservedLatestId = latestMsgId
             if (latestIsMine || listState.firstVisibleItemIndex <= 2) {
                 scrolledUpUnreadCount = 0
-                listState.animateScrollToItem(0)
+                try {
+                    listState.animateScrollToItem(0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Ignore transient scroll state errors during initial composition
+                }
             } else if (prevId != null && prevId != latestMsgId) {
                 scrolledUpUnreadCount += 1
             }
@@ -567,7 +578,7 @@ fun ChatScreen(
                 onStatusDotClick = onReconnectAndSync,
                 onGamesClick = { showGamesSheet = true },
                 onPurrClick = {
-                    purrSoundPlayer.play()
+                    runCatching { purrSoundPlayer?.play() }
                     onSendPurr()
                 },
                 onPurrLongClick = {
@@ -1447,7 +1458,18 @@ private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListIt
     if (messages.isEmpty()) return emptyList()
 
     val chronological = ArrayList<ChatListItem>(messages.size + 4)
+    val usedKeys = HashSet<String>(messages.size + 8)
     var lastDayKey = ""
+
+    fun uniqueKey(base: String): String {
+        if (usedKeys.add(base)) return base
+        var suffix = 2
+        while (true) {
+            val candidate = "${base}_$suffix"
+            if (usedKeys.add(candidate)) return candidate
+            suffix++
+        }
+    }
 
     for (i in messages.indices) {
         val msg = messages[i]
@@ -1456,7 +1478,13 @@ private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListIt
 
         val dayKey = getDayKey(msg.ts)
         if (dayKey != lastDayKey) {
-            chronological.add(ChatListItem.DayHeader(dayKey, formatDayLabel(msg.ts)))
+            chronological.add(
+                ChatListItem.DayHeader(
+                    dayKey = dayKey,
+                    label = formatDayLabel(msg.ts),
+                    stableKey = uniqueKey("day_$dayKey"),
+                )
+            )
             lastDayKey = dayKey
         }
 
@@ -1470,11 +1498,13 @@ private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListIt
             getDayKey(next.ts) != dayKey ||
             (next.ts - msg.ts) > PurrsConstants.GROUP_WINDOW_MS
 
+        val baseMsgKey = if (msg.id.isNotEmpty()) "msg_${msg.id}" else "msg_idx_${i}_${msg.ts}"
         chronological.add(
             ChatListItem.MessageEntry(
                 message = msg,
                 isGroupedWithPrev = isGroupedWithPrev,
                 showMeta = isLastInGroup || msg.edited || msg.isOptimistic,
+                stableKey = uniqueKey(baseMsgKey),
             )
         )
     }
