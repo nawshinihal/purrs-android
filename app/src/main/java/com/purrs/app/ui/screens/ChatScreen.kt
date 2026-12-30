@@ -1,7 +1,9 @@
 package com.purrs.app.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.VibrationEffect
@@ -23,7 +25,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -34,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,7 +78,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +108,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.system.exitProcess
 
 private sealed interface ChatListItem {
     val stableKey: String
@@ -178,6 +182,12 @@ fun ChatScreen(
     var emojiSheetInitialTab by remember { mutableStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    val performPanicExit: () -> Unit = {
+        onPanicExit()
+        context.findActivity()?.finishAndRemoveTask()
+        exitProcess(0)
+    }
 
     // Purr shake animation + multi-pulse waveform vibration matching Purrs web
     val shakeOffset = remember { Animatable(0f) }
@@ -266,7 +276,7 @@ fun ChatScreen(
                 },
                 onPurrClick = onSendPurr,
                 onSettingsClick = { showSettings = true },
-                onPanicExit = onPanicExit,
+                onPanicExit = performPanicExit,
             )
 
             // Non-intrusive update banner if an update is available and dialog was dismissed
@@ -492,7 +502,7 @@ fun ChatScreen(
             onCheckForUpdates = onCheckForUpdates,
             onShowToast = onShowToast,
             onLogout = onLogout,
-            onPanicExit = onPanicExit,
+            onPanicExit = performPanicExit,
         )
     }
 
@@ -602,18 +612,33 @@ private fun ChatHeader(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "Purrs",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.text,
+                var lastPurrsTapAt by remember { mutableLongStateOf(0L) }
+                Box(
                     modifier = Modifier
-                        .pointerInput(Unit) {
-                            detectTapGestures(onDoubleTap = { onPanicExit() })
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastPurrsTapAt < 500L) {
+                                lastPurrsTapAt = 0L
+                                onPanicExit()
+                            } else {
+                                lastPurrsTapAt = now
+                            }
                         }
-                        .padding(vertical = 4.dp),
-                )
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = "Purrs",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.text,
+                    )
+                }
 
                 Row(
                     modifier = Modifier
@@ -930,6 +955,12 @@ private fun formatDayLabel(timestamp: Long): String {
             SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestamp))
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun triggerPurrVibration(context: Context) {

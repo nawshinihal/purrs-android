@@ -96,10 +96,7 @@ class MainActivity : ComponentActivity() {
                         onSetAccent = viewModel::setAccent,
                         onSetCompactMode = viewModel::setCompactMode,
                         onLogout = viewModel::logout,
-                        onPanicExit = {
-                            viewModel.panicExit()
-                            finishAndRemoveTask()
-                        },
+                        onPanicExit = viewModel::panicExit,
                         onShowToast = viewModel::showToast,
                     )
                 }
