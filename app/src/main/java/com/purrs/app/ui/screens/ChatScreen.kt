@@ -66,6 +66,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -95,6 +96,7 @@ import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
+import com.purrs.app.media.PurrSoundPlayer
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.ui.components.ComposerBar
 import com.purrs.app.ui.components.DaySeparator
@@ -210,8 +212,14 @@ fun ChatScreen(
 ) {
     val colors = PurrsThemeTokens.colors
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
+
+    val purrSoundPlayer = remember(appContext) { PurrSoundPlayer(appContext) }
+    DisposableEffect(purrSoundPlayer) {
+        onDispose { purrSoundPlayer.release() }
+    }
 
     var showEmojiSheet by remember { mutableStateOf(false) }
     var showGamesSheet by remember { mutableStateOf(false) }
@@ -221,6 +229,7 @@ fun ChatScreen(
     var highlightJob by remember { mutableStateOf<Job?>(null) }
 
     val performPanicExit: () -> Unit = {
+        purrSoundPlayer.release()
         onPanicExit()
         context.findActivity()?.finishAndRemoveTask()
         exitProcess(0)
@@ -373,7 +382,10 @@ fun ChatScreen(
                 isComfortMode = state.preferences.isComfortMode,
                 onStatusDotClick = onReconnectAndSync,
                 onGamesClick = { showGamesSheet = true },
-                onPurrClick = onSendPurr,
+                onPurrClick = {
+                    purrSoundPlayer.play()
+                    onSendPurr()
+                },
                 onSettingsClick = { showSettings = true },
                 onPanicExit = performPanicExit,
             )
