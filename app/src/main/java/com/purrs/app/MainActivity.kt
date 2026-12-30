@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.purrs.app.ui.components.UpdateDialog
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
 import com.purrs.app.ui.theme.PurrsTheme
@@ -89,11 +90,22 @@ class MainActivity : ComponentActivity() {
                         onCloseLightbox = viewModel::closeLightbox,
                         onRetryLoad = viewModel::retryOpenRoom,
                         onReconnectAndSync = viewModel::reconnectAndSync,
+                        onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                        onOpenUpdateDialog = viewModel::openUpdateDialog,
                         onSetDarkMode = viewModel::setDarkMode,
                         onSetAccent = viewModel::setAccent,
                         onSetCompactMode = viewModel::setCompactMode,
                         onLogout = viewModel::logout,
                         onShowToast = viewModel::showToast,
+                    )
+                }
+
+                if (state.showUpdateDialog) {
+                    UpdateDialog(
+                        updateState = state.updateState,
+                        onDismiss = viewModel::dismissUpdateDialog,
+                        onStartDownload = viewModel::startUpdateDownload,
+                        onInstallReadyApk = viewModel::installReadyUpdate,
                     )
                 }
             }

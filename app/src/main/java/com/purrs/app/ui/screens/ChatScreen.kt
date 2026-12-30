@@ -93,8 +93,10 @@ import com.purrs.app.ui.components.MessageRow
 import com.purrs.app.ui.components.PurrParticleOverlay
 import com.purrs.app.ui.components.SettingsDialog
 import com.purrs.app.ui.components.StickerEmojiSheet
+import com.purrs.app.ui.components.UpdateBanner
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.PurrsUiState
+import com.purrs.app.update.UpdateState
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -156,6 +158,8 @@ fun ChatScreen(
     onCloseLightbox: () -> Unit,
     onRetryLoad: () -> Unit,
     onReconnectAndSync: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
@@ -260,6 +264,19 @@ fun ChatScreen(
                 onPurrClick = onSendPurr,
                 onSettingsClick = { showSettings = true },
             )
+
+            // Non-intrusive update banner if an update is available and dialog was dismissed
+            val availableVersion = when (val st = state.updateState) {
+                is UpdateState.Available -> st.info.versionName
+                is UpdateState.ReadyToInstall -> st.info.versionName
+                else -> null
+            }
+            if (availableVersion != null && !state.showUpdateDialog) {
+                UpdateBanner(
+                    versionName = availableVersion,
+                    onClick = onOpenUpdateDialog,
+                )
+            }
 
         // Messages stage
         Box(
@@ -462,11 +479,13 @@ fun ChatScreen(
             connectionStatus = state.connectionStatus,
             lastSyncSummary = state.lastSyncSummary,
             lastSyncError = state.lastSyncError,
+            updateState = state.updateState,
             onDismiss = { showSettings = false },
             onSetDarkMode = onSetDarkMode,
             onSetAccent = onSetAccent,
             onSetCompactMode = onSetCompactMode,
             onReconnectAndSync = onReconnectAndSync,
+            onCheckForUpdates = onCheckForUpdates,
             onShowToast = onShowToast,
             onLogout = onLogout,
         )

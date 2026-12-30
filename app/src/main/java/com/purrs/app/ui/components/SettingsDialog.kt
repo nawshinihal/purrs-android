@@ -36,6 +36,7 @@ import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import com.purrs.app.update.UpdateState
 
 @Composable
 fun SettingsDialog(
@@ -47,11 +48,13 @@ fun SettingsDialog(
     connectionStatus: String,
     lastSyncSummary: String,
     lastSyncError: String?,
+    updateState: UpdateState,
     onDismiss: () -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
     onReconnectAndSync: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     onShowToast: (String) -> Unit,
     onLogout: () -> Unit,
 ) {
@@ -218,6 +221,41 @@ fun SettingsDialog(
                         onReconnectAndSync()
                     },
                     modifier = Modifier.weight(1f),
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            Text(
+                text = "App Update",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textMuted,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                val updateLabel = when (updateState) {
+                    is UpdateState.Checking -> "Checking…"
+                    is UpdateState.Downloading -> "Downloading…"
+                    is UpdateState.Available -> "Update v${updateState.info.versionName}"
+                    is UpdateState.ReadyToInstall -> "Install v${updateState.info.versionName}"
+                    else -> "Check for Updates"
+                }
+                FlatChipButton(
+                    label = updateLabel,
+                    primary = updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall,
+                    onClick = {
+                        onDismiss()
+                        onCheckForUpdates()
+                    },
                 )
             }
 

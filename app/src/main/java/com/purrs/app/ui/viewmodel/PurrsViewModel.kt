@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.purrs.app.BuildConfig
 import com.purrs.app.PurrsApplication
 import com.purrs.app.crypto.PurrsCrypto
 import com.purrs.app.data.ActiveSession
@@ -20,6 +21,8 @@ import com.purrs.app.media.ImageProcessor
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.media.VoicePlayerManager
 import com.purrs.app.media.VoiceRecorderManager
+import com.purrs.app.update.InstallLaunchResult
+import com.purrs.app.update.UpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -84,6 +87,8 @@ data class PurrsUiState(
     val toastIsError: Boolean = false,
     val purrShakeNonce: Int = 0,
     val preferences: UserPreferences = UserPreferences(),
+    val updateState: UpdateState = UpdateState.Idle,
+    val showUpdateDialog: Boolean = false,
 )
 
 class PurrsViewModel(application: Application) : AndroidViewModel(application) {
@@ -92,6 +97,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val socketClient = app.socketClient
     private val mediaRepository = app.mediaRepository
     private val sessionStore = app.sessionStore
+    private val appUpdater = app.appUpdater
 
     private val voiceRecorder = VoiceRecorderManager(application)
     private val voicePlayer = VoicePlayerManager(application, mediaRepository, viewModelScope)
@@ -117,10 +123,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var recordingTimerJob: Job? = null
     private var toastJob: Job? = null
     private var syncJob: Job? = null
+    private var updateJob: Job? = null
 
     init {
         observeSocketEvents()
         tryAutoResumeSession()
+        checkForUpdates(manual = false)
     }
 
     private fun tryAutoResumeSession() {
@@ -438,7 +446,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         pendingKey = null
 
         _uiState.update {
-            PurrsUiState(preferences = it.preferences)
+            PurrsUiState(
+                preferences = it.preferences,
+                updateState = it.updateState,
+                showUpdateDialog = it.showUpdateDialog,
+            )
         }
     }
 
@@ -1551,6 +1563,130 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(lightboxMedia = null) }
     }
 
+    // ---------- In-App OTA Updater ----------
+
+    fun checkForUpdates(manual: Boolean = true) {
+        val current = _uiState.value.updateState
+        if (current is UpdateState.Checking || current is UpdateState.Downloading) return
+        if (manual && (current is UpdateState.Available || current is UpdateState.ReadyToInstall)) {
+            _uiState.update { it.copy(showUpdateDialog = true) }
+            return
+        }
+
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _uiState.update { it.copy(updateState = UpdateState.Checking) }
+            val result = appUpdater.checkForUpdate()
+            result.fold(
+                onSuccess = { info ->
+                    if (info != null) {
+                        _uiState.update {
+                            it.copy(
+                                updateState = UpdateState.Available(info),
+                                showUpdateDialog = true,
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(updateState = UpdateState.UpToDate(BuildConfig.VERSION_NAME))
+                        }
+                        if (manual) {
+                            showToast("Up to date (v${BuildConfig.VERSION_NAME})")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Unable to check for updates"
+                    if (manual) {
+                        _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
+                        showErrorToast("Update check failed: $msg")
+                    } else {
+                        _uiState.update { it.copy(updateState = UpdateState.Idle) }
+                    }
+                },
+            )
+        }
+    }
+
+    fun openUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = true) }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.updateState is UpdateState.Downloading) return
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun startUpdateDownload() {
+        val info = when (val st = _uiState.value.updateState) {
+            is UpdateState.Available -> st.info
+            is UpdateState.Error -> st.info
+            else -> null
+        } ?: return
+
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showUpdateDialog = true,
+                    updateState = UpdateState.Downloading(
+                        info = info,
+                        progress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = -1L,
+                    ),
+                )
+            }
+
+            val result = appUpdater.downloadApk(info) { progress, downloaded, total ->
+                _uiState.update {
+                    it.copy(
+                        updateState = UpdateState.Downloading(
+                            info = info,
+                            progress = progress,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                        )
+                    )
+                }
+            }
+
+            result.fold(
+                onSuccess = { apkFile ->
+                    _uiState.update {
+                        it.copy(updateState = UpdateState.ReadyToInstall(info, apkFile))
+                    }
+                    installReadyUpdate()
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Download failed"
+                    _uiState.update {
+                        it.copy(updateState = UpdateState.Error(msg, info))
+                    }
+                    showErrorToast("Update failed: $msg")
+                },
+            )
+        }
+    }
+
+    fun installReadyUpdate() {
+        val ready = _uiState.value.updateState as? UpdateState.ReadyToInstall ?: return
+        appUpdater.launchInstaller(ready.apkFile).fold(
+            onSuccess = { outcome ->
+                if (outcome == InstallLaunchResult.NEEDS_PERMISSION_SETTINGS) {
+                    showToast("Allow installs from Purrs, then tap Install Now")
+                }
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "Unable to launch installer"
+                _uiState.update {
+                    it.copy(updateState = UpdateState.Error(msg, ready.info))
+                }
+                showErrorToast(msg)
+            },
+        )
+    }
+
     // ---------- Preferences ----------
 
     fun setDarkMode(dark: Boolean) {
@@ -1624,6 +1760,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         syncJob?.cancel()
+        updateJob?.cancel()
         recordingTimerJob?.cancel()
         voiceRecorder.cancel()
         voicePlayer.release()

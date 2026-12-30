@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
 android {
     namespace = "com.purrs.app"
     compileSdk = 35
@@ -12,10 +14,15 @@ android {
         applicationId = "com.purrs.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciRunNumber
+        versionName = "1.0.$ciRunNumber"
 
         buildConfigField("String", "PURRS_BASE_URL", "\"https://2chonk.up.railway.app\"")
+        buildConfigField(
+            "String",
+            "UPDATE_MANIFEST_URL",
+            "\"https://github.com/nawshinihal/purrs-android/releases/download/latest/version.json\""
+        )
 
         vectorDrawables {
             useSupportLibrary = true

@@ -15,6 +15,7 @@ import com.purrs.app.data.PurrsSocketClient
 import com.purrs.app.data.SessionStore
 import com.purrs.app.media.EncryptedMediaFetcher
 import com.purrs.app.media.EncryptedMediaKeyer
+import com.purrs.app.update.AppUpdater
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,8 @@ class PurrsApplication : Application(), ImageLoaderFactory {
     lateinit var mediaRepository: MediaRepository
         private set
     lateinit var sessionStore: SessionStore
+        private set
+    lateinit var appUpdater: AppUpdater
         private set
 
     override fun onCreate() {
@@ -58,6 +61,7 @@ class PurrsApplication : Application(), ImageLoaderFactory {
         socketClient = PurrsSocketClient(BuildConfig.PURRS_BASE_URL, socketOkHttpClient)
         mediaRepository = MediaRepository(this, apiClient)
         sessionStore = SessionStore(this)
+        appUpdater = AppUpdater(this, okHttpClient)
     }
 
     override fun newImageLoader(): ImageLoader {

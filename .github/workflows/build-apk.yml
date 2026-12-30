@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
@@ -24,16 +27,47 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache debug signing keystore for in-place OTA updates
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: purrs-android-debug-keystore-v1
+
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
+      - name: Generate version.json manifest
+        run: |
+          cat <<EOF > app/build/outputs/apk/debug/version.json
+          {
+            "versionCode": ${{ github.run_number }},
+            "versionName": "1.0.${{ github.run_number }}",
+            "apkUrl": "https://github.com/nawshinihal/purrs-android/releases/download/latest/app-debug.apk"
+          }
+          EOF
+          cat app/build/outputs/apk/debug/version.json
+
       - name: Upload app-debug.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: purrs-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/version.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish rolling latest release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Purrs Latest (v1.0.${{ github.run_number }})
+          body: "Automated debug APK build #${{ github.run_number }} (`v1.0.${{ github.run_number }}`)."
+          make_latest: true
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/version.json
