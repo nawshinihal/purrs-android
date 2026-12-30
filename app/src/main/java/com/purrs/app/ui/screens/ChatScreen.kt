@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.ExperienceMode
+import com.purrs.app.data.GroupMember
 import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
@@ -197,6 +198,11 @@ fun ChatScreen(
     onSetLargeText: (Boolean) -> Unit,
     onSwitchRoom: (SavedRoom) -> Unit,
     onJoinAnotherRoom: () -> Unit,
+    onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
+    onJoinGroup: (secretCode: String, displayName: String) -> Unit,
+    onRemoveGroupMember: (GroupMember) -> Unit,
+    onDeleteGroup: () -> Unit,
+    onExitGroup: () -> Unit,
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
     onShowToast: (String) -> Unit,
@@ -352,13 +358,18 @@ fun ChatScreen(
         ) {
             // Flat minimalist header
             ChatHeader(
+                headerTitle = if (state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty()) {
+                    state.currentGroupName
+                } else {
+                    "Purrs"
+                },
                 activeSender = state.activeSender,
                 isConnected = state.isConnected,
                 otherOnline = state.otherOnline,
                 otherPresenceLastSeen = state.otherPresenceLastSeen,
                 isGroupRoom = state.isGroupRoom,
                 onlineMembers = state.onlineMembers,
-                knownMemberCount = state.knownMembers.size,
+                knownMemberCount = maxOf(state.knownMembers.size, state.currentGroupMembers.size),
                 isComfortMode = state.preferences.isComfortMode,
                 onStatusDotClick = onReconnectAndSync,
                 onGamesClick = { showGamesSheet = true },
@@ -613,13 +624,20 @@ fun ChatScreen(
         )
     }
 
-    // Appearance, Mode, Rooms & Security Settings Dialog
+    // Appearance, Mode, Rooms, Group Management & Security Settings Dialog
     if (showSettings) {
         SettingsDialog(
             preferences = state.preferences,
+            deviceUserId = state.deviceUserId,
             activeSender = state.activeSender,
             activeRoomHash = state.activeRoomHash,
+            activeSecretCode = state.activeSecretCode,
             savedRooms = state.savedRooms,
+            isCurrentRoomGroup = state.isCurrentRoomGroup,
+            currentGroupName = state.currentGroupName,
+            currentGroupCreatorId = state.currentGroupCreatorId,
+            isCurrentUserGroupCreator = state.isCurrentUserGroupCreator,
+            currentGroupMembers = state.currentGroupMembers,
             serverRoomId = state.serverRoomId,
             roomHashPrefix = state.roomHashPrefix,
             codeLength = state.codeLength,
@@ -635,6 +653,11 @@ fun ChatScreen(
             onSetLargeText = onSetLargeText,
             onSwitchRoom = onSwitchRoom,
             onJoinAnotherRoom = onJoinAnotherRoom,
+            onCreateGroup = onCreateGroup,
+            onJoinGroup = onJoinGroup,
+            onRemoveGroupMember = onRemoveGroupMember,
+            onDeleteGroup = onDeleteGroup,
+            onExitGroup = onExitGroup,
             onReconnectAndSync = onReconnectAndSync,
             onCheckForUpdates = onCheckForUpdates,
             onShowToast = onShowToast,
@@ -774,6 +797,7 @@ private fun BoxScope.ToastPillOverlay(
 
 @Composable
 private fun ChatHeader(
+    headerTitle: String,
     activeSender: String,
     isConnected: Boolean,
     otherOnline: Boolean,
@@ -862,9 +886,10 @@ private fun ChatHeader(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        text = "Purrs",
+                        text = headerTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.text,
+                        maxLines = 1,
                     )
                 }
 

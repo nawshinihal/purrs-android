@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.purrs.app.crypto.PurrsCrypto
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class SavedCredentials(
     val secretCode: String,
@@ -33,7 +34,21 @@ class SessionStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun saveSession(secretCode: String, sender: String, roomHash: String? = null) {
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, null)?.trim()
+        if (!existing.isNullOrEmpty()) return existing
+        val created = "dev-${UUID.randomUUID()}"
+        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
+    fun saveSession(
+        secretCode: String,
+        sender: String,
+        roomHash: String? = null,
+        isGroup: Boolean? = null,
+        groupName: String? = null,
+    ) {
         val cleanCode = secretCode.trim()
         val cleanSender = sender.trim()
         if (cleanCode.isEmpty() || cleanSender.isEmpty()) return
@@ -44,12 +59,15 @@ class SessionStore(context: Context) {
             .apply()
 
         val hash = roomHash ?: PurrsCrypto.sha256Hex(cleanCode)
+        val existing = loadSavedRooms().firstOrNull { it.roomHash == hash }
         rememberRoom(
             SavedRoom(
                 secretCode = cleanCode,
                 roomHash = hash,
                 sender = cleanSender,
-                isLegacyRoom = PurrsConstants.isLegacyTwoUserSender(cleanSender),
+                isLegacyRoom = if (isGroup == true) false else (existing?.isLegacyRoom ?: PurrsConstants.isLegacyTwoUserSender(cleanSender)),
+                isGroup = isGroup ?: (existing?.isGroup ?: false),
+                groupName = groupName?.takeIf { it.isNotBlank() } ?: (existing?.groupName ?: ""),
                 lastUsedAt = System.currentTimeMillis(),
             )
         )
@@ -102,6 +120,8 @@ class SessionStore(context: Context) {
                                     "legacy",
                                     PurrsConstants.isLegacyTwoUserSender(sender),
                                 ),
+                                isGroup = obj.optBoolean("isGroup", false),
+                                groupName = obj.optString("groupName", ""),
                                 lastUsedAt = obj.optLong("lastUsedAt", 0L),
                             )
                         )
@@ -139,6 +159,8 @@ class SessionStore(context: Context) {
                     .put("hash", room.roomHash)
                     .put("sender", room.sender)
                     .put("legacy", room.isLegacyRoom)
+                    .put("isGroup", room.isGroup)
+                    .put("groupName", room.groupName)
                     .put("lastUsedAt", room.lastUsedAt)
             )
         }
@@ -194,6 +216,7 @@ class SessionStore(context: Context) {
         private const val PREFS_NAME = "purrs_native_prefs"
         private const val KEY_CODE = "saved_secret_code"
         private const val KEY_SENDER = "saved_sender"
+        private const val KEY_DEVICE_ID = "purrs_device_id"
         private const val KEY_SAVED_ROOMS = "saved_rooms_v1"
         private const val KEY_EXPERIENCE_MODE = "pref_experience_mode"
         private const val KEY_DARK = "pref_dark_mode"

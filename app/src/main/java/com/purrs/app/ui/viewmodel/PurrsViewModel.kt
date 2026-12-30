@@ -17,6 +17,7 @@ import com.purrs.app.data.ActiveSession
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.GameStateData
+import com.purrs.app.data.GroupMember
 import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsApiClient
@@ -71,12 +72,18 @@ data class PurrsUiState(
     val gateError: String? = null,
     val gateShakeNonce: Int = 0,
     // Chat state
+    val deviceUserId: String = "",
     val activeSender: String = "me",
     val activeRoomHash: String = "",
+    val activeSecretCode: String = "",
     val serverRoomId: String = "",
     val roomHashPrefix: String = "",
     val codeLength: Int = 0,
     val savedRooms: List<SavedRoom> = emptyList(),
+    val isCurrentRoomGroup: Boolean = false,
+    val currentGroupName: String = "",
+    val currentGroupCreatorId: String = "",
+    val currentGroupMembers: List<GroupMember> = emptyList(),
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
     val lastSyncSummary: String = "Not synced yet",
@@ -127,7 +134,12 @@ data class PurrsUiState(
         }
 
     val isGroupRoom: Boolean
-        get() = knownMembers.size >= 3
+        get() = isCurrentRoomGroup || knownMembers.size >= 3
+
+    val isCurrentUserGroupCreator: Boolean
+        get() = isCurrentRoomGroup &&
+            currentGroupCreatorId.isNotEmpty() &&
+            (currentGroupCreatorId == deviceUserId || currentGroupCreatorId == activeSender)
 }
 
 class PurrsViewModel(application: Application) : AndroidViewModel(application) {
@@ -152,9 +164,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         GateStep.CODE
     }
 
+    private val deviceId: String = sessionStore.getOrCreateDeviceId()
+
     private val _uiState = MutableStateFlow(
         PurrsUiState(
             gateStep = initialGateStep,
+            deviceUserId = deviceId,
             preferences = initialPrefs,
             savedRooms = initialSavedRooms,
         )
@@ -509,6 +524,221 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun createGroupRoom(
+        groupName: String,
+        secretCode: String,
+        displayName: String,
+    ) {
+        val cleanGroupName = groupName.trim().take(64)
+        val cleanCode = secretCode.trim()
+        val cleanDisplayName = displayName.trim().take(32)
+        if (cleanGroupName.isEmpty()) {
+            showErrorToast("Please enter a group name")
+            return
+        }
+        if (cleanCode.isEmpty()) {
+            showErrorToast("Please enter a group secret code")
+            return
+        }
+        if (cleanDisplayName.isEmpty()) {
+            showErrorToast("Please enter your display name")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val (hash, key) = withContext(Dispatchers.Default) {
+                    val h = PurrsCrypto.sha256Hex(cleanCode)
+                    val k = PurrsCrypto.deriveEncryptionKey(cleanCode, h)
+                    h to k
+                }
+                apiClient.createGroup(
+                    codeHash = hash,
+                    groupName = cleanGroupName,
+                    creatorId = deviceId,
+                    creatorName = cleanDisplayName,
+                )
+                sessionStore.saveSession(
+                    secretCode = cleanCode,
+                    sender = cleanDisplayName,
+                    roomHash = hash,
+                    isGroup = true,
+                    groupName = cleanGroupName,
+                )
+                val session = ActiveSession(
+                    secretCode = cleanCode,
+                    roomHash = hash,
+                    encryptionKey = key,
+                    activeSender = cleanDisplayName,
+                )
+                enterRoom(session)
+                showToast("Created \"$cleanGroupName\"")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to create group")
+            }
+        }
+    }
+
+    fun joinGroupRoom(
+        secretCode: String,
+        displayName: String,
+    ) {
+        val cleanCode = secretCode.trim()
+        val cleanDisplayName = displayName.trim().take(32)
+        if (cleanCode.isEmpty()) {
+            showErrorToast("Please enter the group secret code")
+            return
+        }
+        if (cleanDisplayName.isEmpty()) {
+            showErrorToast("Please enter your display name")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val (hash, key) = withContext(Dispatchers.Default) {
+                    val h = PurrsCrypto.sha256Hex(cleanCode)
+                    val k = PurrsCrypto.deriveEncryptionKey(cleanCode, h)
+                    h to k
+                }
+                // Verify the group exists and that this user is not banned before switching rooms
+                val snapshot = apiClient.openRoom(
+                    codeHash = hash,
+                    encryptionKey = key,
+                    activeSender = cleanDisplayName,
+                    userId = deviceId,
+                    requireExisting = true,
+                )
+                sessionStore.saveSession(
+                    secretCode = cleanCode,
+                    sender = cleanDisplayName,
+                    roomHash = hash,
+                    isGroup = snapshot.isGroup,
+                    groupName = snapshot.groupName,
+                )
+                val session = ActiveSession(
+                    secretCode = cleanCode,
+                    roomHash = hash,
+                    encryptionKey = key,
+                    activeSender = cleanDisplayName,
+                )
+                enterRoom(session)
+                val label = snapshot.groupName.ifEmpty { "group" }
+                showToast("Joined \"$label\"")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to join group")
+            }
+        }
+    }
+
+    fun removeGroupMember(member: GroupMember) {
+        val session = activeSession ?: return
+        viewModelScope.launch {
+            try {
+                val updatedMembers = apiClient.removeGroupMember(
+                    codeHash = session.roomHash,
+                    creatorId = deviceId,
+                    targetId = member.id,
+                    targetName = member.name,
+                )
+                _uiState.update { it.copy(currentGroupMembers = updatedMembers) }
+                showToast("Removed ${member.name}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to remove member")
+            }
+        }
+    }
+
+    fun deleteCurrentGroup() {
+        val session = activeSession ?: return
+        val groupLabel = _uiState.value.currentGroupName.ifEmpty { "Group" }
+        viewModelScope.launch {
+            try {
+                apiClient.deleteGroup(
+                    codeHash = session.roomHash,
+                    creatorId = deviceId,
+                )
+                sessionStore.removeSavedRoom(session.roomHash)
+                returnToPreviousRoom("\"$groupLabel\" deleted")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to delete group")
+            }
+        }
+    }
+
+    fun exitCurrentGroup() {
+        val session = activeSession ?: return
+        val groupLabel = _uiState.value.currentGroupName.ifEmpty { "group" }
+        viewModelScope.launch {
+            try {
+                val sockResult = socketClient.emitLeaveGroup()
+                if (sockResult.isFailure) {
+                    apiClient.leaveGroup(
+                        codeHash = session.roomHash,
+                        userId = deviceId,
+                        sender = session.activeSender,
+                    )
+                }
+                sessionStore.removeSavedRoom(session.roomHash)
+                returnToPreviousRoom("Exited \"$groupLabel\"")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to exit group")
+            }
+        }
+    }
+
+    private fun returnToPreviousRoom(notice: String) {
+        val remaining = sessionStore.loadSavedRooms()
+        // Prefer returning to Room 1 or another 1-on-1 room first, else any other saved room
+        val fallback = remaining.firstOrNull { !it.isGroup && it.isLegacyRoom }
+            ?: remaining.firstOrNull { !it.isGroup }
+            ?: remaining.firstOrNull()
+
+        if (fallback != null) {
+            viewModelScope.launch {
+                try {
+                    val key = withContext(Dispatchers.Default) {
+                        PurrsCrypto.deriveEncryptionKey(fallback.secretCode, fallback.roomHash)
+                    }
+                    sessionStore.saveSession(
+                        secretCode = fallback.secretCode,
+                        sender = fallback.sender,
+                        roomHash = fallback.roomHash,
+                        isGroup = fallback.isGroup,
+                        groupName = fallback.groupName,
+                    )
+                    enterRoom(
+                        ActiveSession(
+                            secretCode = fallback.secretCode,
+                            roomHash = fallback.roomHash,
+                            encryptionKey = key,
+                            activeSender = fallback.sender,
+                        )
+                    )
+                    showToast(notice)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    logout()
+                    showToast(notice)
+                }
+            }
+        } else {
+            logout()
+            showToast(notice)
+        }
+    }
+
     // ---------- Room Lifecycle & Sync ----------
 
     private fun enterRoom(session: ActiveSession) {
@@ -528,10 +758,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 isUnlocking = false,
                 activeSender = session.activeSender,
                 activeRoomHash = session.roomHash,
+                activeSecretCode = session.secretCode,
                 serverRoomId = "",
                 roomHashPrefix = session.roomHash.take(16),
                 codeLength = session.secretCode.length,
                 savedRooms = sessionStore.loadSavedRooms(),
+                isCurrentRoomGroup = false,
+                currentGroupName = "",
+                currentGroupCreatorId = "",
+                currentGroupMembers = emptyList(),
                 isLoadingRoom = true,
                 roomError = null,
                 isConnected = false,
@@ -570,8 +805,19 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     codeHash = session.roomHash,
                     encryptionKey = session.encryptionKey,
                     activeSender = session.activeSender,
+                    userId = deviceId,
                 )
                 if (activeSession?.roomHash != session.roomHash) return@launch
+
+                if (snapshot.isGroup) {
+                    sessionStore.saveSession(
+                        secretCode = session.secretCode,
+                        sender = session.activeSender,
+                        roomHash = session.roomHash,
+                        isGroup = true,
+                        groupName = snapshot.groupName,
+                    )
+                }
 
                 val sortedMessages = snapshot.messages.sortedBy { m -> m.ts }
                 val linkedPins = linkPinnedItems(snapshot.pinnedItems, sortedMessages)
@@ -580,6 +826,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isLoadingRoom = false,
                         roomError = null,
                         serverRoomId = snapshot.roomId,
+                        savedRooms = sessionStore.loadSavedRooms(),
+                        isCurrentRoomGroup = snapshot.isGroup,
+                        currentGroupName = snapshot.groupName,
+                        currentGroupCreatorId = snapshot.creatorId,
+                        currentGroupMembers = snapshot.groupMembers,
                         lastSyncSummary = "HTTP 200 · ${snapshot.messages.size} msgs",
                         lastSyncError = if (snapshot.decryptErrorCount > 0) {
                             "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
@@ -597,6 +848,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
                         pinnedItems = linkedPins,
+                        isCurrentRoomGroup = snapshot.isGroup,
+                        currentGroupName = snapshot.groupName.ifEmpty { state.currentGroupName },
+                        currentGroupCreatorId = snapshot.creatorId.ifEmpty { state.currentGroupCreatorId },
+                        currentGroupMembers = snapshot.groupMembers.ifEmpty { state.currentGroupMembers },
                     )
                 }
                 if (snapshot.decryptErrorCount > 0) {
@@ -606,12 +861,19 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     clearErrorBanner()
                 }
-                socketClient.connect(session.roomHash, session.activeSender)
+                socketClient.connect(session.roomHash, session.activeSender, deviceId)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 if (activeSession?.roomHash != session.roomHash) return@launch
                 val err = t.message ?: "Unable to connect to Purrs."
+                if (err.contains("removed from this group", ignoreCase = true) ||
+                    err.contains("has been deleted", ignoreCase = true)
+                ) {
+                    sessionStore.removeSavedRoom(session.roomHash)
+                    returnToPreviousRoom(err)
+                    return@launch
+                }
                 _uiState.update {
                     it.copy(
                         isLoadingRoom = false,
@@ -634,7 +896,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun reconnectAndSync() {
         val session = activeSession ?: return
         showToast("Syncing room…")
-        socketClient.connect(session.roomHash, session.activeSender)
+        socketClient.connect(session.roomHash, session.activeSender, deviceId)
         syncRoomFromServer(showStatusOnSuccess = true)
     }
 
@@ -647,6 +909,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     codeHash = session.roomHash,
                     encryptionKey = session.encryptionKey,
                     activeSender = session.activeSender,
+                    userId = deviceId,
                 )
                 if (activeSession?.roomHash != session.roomHash) return@launch
 
@@ -691,6 +954,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
                         pinnedItems = linkedPins,
+                        isCurrentRoomGroup = snapshot.isGroup,
+                        currentGroupName = snapshot.groupName.ifEmpty { state.currentGroupName },
+                        currentGroupCreatorId = snapshot.creatorId.ifEmpty { state.currentGroupCreatorId },
+                        currentGroupMembers = snapshot.groupMembers.ifEmpty { state.currentGroupMembers },
                     )
                 }
                 if (snapshot.decryptErrorCount > 0) {
@@ -790,7 +1057,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
         val session = activeSession ?: return
         if (foreground) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             syncRoomFromServer(showStatusOnSuccess = false)
             markRoomAsSeen()
         } else {
@@ -894,6 +1161,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     otherPresenceLastSeen = otherLastSeenNow,
                                     onlineMembers = event.onlineMembers,
                                     memberLastSeen = state.memberLastSeen + event.lastSeen,
+                                    isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
+                                    currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
+                                    currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
+                                    currentGroupMembers = event.members.ifEmpty { state.currentGroupMembers },
                                 )
                             }
                             if (hasRoomMismatch) {
@@ -923,6 +1194,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     otherPresenceLastSeen = otherLastSeenNow,
                                     onlineMembers = event.onlineMembers,
                                     memberLastSeen = state.memberLastSeen + event.lastSeen,
+                                    isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
+                                    currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
+                                    currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
+                                    currentGroupMembers = event.members.ifEmpty { state.currentGroupMembers },
                                 )
                             }
                         }
@@ -1097,6 +1372,57 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
 
+                        is PurrsSocketEvent.GroupUpdated -> {
+                            _uiState.update { state ->
+                                state.copy(
+                                    isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
+                                    currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
+                                    currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
+                                    currentGroupMembers = event.members,
+                                )
+                            }
+                        }
+
+                        is PurrsSocketEvent.GroupMemberRemoved -> {
+                            _uiState.update { state ->
+                                state.copy(currentGroupMembers = event.members)
+                            }
+                            if (event.memberName.isNotEmpty() && event.memberId != deviceId) {
+                                showToast("${event.memberName} was removed from the group")
+                            }
+                        }
+
+                        is PurrsSocketEvent.GroupMemberLeft -> {
+                            _uiState.update { state ->
+                                state.copy(currentGroupMembers = event.members)
+                            }
+                            if (event.memberName.isNotEmpty() && event.memberId != deviceId) {
+                                showToast("${event.memberName} left the group")
+                            }
+                        }
+
+                        is PurrsSocketEvent.GroupRemoved -> {
+                            val removedHash = session.roomHash
+                            sessionStore.removeSavedRoom(removedHash)
+                            val notice = if (event.groupName.isNotEmpty()) {
+                                "You were removed from \"${event.groupName}\""
+                            } else {
+                                event.reason.ifEmpty { "You were removed from the group" }
+                            }
+                            returnToPreviousRoom(notice)
+                        }
+
+                        is PurrsSocketEvent.GroupDeleted -> {
+                            val deletedHash = session.roomHash
+                            sessionStore.removeSavedRoom(deletedHash)
+                            val notice = if (event.groupName.isNotEmpty()) {
+                                "\"${event.groupName}\" was deleted by the creator"
+                            } else {
+                                event.reason.ifEmpty { "Group was deleted by the creator" }
+                            }
+                            returnToPreviousRoom(notice)
+                        }
+
                         PurrsSocketEvent.RoomCleared -> {
                             voicePlayer.stop()
                             clearUnreadNotifications()
@@ -1223,7 +1549,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -1322,7 +1648,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun sendEmojiSticker(emoji: String) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -1461,7 +1787,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun sendCustomStickerBytes(bytes: ByteArray, mimeType: String) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -1502,7 +1828,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun sendEncodedGifBytes(bytes: ByteArray) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -1533,7 +1859,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val session = activeSession ?: return
         val uri = _uiState.value.pendingImageUri ?: return
         if (!saveToStickers && !socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -1691,7 +2017,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -1903,7 +2229,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val nextReaction = if (currentMine == reactionKey) null else reactionKey
 
         if (!socketClient.emitReactionUpdate(messageId, nextReaction)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to react")
             return
         }
@@ -1913,7 +2239,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun unsendMessage(messageId: String) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to unsend")
             return
         }
@@ -1932,7 +2258,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun sendPurrNudge() {
         val session = activeSession ?: return
         if (!socketClient.emitPurrShake(session.activeSender)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to send purr")
             return
         }
@@ -1945,7 +2271,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun launchGame(gameType: String) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room yet — reconnecting…")
             return
         }
@@ -2055,7 +2381,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             .put("winner", nextWinner)
 
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to make move")
         }
     }
@@ -2070,7 +2396,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             .put("winner", "")
 
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to start rematch")
         }
     }
@@ -2079,7 +2405,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val session = activeSession ?: return
         if (!PurrsConstants.RPS_EMOJI_MAP.containsKey(choiceKey)) return
         if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to lock pick")
             return
         }
@@ -2116,7 +2442,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val nextRound = (message.gameState?.rpsRound ?: 1) + 1
         val nextState = JSONObject().put("round", nextRound)
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to start rematch")
         }
     }

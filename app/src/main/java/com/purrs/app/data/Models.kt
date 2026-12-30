@@ -62,11 +62,19 @@ enum class ExperienceMode(val key: String, val label: String) {
     COMFORT("comfort", "Comfort"),
 }
 
+data class GroupMember(
+    val id: String,
+    val name: String,
+    val joinedAt: Long = 0L,
+)
+
 data class SavedRoom(
     val secretCode: String,
     val roomHash: String,
     val sender: String,
     val isLegacyRoom: Boolean = false,
+    val isGroup: Boolean = false,
+    val groupName: String = "",
     val lastUsedAt: Long = System.currentTimeMillis(),
 )
 
@@ -83,6 +91,10 @@ data class RoomSnapshot(
     val onlineMembers: List<String> = emptyList(),
     val memberLastSeen: Map<String, Long> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
+    val isGroup: Boolean = false,
+    val groupName: String = "",
+    val creatorId: String = "",
+    val groupMembers: List<GroupMember> = emptyList(),
     val decryptErrorCount: Int = 0,
     val lastDecryptError: String? = null,
 )

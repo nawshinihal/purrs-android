@@ -7,6 +7,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
@@ -28,13 +29,27 @@ class PurrsApiClient(
         codeHash: String,
         encryptionKey: SecretKey,
         activeSender: String,
+        userId: String = "",
+        requireExisting: Boolean = false,
     ): RoomSnapshot = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("codeHash", codeHash).toString()
+        val bodyJson = JSONObject()
+            .put("codeHash", codeHash)
+            .put("sender", activeSender)
+        if (userId.isNotEmpty()) {
+            bodyJson.put("userId", userId)
+        }
+        if (requireExisting) {
+            bodyJson.put("requireExisting", true)
+            bodyJson.put("isGroup", true)
+        }
         val req = Request.Builder()
             .url("$baseUrl/api/rooms/open")
             .header("x-room-hash", codeHash)
             .header("Cache-Control", "no-store")
-            .post(body.toRequestBody(jsonMediaType))
+            .apply {
+                if (userId.isNotEmpty()) header("x-user-id", userId)
+            }
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
             .build()
 
         httpClient.newCall(req).execute().use { res ->
@@ -147,6 +162,11 @@ class PurrsApiClient(
                 decodedMoods.entries.firstOrNull { it.key != activeSender }?.value.orEmpty()
             }
 
+            val isGroup = room.optBoolean("is_group", room.optBoolean("isGroup", false))
+            val groupName = room.optNonNullString("group_name") ?: room.optNonNullString("groupName") ?: ""
+            val creatorId = room.optNonNullString("creator_id") ?: room.optNonNullString("creatorId") ?: ""
+            val groupMembers = parseGroupMembers(room.optJSONArray("members"))
+
             RoomSnapshot(
                 roomId = room.optNonNullString("id") ?: "",
                 otherLastSeen = otherLastSeen,
@@ -160,6 +180,10 @@ class PurrsApiClient(
                 onlineMembers = onlineMembers,
                 memberLastSeen = memberLastSeen,
                 pinnedItems = pinnedItems,
+                isGroup = isGroup,
+                groupName = groupName,
+                creatorId = creatorId,
+                groupMembers = groupMembers,
                 decryptErrorCount = decryptErrorCount,
                 lastDecryptError = lastDecryptError,
             )
@@ -326,6 +350,120 @@ class PurrsApiClient(
         }
     }
 
+    suspend fun createGroup(
+        codeHash: String,
+        groupName: String,
+        creatorId: String,
+        creatorName: String,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("roomId", codeHash)
+            .put("isGroup", true)
+            .put("groupName", groupName)
+            .put("creatorId", creatorId)
+            .put("sender", creatorName)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/groups/create")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to create group")
+            }
+            json
+        }
+    }
+
+    suspend fun removeGroupMember(
+        codeHash: String,
+        creatorId: String,
+        targetId: String,
+        targetName: String,
+    ): List<GroupMember> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("creatorId", creatorId)
+            .put("targetId", targetId)
+            .put("targetName", targetName)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/groups/remove-member")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to remove member")
+            }
+            parseGroupMembers(json.optJSONArray("members"))
+        }
+    }
+
+    suspend fun deleteGroup(
+        codeHash: String,
+        creatorId: String,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("creatorId", creatorId)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/groups/delete")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to delete group")
+            }
+        }
+    }
+
+    suspend fun leaveGroup(
+        codeHash: String,
+        userId: String,
+        sender: String,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("userId", userId)
+            .put("sender", sender)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/groups/leave")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                val rawBody = res.body?.string().orEmpty()
+                val json = runCatching { JSONObject(rawBody) }.getOrNull()
+                val serverErr = json?.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to leave group")
+            }
+        }
+    }
+
     suspend fun clearRoom(codeHash: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("codeHash", codeHash).toString()
         val req = Request.Builder()
@@ -463,6 +601,26 @@ class PurrsApiClient(
                 val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
                 if (plain.isNotEmpty() && plain != "[Unable to decrypt]") {
                     result[sender] = plain
+                }
+            }
+            return result
+        }
+
+        fun parseGroupMembers(arr: JSONArray?): List<GroupMember> {
+            if (arr == null) return emptyList()
+            val result = ArrayList<GroupMember>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i)
+                if (obj != null) {
+                    val id = obj.optNonNullString("id") ?: obj.optNonNullString("name") ?: continue
+                    val name = obj.optNonNullString("name") ?: id
+                    val joinedAt = if (obj.isNull("joined_at")) 0L else obj.optLong("joined_at", 0L)
+                    result.add(GroupMember(id = id, name = name, joinedAt = joinedAt))
+                } else {
+                    val str = arr.optString(i, "").trim()
+                    if (str.isNotEmpty()) {
+                        result.add(GroupMember(id = str, name = str, joinedAt = 0L))
+                    }
                 }
             }
             return result
