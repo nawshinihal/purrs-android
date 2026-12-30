@@ -181,6 +181,7 @@ fun ChatScreen(
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
     onShowToast: (String) -> Unit,
+    onShowErrorToast: (String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val context = LocalContext.current
@@ -533,7 +534,7 @@ fun ChatScreen(
             onSaveSticker = { bytes, mimeType ->
                 onSaveCustomMediaSticker(bytes, mimeType, "sticker")
             },
-            onError = onShowToast,
+            onError = onShowErrorToast,
         )
     }
 
@@ -548,7 +549,7 @@ fun ChatScreen(
             onSaveGif = { bytes ->
                 onSaveCustomMediaSticker(bytes, "image/gif", "gif")
             },
-            onError = onShowToast,
+            onError = onShowErrorToast,
         )
     }
 }

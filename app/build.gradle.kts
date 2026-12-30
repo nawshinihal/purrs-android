@@ -111,5 +111,9 @@ dependencies {
     // EXIF orientation handling for picked images
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
+    // ML Kit Subject Segmentation & Play Services ModuleInstallClient for sticker cutout
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    implementation("com.google.android.gms:play-services-base:18.5.0")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

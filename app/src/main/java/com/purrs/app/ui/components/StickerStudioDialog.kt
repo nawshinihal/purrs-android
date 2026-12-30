@@ -2,6 +2,7 @@ package com.purrs.app.ui.components
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -47,6 +48,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,6 +59,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -84,57 +87,89 @@ fun StickerStudioDialog(
     val scope = rememberCoroutineScope()
 
     var sourceBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
-    var autoMaskCache by remember(uri) { mutableStateOf<ByteArray?>(null) }
+    var foregroundBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var alphaMask by remember(uri) { mutableStateOf<ByteArray?>(null) }
     var maskVersion by remember(uri) { mutableIntStateOf(0) }
     val undoStack = remember(uri) { mutableStateListOf<ByteArray>() }
 
     var mode by remember(uri) { mutableStateOf(StickerMode.CUTOUT) }
-    var autoCutout by remember(uri) { mutableStateOf(true) }
     var brushTool by remember(uri) { mutableStateOf(StickerBrushTool.ERASE) }
-    var whiteOutline by remember(uri) { mutableStateOf(true) }
     var caption by remember(uri) { mutableStateOf("") }
 
     var isLoading by remember(uri) { mutableStateOf(true) }
     var isCutting by remember(uri) { mutableStateOf(false) }
     var isExporting by remember(uri) { mutableStateOf(false) }
+    var statusLabel by remember(uri) { mutableStateOf("Loading photo…") }
+    var cutoutError by remember(uri) { mutableStateOf<String?>(null) }
     var previewBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var retryNonce by remember(uri) { mutableIntStateOf(0) }
 
-    // Load source bitmap and run initial auto-cutout
-    LaunchedEffect(uri) {
-        isLoading = true
-        isCutting = false
+    // Load source bitmap and run ML Kit Subject Segmentation (never silently falls back on failure)
+    LaunchedEffect(uri, retryNonce) {
+        cutoutError = null
+        val src = sourceBitmap ?: run {
+            isLoading = true
+            statusLabel = "Loading photo…"
+            try {
+                StickerStudioEngine.loadSourceBitmap(context, uri).also {
+                    sourceBitmap = it
+                    isLoading = false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                isLoading = false
+                val msg = t.message ?: "Could not load image for Sticker Studio"
+                onError(msg)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                onDismiss()
+                return@LaunchedEffect
+            }
+        }
+
+        isCutting = true
+        statusLabel = "Cutting out..."
         try {
-            val src = StickerStudioEngine.loadSourceBitmap(context, uri)
-            sourceBitmap = src
-            isLoading = false
-            isCutting = true
-            val mask = StickerStudioEngine.computeSubjectAlphaMask(src)
-            autoMaskCache = mask
-            alphaMask = mask.copyOf()
+            val cutout = StickerStudioEngine.segmentForeground(
+                context = context,
+                source = src,
+                onStatusUpdate = { status -> statusLabel = status },
+            )
+            foregroundBitmap = cutout.foregroundBitmap
+            alphaMask = cutout.alphaMask
             undoStack.clear()
+            cutoutError = null
             isCutting = false
             maskVersion += 1
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            isLoading = false
             isCutting = false
-            onError(t.message ?: "Could not load image for Sticker Studio")
-            onDismiss()
+            foregroundBitmap = null
+            alphaMask = null
+            previewBitmap = null
+            val reason = t.message ?: "Subject segmentation failed"
+            cutoutError = reason
+            onError(reason)
+            Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
         }
     }
 
-    // Re-render composite preview whenever controls or brush mask change
-    LaunchedEffect(sourceBitmap, mode, whiteOutline, caption, maskVersion) {
+    // Re-render transparent composite preview (zero rectangular white border)
+    LaunchedEffect(sourceBitmap, foregroundBitmap, mode, caption, maskVersion, cutoutError) {
         val src = sourceBitmap ?: return@LaunchedEffect
+        if (mode == StickerMode.CUTOUT && alphaMask == null) {
+            previewBitmap = null
+            return@LaunchedEffect
+        }
+        val fgSnapshot = foregroundBitmap
         val maskSnapshot = alphaMask?.copyOf()
         val rendered = withContext(Dispatchers.Default) {
             StickerStudioEngine.renderComposite(
                 source = src,
+                foregroundBitmap = fgSnapshot,
                 alphaMask = maskSnapshot,
                 mode = mode,
-                whiteOutline = whiteOutline,
                 caption = caption,
             )
         }
@@ -145,7 +180,6 @@ fun StickerStudioDialog(
     val latestMask by rememberUpdatedState(alphaMask)
     val latestMode by rememberUpdatedState(mode)
     val latestBrush by rememberUpdatedState(brushTool)
-    val latestOutline by rememberUpdatedState(whiteOutline)
 
     fun pushUndoSnapshot() {
         val cur = latestMask ?: return
@@ -165,54 +199,35 @@ fun StickerStudioDialog(
             h = src.height,
             normX = normX.coerceIn(0f, 1f),
             normY = normY.coerceIn(0f, 1f),
-            whiteOutline = latestOutline,
             tool = latestBrush,
         )
         maskVersion += 1
     }
 
-    fun toggleAutoCutout(enabled: Boolean) {
-        val src = sourceBitmap ?: return
-        autoCutout = enabled
-        if (enabled) {
-            val cached = autoMaskCache
-            if (cached != null) {
-                alphaMask = cached.copyOf()
-                undoStack.clear()
-                maskVersion += 1
-            } else {
-                scope.launch {
-                    isCutting = true
-                    try {
-                        val mask = StickerStudioEngine.computeSubjectAlphaMask(src)
-                        autoMaskCache = mask
-                        alphaMask = mask.copyOf()
-                        undoStack.clear()
-                        maskVersion += 1
-                    } finally {
-                        isCutting = false
-                    }
-                }
-            }
-        } else {
-            alphaMask = ByteArray(src.width * src.height) { 0xff.toByte() }
-            undoStack.clear()
-            maskVersion += 1
-        }
-    }
+    val canExport = !isLoading && !isCutting && !isExporting &&
+        sourceBitmap != null &&
+        (mode != StickerMode.CUTOUT || (alphaMask != null && cutoutError == null))
 
     fun exportAndFinish(saveOnly: Boolean) {
         val src = sourceBitmap ?: return
-        if (isExporting || isLoading) return
+        if (!canExport) {
+            if (mode == StickerMode.CUTOUT && cutoutError != null) {
+                val msg = cutoutError ?: "Cutout not ready yet"
+                onError(msg)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         isExporting = true
+        statusLabel = "Exporting transparent WebP…"
         scope.launch {
             try {
                 val composite = previewBitmap ?: withContext(Dispatchers.Default) {
                     StickerStudioEngine.renderComposite(
                         source = src,
+                        foregroundBitmap = foregroundBitmap,
                         alphaMask = alphaMask?.copyOf(),
                         mode = mode,
-                        whiteOutline = whiteOutline,
                         caption = caption,
                     )
                 }
@@ -227,7 +242,9 @@ fun StickerStudioDialog(
                 throw e
             } catch (t: Throwable) {
                 isExporting = false
-                onError(t.message ?: "Unable to export sticker")
+                val msg = t.message ?: "Unable to export sticker"
+                onError(msg)
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -336,6 +353,28 @@ fun StickerStudioDialog(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                } else if (mode == StickerMode.CUTOUT && cutoutError != null && !isLoading && !isCutting) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xD9181817))
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = cutoutError ?: "Cutout failed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlatChipButton(
+                            label = "Retry Cutout",
+                            primary = true,
+                            onClick = { retryNonce += 1 },
+                        )
+                    }
                 }
 
                 if (isLoading || isCutting || isExporting) {
@@ -360,11 +399,7 @@ fun StickerStudioDialog(
                                 color = colors.accent,
                             )
                             Text(
-                                text = when {
-                                    isExporting -> "Exporting WebP…"
-                                    isCutting -> "Cutting out subject…"
-                                    else -> "Loading photo…"
-                                },
+                                text = statusLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.text,
                             )
@@ -373,9 +408,9 @@ fun StickerStudioDialog(
                 }
             }
 
-            if (mode == StickerMode.CUTOUT) {
+            if (mode == StickerMode.CUTOUT && alphaMask != null) {
                 Text(
-                    text = "Drag on the preview to erase or restore edges",
+                    text = "Drag on the cutout to erase or restore edges",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textMuted,
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -383,7 +418,7 @@ fun StickerStudioDialog(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Controls matching web Sticker Studio
+            // Controls: Mode | Refine (Cutout) | Caption
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -407,7 +442,7 @@ fun StickerStudioDialog(
                     }
                 }
 
-                if (mode == StickerMode.CUTOUT) {
+                if (mode == StickerMode.CUTOUT && alphaMask != null) {
                     // Refine row: Erase | Restore | Undo
                     StudioControlRow(label = "Refine") {
                         Row(
@@ -440,21 +475,7 @@ fun StickerStudioDialog(
                             )
                         }
                     }
-
-                    // Auto Cutout toggle
-                    StudioToggleRow(
-                        label = "Auto Cutout",
-                        value = autoCutout,
-                        onToggle = { toggleAutoCutout(!autoCutout) },
-                    )
                 }
-
-                // White Outline toggle
-                StudioToggleRow(
-                    label = "White Outline",
-                    value = whiteOutline,
-                    onToggle = { whiteOutline = !whiteOutline },
-                )
 
                 // Optional short caption (maxLength = 24)
                 StudioControlRow(label = "Caption") {
@@ -493,7 +514,8 @@ fun StickerStudioDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .alpha(if (canExport) 1f else 0.45f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FlatChipButton(
@@ -546,32 +568,6 @@ private fun StudioControlRow(
             color = colors.textMuted,
         )
         content()
-    }
-}
-
-@Composable
-private fun StudioToggleRow(
-    label: String,
-    value: Boolean,
-    onToggle: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-            color = colors.text,
-        )
-        StudioSegmentChip(
-            label = if (value) "On" else "Off",
-            selected = value,
-            onClick = onToggle,
-            modifier = Modifier.widthIn(min = 64.dp),
-        )
     }
 }
 

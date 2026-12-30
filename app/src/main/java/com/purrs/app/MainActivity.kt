@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                         onLogout = viewModel::logout,
                         onPanicExit = viewModel::panicExit,
                         onShowToast = viewModel::showToast,
+                        onShowErrorToast = viewModel::showErrorToast,
                     )
                 }
 
