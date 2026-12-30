@@ -38,6 +38,7 @@ sealed interface PurrsSocketEvent {
     data class MessageEdited(val raw: JSONObject) : PurrsSocketEvent
     data class MessageUnsent(val id: String) : PurrsSocketEvent
     data class ReactionUpdated(val id: String, val reactions: Map<String, String>) : PurrsSocketEvent
+    data class GameUpdated(val id: String, val gameState: JSONObject?) : PurrsSocketEvent
     data class StickerCreated(val raw: JSONObject) : PurrsSocketEvent
     data class StickerDeleted(val id: String) : PurrsSocketEvent
     data object RoomCleared : PurrsSocketEvent
@@ -154,7 +155,7 @@ class PurrsSocketClient(
 
         s.on("purr_shake") { args ->
             val obj = args.firstJsonObject() ?: return@on
-            val by = obj.optString("by", "")
+            val by = obj.optString("by", "").ifEmpty { obj.optString("sender", "") }
             if (by.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.PurrShake(by))
             }
@@ -197,6 +198,14 @@ class PurrsSocketClient(
                     }
                 }
                 _events.tryEmit(PurrsSocketEvent.ReactionUpdated(id, map))
+            }
+        }
+
+        s.on("game_update") { args ->
+            val obj = args.firstJsonObject() ?: return@on
+            val id = obj.optString("id", "")
+            if (id.isNotEmpty()) {
+                _events.tryEmit(PurrsSocketEvent.GameUpdated(id, obj.optJSONObject("game_state")))
             }
         }
 
@@ -326,6 +335,34 @@ class PurrsSocketClient(
             res.optJSONObject("message")
                 ?: throw IOException("Server did not confirm saved media message.")
         }
+    }
+
+    suspend fun emitGameMessage(
+        ciphertext: String,
+        iv: String,
+        game: String,
+        gameState: JSONObject,
+    ): Result<JSONObject> {
+        val payload = JSONObject()
+            .put("type", "game")
+            .put("ciphertext", ciphertext)
+            .put("iv", iv)
+            .put("game", game)
+            .put("game_state", gameState)
+        return emitWithAck("send_message", payload).mapCatching { res ->
+            res.optJSONObject("message")
+                ?: throw IOException("Server did not confirm saved game.")
+        }
+    }
+
+    fun emitGameUpdate(id: String, state: JSONObject): Boolean {
+        val s = socket ?: return false
+        if (!s.connected() || !isRoomJoined) return false
+        val payload = JSONObject()
+            .put("id", id)
+            .put("state", state)
+        s.emit("game_update", payload)
+        return true
     }
 
     suspend fun emitEditMessage(

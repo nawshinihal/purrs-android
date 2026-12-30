@@ -1,0 +1,276 @@
+package com.purrs.app.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.GameStateData
+import com.purrs.app.data.PurrsConstants
+import com.purrs.app.ui.theme.PurrsThemeTokens
+
+@Composable
+fun GameBubbleContent(
+    message: ChatMessage,
+    activeSender: String,
+    onPlayTttCell: (Int) -> Unit,
+    onResetTtt: () -> Unit,
+    onPlayRpsChoice: (String) -> Unit,
+    onResetRps: () -> Unit,
+) {
+    val state = message.gameState ?: GameStateData()
+    if (message.game == "rps") {
+        RpsGameCard(
+            state = state,
+            activeSender = activeSender,
+            enabled = !message.isOptimistic,
+            onPlayChoice = onPlayRpsChoice,
+            onReset = onResetRps,
+        )
+    } else {
+        TttGameCard(
+            state = state,
+            activeSender = activeSender,
+            enabled = !message.isOptimistic,
+            onPlayCell = onPlayTttCell,
+            onReset = onResetTtt,
+        )
+    }
+}
+
+@Composable
+private fun TttGameCard(
+    state: GameStateData,
+    activeSender: String,
+    enabled: Boolean,
+    onPlayCell: (Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val board = if (state.tttBoard.length == 9) state.tttBoard else "_________"
+    val turn = if (state.tttTurn == "him") "him" else "me"
+    val winner = state.tttWinner
+    val winSet = PurrsConstants.getTttWinLine(board)?.toSet() ?: emptySet()
+
+    val statusText = when {
+        winner == "draw" -> "Draw!"
+        winner == "me" || winner == "him" -> "${PurrsConstants.senderInitial(winner)} wins!"
+        else -> {
+            val mark = if (turn == "me") "X" else "O"
+            "${PurrsConstants.senderInitial(turn)}'s turn ($mark)"
+        }
+    }
+
+    Column(
+        modifier = Modifier.widthIn(min = 196.dp, max = 236.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Tic-Tac-Toe",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (row in 0 until 3) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                ) {
+                    for (col in 0 until 3) {
+                        val idx = row * 3 + col
+                        val ch = board[idx]
+                        val isWinCell = idx in winSet
+                        val canTap = enabled && winner.isEmpty() && turn == activeSender && ch == '_'
+                        val cellShape = RoundedCornerShape(8.dp)
+
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(cellShape)
+                                .background(
+                                    when {
+                                        isWinCell -> colors.accent
+                                        else -> colors.surface
+                                    }
+                                )
+                                .border(
+                                    BorderStroke(1.dp, if (isWinCell) colors.accent else colors.borderStrong),
+                                    cellShape,
+                                )
+                                .clickable(enabled = canTap) { onPlayCell(idx) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (ch == '_') "" else ch.toString(),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isWinCell) colors.accentFg else colors.text,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (winner.isNotEmpty() && enabled) {
+            FlatChipButton(
+                label = "Rematch",
+                primary = false,
+                onClick = onReset,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RpsGameCard(
+    state: GameStateData,
+    activeSender: String,
+    enabled: Boolean,
+    onPlayChoice: (String) -> Unit,
+    onReset: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val rps = state.rpsDecoded
+    val mePick = rps["me"]
+    val himPick = rps["him"]
+    val hasMe = !mePick.isNullOrEmpty()
+    val hasHim = !himPick.isNullOrEmpty()
+    val myPicked = if (activeSender == "me") hasMe else hasHim
+    val otherPicked = if (activeSender == "me") hasHim else hasMe
+    val otherInit = PurrsConstants.senderInitial(PurrsConstants.otherSender(activeSender))
+
+    val statusText = when {
+        hasMe && hasHim -> {
+            val w = PurrsConstants.getRpsWinner(mePick!!, himPick!!)
+            if (w == "draw") "Draw!" else "${PurrsConstants.senderInitial(w)} wins!"
+        }
+        myPicked -> "Waiting for $otherInit…"
+        otherPicked -> "$otherInit picked · Your turn"
+        else -> "Pick your move"
+    }
+
+    Column(
+        modifier = Modifier.widthIn(min = 206.dp, max = 248.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Rock Paper Scissors",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+        }
+
+        if (hasMe && hasHim) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surface)
+                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RpsRevealSide(label = "T", emoji = PurrsConstants.RPS_EMOJI_MAP[mePick] ?: "?")
+                Text(
+                    text = "vs",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                )
+                RpsRevealSide(label = "H", emoji = PurrsConstants.RPS_EMOJI_MAP[himPick] ?: "?")
+            }
+
+            if (enabled) {
+                FlatChipButton(
+                    label = "Rematch",
+                    primary = false,
+                    onClick = onReset,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else if (!myPicked) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PurrsConstants.RPS_OPTIONS.forEach { opt ->
+                    val shape = RoundedCornerShape(10.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(shape)
+                            .background(colors.surface)
+                            .border(BorderStroke(1.dp, colors.borderStrong), shape)
+                            .clickable(enabled = enabled) { onPlayChoice(opt.key) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = opt.emoji, fontSize = 24.sp)
+                    }
+                }
+            }
+        } else {
+            Spacer(modifier = Modifier.height(2.dp))
+        }
+    }
+}
+
+@Composable
+private fun RpsRevealSide(label: String, emoji: String) {
+    val colors = PurrsThemeTokens.colors
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.textMuted,
+        )
+        Text(text = emoji, fontSize = 26.sp)
+    }
+}

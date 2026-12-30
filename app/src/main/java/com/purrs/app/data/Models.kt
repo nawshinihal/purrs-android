@@ -8,6 +8,15 @@ data class ReplySnapshot(
     val text: String,
 )
 
+data class GameStateData(
+    val tttBoard: String = "_________",
+    val tttTurn: String = "me",
+    val tttWinner: String = "",
+    val rpsRound: Int = 1,
+    val rpsDecoded: Map<String, String> = emptyMap(), // "me"/"him" -> "rock"|"paper"|"scissors"
+    val rawStateJson: String? = null,
+)
+
 data class ChatMessage(
     val id: String,
     val sender: String, // "me" (T) or "him" (H)
@@ -18,6 +27,8 @@ data class ChatMessage(
     val iv: String = "",
     val mimeType: String? = null,
     val durationSec: Int = 0,
+    val game: String = "", // "ttt" or "rps"
+    val gameState: GameStateData? = null,
     val reactions: Map<String, String> = emptyMap(), // sender -> reactionKey
     val ts: Long = System.currentTimeMillis(),
     val edited: Boolean = false,
@@ -103,6 +114,55 @@ object PurrsConstants {
         0.45f, 0.85f, 0.70f, 0.95f, 0.55f, 0.75f, 0.40f,
     )
 
+    val TTT_LINES = listOf(
+        intArrayOf(0, 1, 2),
+        intArrayOf(3, 4, 5),
+        intArrayOf(6, 7, 8),
+        intArrayOf(0, 3, 6),
+        intArrayOf(1, 4, 7),
+        intArrayOf(2, 5, 8),
+        intArrayOf(0, 4, 8),
+        intArrayOf(2, 4, 6),
+    )
+
+    val RPS_OPTIONS = listOf(
+        ReactionOption("rock", "🪨", "Rock"),
+        ReactionOption("paper", "📄", "Paper"),
+        ReactionOption("scissors", "✂️", "Scissors"),
+    )
+
+    val RPS_EMOJI_MAP = mapOf(
+        "rock" to "🪨",
+        "paper" to "📄",
+        "scissors" to "✂️",
+    )
+
+    val PURR_PARTICLE_GLYPHS = listOf("🐾", "💕", "🐾", "💕", "🐾", "🐾", "💕", "🐾")
+
+    fun getTttWinLine(board: String): IntArray? {
+        if (board.length != 9) return null
+        for (line in TTT_LINES) {
+            val a = board[line[0]]
+            if (a != '_' && a == board[line[1]] && a == board[line[2]]) {
+                return line
+            }
+        }
+        return null
+    }
+
+    fun getRpsWinner(meChoice: String, himChoice: String): String {
+        if (meChoice == himChoice) return "draw"
+        return if (
+            (meChoice == "rock" && himChoice == "scissors") ||
+            (meChoice == "paper" && himChoice == "rock") ||
+            (meChoice == "scissors" && himChoice == "paper")
+        ) {
+            "me"
+        } else {
+            "him"
+        }
+    }
+
     fun otherSender(activeSender: String): String = if (activeSender == "me") "him" else "me"
 
     fun senderInitial(sender: String): String = if (sender == "me") "T" else "H"
@@ -112,7 +172,7 @@ object PurrsConstants {
         "gif-mood" -> "[GIF]"
         "sticker" -> "[Sticker]"
         "voice" -> "[Voice note]"
-        "game" -> "[Game]"
+        "game" -> if (msg.game == "rps") "[Rock Paper Scissors]" else "[Tic-Tac-Toe]"
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)
     }
 }

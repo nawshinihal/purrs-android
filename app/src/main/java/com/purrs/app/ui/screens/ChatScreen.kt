@@ -1,7 +1,12 @@
 package com.purrs.app.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,6 +50,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +90,7 @@ import com.purrs.app.ui.components.DaySeparator
 import com.purrs.app.ui.components.FlatChipButton
 import com.purrs.app.ui.components.ImageLightbox
 import com.purrs.app.ui.components.MessageRow
+import com.purrs.app.ui.components.PurrParticleOverlay
 import com.purrs.app.ui.components.SettingsDialog
 import com.purrs.app.ui.components.StickerEmojiSheet
 import com.purrs.app.ui.theme.PurrsThemeTokens
@@ -140,6 +147,11 @@ fun ChatScreen(
     onUnsendMessage: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onSendPurr: () -> Unit,
+    onLaunchGame: (String) -> Unit,
+    onPlayTttCell: (ChatMessage, Int) -> Unit,
+    onResetTtt: (ChatMessage) -> Unit,
+    onPlayRpsChoice: (ChatMessage, String) -> Unit,
+    onResetRps: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onRetryLoad: () -> Unit,
@@ -156,16 +168,18 @@ fun ChatScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var showEmojiSheet by remember { mutableStateOf(false) }
+    var emojiSheetInitialTab by remember { mutableStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
-    // Subtle purr shake animation + haptic feedback
+    // Purr shake animation + multi-pulse waveform vibration matching Purrs web
     val shakeOffset = remember { Animatable(0f) }
     LaunchedEffect(state.purrShakeNonce) {
         if (state.purrShakeNonce > 0) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            for (dx in listOf(-7f, 7f, -5f, 5f, -2f, 2f, 0f)) {
-                shakeOffset.animateTo(dx, animationSpec = tween(42))
+            triggerPurrVibration(context)
+            val pattern = listOf(-4f, 4.5f, -4f, 4f, -3f, 3f, -2f, 2f, -1f, 0f)
+            for (dx in pattern) {
+                shakeOffset.animateTo(dx, animationSpec = tween(95))
             }
         }
     }
@@ -225,22 +239,27 @@ fun ChatScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bg)
-            .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
-    ) {
-        // Flat minimalist header
-        ChatHeader(
-            activeSender = state.activeSender,
-            isConnected = state.isConnected,
-            otherOnline = state.otherOnline,
-            otherPresenceLastSeen = state.otherPresenceLastSeen,
-            onStatusDotClick = onReconnectAndSync,
-            onPurrClick = onSendPurr,
-            onSettingsClick = { showSettings = true },
-        )
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.bg)
+                .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
+        ) {
+            // Flat minimalist header
+            ChatHeader(
+                activeSender = state.activeSender,
+                isConnected = state.isConnected,
+                otherOnline = state.otherOnline,
+                otherPresenceLastSeen = state.otherPresenceLastSeen,
+                onStatusDotClick = onReconnectAndSync,
+                onGamesClick = {
+                    emojiSheetInitialTab = 2
+                    showEmojiSheet = true
+                },
+                onPurrClick = onSendPurr,
+                onSettingsClick = { showSettings = true },
+            )
 
         // Messages stage
         Box(
@@ -311,6 +330,7 @@ fun ChatScreen(
                                     val isSeen = isOutgoing && !msg.isOptimistic && msg.ts <= state.otherReadTs
                                     MessageRow(
                                         message = msg,
+                                        activeSender = state.activeSender,
                                         isOutgoing = isOutgoing,
                                         isGroupedWithPrev = entry.isGroupedWithPrev,
                                         showMeta = entry.showMeta,
@@ -329,6 +349,10 @@ fun ChatScreen(
                                         onImageClick = { onOpenLightbox(msg) },
                                         onToggleVoice = { onToggleVoicePlayback(msg) },
                                         onSeekVoice = { frac -> onSeekVoicePlayback(msg, frac) },
+                                        onPlayTttCell = { idx -> onPlayTttCell(msg, idx) },
+                                        onResetTtt = { onResetTtt(msg) },
+                                        onPlayRpsChoice = { pick -> onPlayRpsChoice(msg, pick) },
+                                        onResetRps = { onResetRps(msg) },
                                     )
                                 }
                             }
@@ -373,23 +397,32 @@ fun ChatScreen(
             onPickImage = launchImagePicker,
             onClearPendingImage = onClearPendingImage,
             onSendPendingImage = onSendPendingImage,
-            onOpenEmojiStickerSheet = { showEmojiSheet = true },
+            onOpenEmojiStickerSheet = {
+                emojiSheetInitialTab = 0
+                showEmojiSheet = true
+            },
             onStartVoiceRecord = launchVoiceRecord,
             onCancelVoiceRecord = onCancelVoiceRecord,
             onSendVoiceRecord = onSendVoiceRecord,
         )
+        }
+
+        // Floating 🐾 / 💕 purr overlay matching Purrs web
+        PurrParticleOverlay(purrNonce = state.purrShakeNonce)
     }
 
-    // Emoji & Sticker Picker Bottom Sheet
+    // Emoji, Sticker & Games Picker Bottom Sheet
     if (showEmojiSheet) {
         StickerEmojiSheet(
             savedStickers = state.savedStickers,
+            initialTab = emojiSheetInitialTab,
             onDismiss = { showEmojiSheet = false },
             onSelectEmoji = onAppendEmoji,
             onSelectEmojiSticker = onSendEmojiSticker,
             onSelectSavedSticker = onSendSavedSticker,
             onDeleteSavedSticker = onDeleteSavedSticker,
             onPickStickerFromGallery = launchImagePicker,
+            onLaunchGame = onLaunchGame,
         )
     }
 
@@ -516,6 +549,7 @@ private fun ChatHeader(
     otherOnline: Boolean,
     otherPresenceLastSeen: Long,
     onStatusDotClick: () -> Unit,
+    onGamesClick: () -> Unit,
     onPurrClick: () -> Unit,
     onSettingsClick: () -> Unit,
 ) {
@@ -590,6 +624,18 @@ private fun ChatHeader(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(if (isConnected) colors.statusOnline else colors.statusOffline),
+                    )
+                }
+
+                IconButton(
+                    onClick = onGamesClick,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SportsEsports,
+                        contentDescription = "Mini games",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
 
@@ -853,6 +899,21 @@ private fun formatDayLabel(timestamp: Long): String {
             val pattern = if (target.get(Calendar.YEAR) == now.get(Calendar.YEAR)) "MMM d" else "MMM d, yyyy"
             SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestamp))
         }
+    }
+}
+
+private fun triggerPurrVibration(context: Context) {
+    runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+
+        // Matches web navigator.vibrate([40, 30, 60, 30, 40, 30, 60])
+        val timings = longArrayOf(0L, 40L, 30L, 60L, 30L, 40L, 30L, 60L)
+        vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
     }
 }
 

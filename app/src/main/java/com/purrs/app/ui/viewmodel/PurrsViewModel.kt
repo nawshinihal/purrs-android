@@ -8,6 +8,7 @@ import com.purrs.app.PurrsApplication
 import com.purrs.app.crypto.PurrsCrypto
 import com.purrs.app.data.ActiveSession
 import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.GameStateData
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsApiClient
 import com.purrs.app.data.PurrsConstants
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import javax.crypto.SecretKey
@@ -554,6 +556,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         is PurrsSocketEvent.PurrShake -> {
                             if (event.by != session.activeSender) {
                                 _uiState.update { it.copy(purrShakeNonce = it.purrShakeNonce + 1) }
+                                showToast("${PurrsConstants.senderInitial(event.by)} sent a purr 🐾")
                             }
                         }
 
@@ -601,6 +604,26 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                         if (m.id == event.id) m.copy(reactions = event.reactions) else m
                                     }
                                 )
+                            }
+                        }
+
+                        is PurrsSocketEvent.GameUpdated -> {
+                            val targetMsg = _uiState.value.messages.firstOrNull { it.id == event.id }
+                            if (targetMsg != null) {
+                                val nextGameState = withContext(Dispatchers.Default) {
+                                    PurrsApiClient.decodeGameState(
+                                        gameType = targetMsg.game,
+                                        rawState = event.gameState,
+                                        key = session.encryptionKey,
+                                    )
+                                }
+                                _uiState.update { state ->
+                                    state.copy(
+                                        messages = state.messages.map { m ->
+                                            if (m.id == event.id) m.copy(gameState = nextGameState) else m
+                                        }
+                                    )
+                                }
                             }
                         }
 
@@ -1331,7 +1354,184 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _uiState.update { it.copy(purrShakeNonce = it.purrShakeNonce + 1) }
-        showToast("Purr sent")
+        showToast("Purr sent 🐾")
+    }
+
+    // ---------- Live Mini Games (Tic-Tac-Toe & Rock Paper Scissors) ----------
+
+    fun launchGame(gameType: String) {
+        val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
+        val normalizedGame = if (gameType == "rps") "rps" else "ttt"
+        val label = if (normalizedGame == "rps") "Rock Paper Scissors" else "Tic-Tac-Toe"
+        val replySnapshot = _uiState.value.replyTarget
+        setLocalTyping(false)
+
+        val initialJson = if (normalizedGame == "rps") {
+            JSONObject().put("round", 1)
+        } else {
+            JSONObject()
+                .put("board", "_________")
+                .put("turn", session.activeSender)
+                .put("winner", "")
+        }
+
+        val initialData = if (normalizedGame == "rps") {
+            GameStateData(rpsRound = 1, rawStateJson = initialJson.toString())
+        } else {
+            GameStateData(
+                tttBoard = "_________",
+                tttTurn = session.activeSender,
+                tttWinner = "",
+                rawStateJson = initialJson.toString(),
+            )
+        }
+
+        val tempId = "opt-${UUID.randomUUID()}"
+        val optimistic = ChatMessage(
+            id = tempId,
+            sender = session.activeSender,
+            type = "game",
+            text = label,
+            replyTo = replySnapshot,
+            game = normalizedGame,
+            gameState = initialData,
+            ts = System.currentTimeMillis(),
+            isOptimistic = true,
+        )
+
+        _uiState.update {
+            it.copy(
+                replyTarget = null,
+                messages = it.messages + optimistic,
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val enc = withContext(Dispatchers.Default) {
+                    PurrsCrypto.encryptStringParts(
+                        PurrsCrypto.encodePlainPayload(label, replySnapshot),
+                        session.encryptionKey,
+                    )
+                }
+                val result = socketClient.emitGameMessage(
+                    ciphertext = enc.ciphertext,
+                    iv = enc.iv,
+                    game = normalizedGame,
+                    gameState = initialJson,
+                )
+                result.fold(
+                    onSuccess = { serverMsgJson ->
+                        val decoded = withContext(Dispatchers.Default) {
+                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
+                    },
+                    onFailure = { err ->
+                        rollbackOptimisticMessage(tempId)
+                        showErrorToast(err.message ?: "Unable to start game")
+                    },
+                )
+            } catch (t: Throwable) {
+                rollbackOptimisticMessage(tempId)
+                showErrorToast(t.message ?: "Unable to start game")
+            }
+        }
+    }
+
+    fun playTttMove(message: ChatMessage, cellIndex: Int) {
+        val session = activeSession ?: return
+        val st = message.gameState ?: return
+        if (cellIndex !in 0..8) return
+        val board = if (st.tttBoard.length == 9) st.tttBoard else "_________"
+        if (st.tttWinner.isNotEmpty() || st.tttTurn != session.activeSender || board[cellIndex] != '_') {
+            return
+        }
+
+        val mark = if (session.activeSender == "me") 'X' else 'O'
+        val nextBoard = board.substring(0, cellIndex) + mark + board.substring(cellIndex + 1)
+        val winLine = PurrsConstants.getTttWinLine(nextBoard)
+        val nextWinner = when {
+            winLine != null -> session.activeSender
+            !nextBoard.contains('_') -> "draw"
+            else -> ""
+        }
+        val nextTurn = PurrsConstants.otherSender(session.activeSender)
+
+        val nextState = JSONObject()
+            .put("board", nextBoard)
+            .put("turn", nextTurn)
+            .put("winner", nextWinner)
+
+        if (!socketClient.emitGameUpdate(message.id, nextState)) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to make move")
+        }
+    }
+
+    fun resetTttGame(message: ChatMessage) {
+        val session = activeSession ?: return
+        val st = message.gameState
+        val nextStarter = if (st?.tttWinner == "me") "him" else "me"
+        val nextState = JSONObject()
+            .put("board", "_________")
+            .put("turn", nextStarter)
+            .put("winner", "")
+
+        if (!socketClient.emitGameUpdate(message.id, nextState)) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to start rematch")
+        }
+    }
+
+    fun playRpsChoice(message: ChatMessage, choiceKey: String) {
+        val session = activeSession ?: return
+        if (!PurrsConstants.RPS_EMOJI_MAP.containsKey(choiceKey)) return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to lock pick")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val enc = withContext(Dispatchers.Default) {
+                    PurrsCrypto.encryptStringParts(choiceKey, session.encryptionKey)
+                }
+                val baseJson = runCatching {
+                    message.gameState?.rawStateJson?.let { JSONObject(it) }
+                }.getOrNull() ?: JSONObject().put("round", message.gameState?.rpsRound ?: 1)
+
+                baseJson.put(
+                    session.activeSender,
+                    JSONObject()
+                        .put("ciphertext", enc.ciphertext)
+                        .put("iv", enc.iv),
+                )
+
+                if (!socketClient.emitGameUpdate(message.id, baseJson)) {
+                    showErrorToast("Not connected to room — unable to lock pick")
+                }
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to lock pick")
+            }
+        }
+    }
+
+    fun resetRpsGame(message: ChatMessage) {
+        val session = activeSession ?: return
+        val nextRound = (message.gameState?.rpsRound ?: 1) + 1
+        val nextState = JSONObject().put("round", nextRound)
+        if (!socketClient.emitGameUpdate(message.id, nextState)) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room — unable to start rematch")
+        }
     }
 
     fun openLightbox(message: ChatMessage) {

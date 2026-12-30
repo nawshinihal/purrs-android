@@ -56,16 +56,18 @@ import java.io.File
 @Composable
 fun StickerEmojiSheet(
     savedStickers: List<SavedSticker>,
+    initialTab: Int = 0,
     onDismiss: () -> Unit,
     onSelectEmoji: (String) -> Unit,
     onSelectEmojiSticker: (String) -> Unit,
     onSelectSavedSticker: (SavedSticker) -> Unit,
     onDeleteSavedSticker: (SavedSticker) -> Unit,
     onPickStickerFromGallery: () -> Unit,
+    onLaunchGame: (String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Emojis, 1 = Stickers
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Emojis, 1 = Stickers, 2 = Games
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -99,6 +101,12 @@ fun StickerEmojiSheet(
                     onClick = { activeTab = 1 },
                     modifier = Modifier.weight(1f),
                 )
+                SegmentedTab(
+                    label = "Games",
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    modifier = Modifier.weight(1f),
+                )
             }
 
             HorizontalDivider(thickness = 1.dp, color = colors.border)
@@ -124,6 +132,33 @@ fun StickerEmojiSheet(
                             Text(text = emoji, fontSize = 24.sp)
                         }
                     }
+                }
+            } else if (activeTab == 2) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GameLauncherRow(
+                        icon = "#",
+                        title = "Tic-Tac-Toe",
+                        subtitle = "Live 3×3 board",
+                        onClick = {
+                            onDismiss()
+                            onLaunchGame("ttt")
+                        },
+                    )
+                    GameLauncherRow(
+                        icon = "🪨",
+                        title = "Rock Paper Scissors",
+                        subtitle = "Encrypted secret picks",
+                        onClick = {
+                            onDismiss()
+                            onLaunchGame("rps")
+                        },
+                    )
                 }
             } else {
                 Column(
@@ -260,6 +295,51 @@ private fun SavedStickerTile(
                     modifier = Modifier.size(11.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GameLauncherRow(
+    icon: String,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceSubtle)
+            .border(BorderStroke(1.dp, colors.border), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = icon, fontSize = 18.sp, color = colors.text)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.text,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted,
+            )
         }
     }
 }

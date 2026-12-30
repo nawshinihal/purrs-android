@@ -57,6 +57,7 @@ import java.util.Locale
 @Composable
 fun MessageRow(
     message: ChatMessage,
+    activeSender: String,
     isOutgoing: Boolean,
     isGroupedWithPrev: Boolean,
     showMeta: Boolean,
@@ -68,6 +69,10 @@ fun MessageRow(
     onImageClick: () -> Unit,
     onToggleVoice: () -> Unit,
     onSeekVoice: (Float) -> Unit,
+    onPlayTttCell: (Int) -> Unit,
+    onResetTtt: () -> Unit,
+    onPlayRpsChoice: (String) -> Unit,
+    onResetRps: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val topPadding = when {
@@ -81,6 +86,7 @@ fun MessageRow(
     val isImageSticker = message.type == "sticker" && (message.mediaKey != null || message.localMediaPath != null)
     val isPhoto = message.type == "image" || message.type == "gif-mood"
     val isVoice = message.type == "voice"
+    val isGame = message.type == "game"
 
     val bubbleShape = RoundedCornerShape(
         topStart = if (!isOutgoing && isGroupedWithPrev) 6.dp else 16.dp,
@@ -189,13 +195,30 @@ fun MessageRow(
                     }
                 }
 
-                else -> {
-                    // Text message (or lightweight fallback for web-only message types)
-                    val displayText = if (message.type == "game") {
-                        "[Mini-game — open on web to play]"
-                    } else {
-                        message.text
+                isGame -> {
+                    Column(
+                        modifier = Modifier
+                            .clip(bubbleShape)
+                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        message.replyTo?.let { reply ->
+                            ReplyQuoteBlock(reply = reply)
+                        }
+                        GameBubbleContent(
+                            message = message,
+                            activeSender = activeSender,
+                            onPlayTttCell = onPlayTttCell,
+                            onResetTtt = onResetTtt,
+                            onPlayRpsChoice = onPlayRpsChoice,
+                            onResetRps = onResetRps,
+                        )
                     }
+                }
+
+                else -> {
                     Column(
                         modifier = Modifier
                             .clip(bubbleShape)
@@ -211,13 +234,13 @@ fun MessageRow(
                             ReplyQuoteBlock(reply = reply)
                         }
                         Text(
-                            text = displayText,
+                            text = message.text,
                             style = if (compactMode) {
                                 MaterialTheme.typography.bodyMedium
                             } else {
                                 MaterialTheme.typography.bodyLarge
                             },
-                            color = if (message.type == "game") colors.textMuted else colors.text,
+                            color = colors.text,
                         )
                     }
                 }

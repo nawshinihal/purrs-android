@@ -231,21 +231,68 @@ class PurrsApiClient(
             val edited = raw.optBoolean("edited", false) ||
                 (!raw.isNull("edited_at") && raw.optLong("edited_at", 0L) > 0L)
 
+            val msgType = raw.optNonNullString("type") ?: "text"
+            val gameType = raw.optNonNullString("game") ?: ""
+            val rawGameState = raw.optJSONObject("game_state")
+            val parsedGameState = if (msgType == "game") {
+                decodeGameState(gameType, rawGameState, key)
+            } else {
+                null
+            }
+
             return ChatMessage(
                 id = raw.optNonNullString("id") ?: "",
                 sender = if (raw.optNonNullString("sender") == "him") "him" else "me",
-                type = raw.optNonNullString("type") ?: "text",
+                type = msgType,
                 text = text,
                 replyTo = replyTo,
                 mediaKey = mediaKey,
                 iv = iv,
                 mimeType = raw.optNonNullString("mime_type"),
                 durationSec = if (raw.isNull("duration")) 0 else raw.optInt("duration", 0),
+                game = gameType,
+                gameState = parsedGameState,
                 reactions = reactions,
                 ts = if (raw.isNull("ts")) System.currentTimeMillis() else raw.optLong("ts", System.currentTimeMillis()),
                 edited = edited,
                 isOptimistic = false,
                 decryptError = decryptError,
+            )
+        }
+
+        fun decodeGameState(
+            gameType: String,
+            rawState: JSONObject?,
+            key: SecretKey,
+        ): GameStateData {
+            if (rawState == null) return GameStateData()
+            if (gameType == "rps") {
+                val decodedPicks = mutableMapOf<String, String>()
+                for (player in listOf("me", "him")) {
+                    val entry = rawState.optJSONObject(player) ?: continue
+                    val ct = entry.optNonNullString("ciphertext") ?: continue
+                    val iv = entry.optNonNullString("iv") ?: continue
+                    val pick = PurrsCrypto.decryptStringParts(ct, iv, key)
+                    if (PurrsConstants.RPS_EMOJI_MAP.containsKey(pick)) {
+                        decodedPicks[player] = pick
+                    }
+                }
+                return GameStateData(
+                    rpsRound = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1),
+                    rpsDecoded = decodedPicks,
+                    rawStateJson = rawState.toString(),
+                )
+            }
+
+            val boardRaw = rawState.optNonNullString("board")
+            val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
+            val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"
+            val winner = rawState.optNonNullString("winner") ?: ""
+            return GameStateData(
+                tttBoard = board,
+                tttTurn = turn,
+                tttWinner = winner,
+                rawStateJson = rawState.toString(),
             )
         }
 
