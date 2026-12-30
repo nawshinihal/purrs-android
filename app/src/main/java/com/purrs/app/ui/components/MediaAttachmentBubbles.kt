@@ -6,10 +6,12 @@ import android.net.Uri
 import android.util.LruCache
 import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,7 +84,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-private object VideoThumbCache {
+internal object VideoThumbCache {
     private val cache = object : LruCache<String, Bitmap>(24) {}
 
     fun get(key: String): Bitmap? = cache.get(key)
@@ -91,7 +93,7 @@ private object VideoThumbCache {
     }
 }
 
-private fun extractVideoFrame(file: File): Bitmap? {
+internal fun extractVideoFrame(file: File): Bitmap? {
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(file.absolutePath)
@@ -139,11 +141,14 @@ fun formatMediaDuration(seconds: Int): String {
  * - Tapping plays inline inside the chat bubble via Media3 ExoPlayer + TextureView
  * - Includes play/pause, progress bar, mute toggle, and fullscreen expand button
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoMessageBubble(
     message: ChatMessage,
     resolveMediaFile: suspend (ChatMessage) -> File,
     onOpenFullscreen: () -> Unit,
+    onLongPress: () -> Unit = {},
+    onDoubleTap: () -> Unit = {},
 ) {
     val colors = PurrsThemeTokens.colors
     val scope = rememberCoroutineScope()
@@ -217,33 +222,40 @@ fun VideoMessageBubble(
                     isInlinePlaying = false
                     onOpenFullscreen()
                 },
+                onLongPress = onLongPress,
+                onDoubleTap = onDoubleTap,
             )
         } else {
             val bmp = thumbnail
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clickable(enabled = !isLoading) {
-                        if (currentFile != null) {
-                            isInlinePlaying = true
-                        } else {
-                            scope.launch {
-                                isLoading = true
-                                loadError = null
-                                try {
-                                    val resolved = withContext(Dispatchers.IO) { resolveMediaFile(message) }
-                                    videoFile = resolved
-                                    isInlinePlaying = true
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (t: Throwable) {
-                                    loadError = t.message ?: "Unable to play video"
-                                } finally {
-                                    isLoading = false
+                    .combinedClickable(
+                        enabled = !isLoading,
+                        onClick = {
+                            if (currentFile != null) {
+                                isInlinePlaying = true
+                            } else {
+                                scope.launch {
+                                    isLoading = true
+                                    loadError = null
+                                    try {
+                                        val resolved = withContext(Dispatchers.IO) { resolveMediaFile(message) }
+                                        videoFile = resolved
+                                        isInlinePlaying = true
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (t: Throwable) {
+                                        loadError = t.message ?: "Unable to play video"
+                                    } finally {
+                                        isLoading = false
+                                    }
                                 }
                             }
-                        }
-                    },
+                        },
+                        onDoubleClick = onDoubleTap,
+                        onLongClick = onLongPress,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (bmp != null) {
@@ -334,11 +346,14 @@ fun VideoMessageBubble(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InlineExoVideoPlayer(
     file: File,
     onCloseInline: () -> Unit,
     onOpenFullscreen: () -> Unit,
+    onLongPress: () -> Unit = {},
+    onDoubleTap: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -397,9 +412,13 @@ private fun InlineExoVideoPlayer(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clickable {
-                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-            },
+            .combinedClickable(
+                onClick = {
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                },
+                onDoubleClick = onDoubleTap,
+                onLongClick = onLongPress,
+            ),
     ) {
         AndroidView(
             factory = { ctx ->
@@ -779,11 +798,14 @@ fun FullscreenVideoDialog(
 /**
  * WhatsApp-style document card rendered inline in chat bubbles.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DocumentMessageBubble(
     message: ChatMessage,
     isOpening: Boolean,
     onOpenDocument: () -> Unit,
+    onLongPress: () -> Unit = {},
+    onDoubleTap: () -> Unit = {},
 ) {
     val colors = PurrsThemeTokens.colors
     val displayName = remember(message.fileName, message.mimeType) {
@@ -821,7 +843,15 @@ fun DocumentMessageBubble(
         modifier = Modifier
             .widthIn(min = 210.dp, max = 264.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = !message.isOptimistic && !isOpening, onClick = onOpenDocument)
+            .combinedClickable(
+                onClick = {
+                    if (!message.isOptimistic && !isOpening) {
+                        onOpenDocument()
+                    }
+                },
+                onDoubleClick = onDoubleTap,
+                onLongClick = onLongPress,
+            )
             .padding(horizontal = 2.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

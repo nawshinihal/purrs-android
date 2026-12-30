@@ -139,7 +139,7 @@ object PurrsCrypto {
         if (replyTo == null) return text
         val replyObj = JSONObject()
             .put("id", replyTo.id)
-            .put("s", if (replyTo.sender == "him") "him" else "me")
+            .put("s", replyTo.sender.ifEmpty { "me" })
             .put("t", truncateSnippet(replyTo.text, 110))
         val envelope = JSONObject()
             .put("t", text)
@@ -157,7 +157,7 @@ object PurrsCrypto {
                     val replyTo = if (r != null && r.has("t")) {
                         ReplySnapshot(
                             id = r.optString("id", ""),
-                            sender = if (r.optString("s") == "him") "him" else "me",
+                            sender = r.optString("s", "me").ifEmpty { "me" },
                             text = r.optString("t", ""),
                         )
                     } else {
@@ -188,7 +188,7 @@ object PurrsCrypto {
         if (replyTo != null) {
             val replyObj = JSONObject()
                 .put("id", replyTo.id)
-                .put("s", if (replyTo.sender == "him") "him" else "me")
+                .put("s", replyTo.sender.ifEmpty { "me" })
                 .put("t", truncateSnippet(replyTo.text, 110))
             envelope.put("r", replyObj)
         }
@@ -220,7 +220,7 @@ object PurrsCrypto {
                 val replyTo = if (r != null && r.has("t")) {
                     ReplySnapshot(
                         id = r.optString("id", ""),
-                        sender = if (r.optString("s") == "him") "him" else "me",
+                        sender = r.optString("s", "me").ifEmpty { "me" },
                         text = r.optString("t", ""),
                     )
                 } else {

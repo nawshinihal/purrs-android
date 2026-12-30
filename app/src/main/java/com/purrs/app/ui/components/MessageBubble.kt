@@ -316,6 +316,8 @@ fun MessageRow(
                                 message = message,
                                 resolveMediaFile = resolveMediaFile,
                                 onOpenFullscreen = onOpenVideoFullscreen,
+                                onLongPress = onLongPress,
+                                onDoubleTap = onDoubleTap,
                             )
                         }
                     }
@@ -342,6 +344,8 @@ fun MessageRow(
                                 message = message,
                                 isOpening = openingDocumentId == message.id,
                                 onOpenDocument = onOpenDocument,
+                                onLongPress = onLongPress,
+                                onDoubleTap = onDoubleTap,
                             )
                         }
                     }
@@ -369,6 +373,7 @@ fun MessageRow(
                                 playbackState = voicePlayback,
                                 onTogglePlay = onToggleVoice,
                                 onSeek = onSeekVoice,
+                                onLongPress = onLongPress,
                             )
                         }
                     }

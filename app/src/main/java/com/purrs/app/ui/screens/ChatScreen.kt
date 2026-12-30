@@ -800,10 +800,11 @@ fun ChatScreen(
         )
     }
 
-    // Appearance, Mode, Rooms, Group Management & Security Settings Dialog
+    // Appearance, Mode, Rooms, Search & Media, Diagnostics & Security Settings Dialog
     if (showSettings) {
         SettingsDialog(
             preferences = state.preferences,
+            messages = state.messages,
             deviceUserId = state.deviceUserId,
             activeSender = state.activeSender,
             activeRoomHash = state.activeRoomHash,
@@ -821,6 +822,11 @@ fun ChatScreen(
             lastSyncSummary = state.lastSyncSummary,
             lastSyncError = state.lastSyncError,
             updateState = state.updateState,
+            resolveMediaFile = onResolveMediaFile,
+            onJumpToMessage = { id -> jumpToMessage(id) },
+            onOpenImage = onOpenLightbox,
+            onOpenVideo = { msg -> fullscreenVideoMessage = msg },
+            onOpenDocument = { msg -> openDocumentMessage(msg) },
             onDismiss = { showSettings = false },
             onSelectExperienceMode = onSelectExperienceMode,
             onSetDarkMode = onSetDarkMode,

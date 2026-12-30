@@ -46,6 +46,7 @@ fun VoiceNoteBubble(
     playbackState: VoicePlaybackState,
     onTogglePlay: () -> Unit,
     onSeek: (Float) -> Unit,
+    onLongPress: () -> Unit = {},
 ) {
     val colors = PurrsThemeTokens.colors
     val isActive = playbackState.activeMessageId == message.id
@@ -112,10 +113,13 @@ fun VoiceNoteBubble(
                 .height(28.dp)
                 .onSizeChanged { waveformWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(message.id) {
-                    detectTapGestures { offset ->
-                        val frac = (offset.x / waveformWidthPx).coerceIn(0f, 1f)
-                        onSeek(frac)
-                    }
+                    detectTapGestures(
+                        onLongPress = { onLongPress() },
+                        onTap = { offset ->
+                            val frac = (offset.x / waveformWidthPx).coerceIn(0f, 1f)
+                            onSeek(frac)
+                        },
+                    )
                 }
                 .pointerInput(message.id) {
                     detectHorizontalDragGestures(
