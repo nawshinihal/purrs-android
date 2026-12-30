@@ -205,6 +205,8 @@ fun ChatScreen(
     onResetTtt: (ChatMessage) -> Unit,
     onPlayRpsChoice: (ChatMessage, String) -> Unit,
     onResetRps: (ChatMessage) -> Unit,
+    onPlayC4Column: (ChatMessage, Int) -> Unit,
+    onResetC4: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onSaveLightboxImage: (LightboxMedia) -> Unit,
@@ -678,6 +680,8 @@ fun ChatScreen(
                                         onResetTtt = { onResetTtt(msg) },
                                         onPlayRpsChoice = { pick -> onPlayRpsChoice(msg, pick) },
                                         onResetRps = { onResetRps(msg) },
+                                        onPlayC4Column = { col -> onPlayC4Column(msg, col) },
+                                        onResetC4 = { onResetC4(msg) },
                                     )
                                 }
                             }

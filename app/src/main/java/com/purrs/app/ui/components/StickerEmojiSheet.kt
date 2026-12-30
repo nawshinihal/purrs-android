@@ -258,6 +258,15 @@ fun GamesSheet(
                     onLaunchGame("rps")
                 },
             )
+            GameLauncherRow(
+                icon = "🔴",
+                title = "Connect Four",
+                subtitle = "6×7 turn-based grid",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("c4")
+                },
+            )
             Spacer(modifier = Modifier.height(8.dp))
         }
     }

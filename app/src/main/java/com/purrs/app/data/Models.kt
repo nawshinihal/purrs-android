@@ -14,6 +14,11 @@ data class GameStateData(
     val tttWinner: String = "",
     val rpsRound: Int = 1,
     val rpsDecoded: Map<String, String> = emptyMap(), // "me"/"him" -> "rock"|"paper"|"scissors"
+    // Connect Four (6 rows x 7 cols = 42 chars: '_', '1' = p1, '2' = p2)
+    val c4Board: String = "__________________________________________",
+    val c4Turn: String = "me",
+    val c4P1: String = "me",
+    val c4Winner: String = "",
     val rawStateJson: String? = null,
 )
 
@@ -209,6 +214,40 @@ object PurrsConstants {
         return null
     }
 
+    fun getC4WinCells(board: String): Set<Int> {
+        if (board.length != 42) return emptySet()
+        val rows = 6
+        val cols = 7
+        val dirs = arrayOf(
+            intArrayOf(0, 1),
+            intArrayOf(1, 0),
+            intArrayOf(1, 1),
+            intArrayOf(1, -1),
+        )
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val ch = board[r * cols + c]
+                if (ch == '_') continue
+                for (d in dirs) {
+                    val cells = HashSet<Int>(4)
+                    cells.add(r * cols + c)
+                    var ok = true
+                    for (step in 1..3) {
+                        val nr = r + d[0] * step
+                        val nc = c + d[1] * step
+                        if (nr !in 0 until rows || nc !in 0 until cols || board[nr * cols + nc] != ch) {
+                            ok = false
+                            break
+                        }
+                        cells.add(nr * cols + nc)
+                    }
+                    if (ok) return cells
+                }
+            }
+        }
+        return emptySet()
+    }
+
     fun getRpsWinner(meChoice: String, himChoice: String): String {
         if (meChoice == himChoice) return "draw"
         return if (
@@ -248,7 +287,11 @@ object PurrsConstants {
         "voice" -> "[Voice note]"
         "video" -> "[Video]"
         "file" -> msg.fileName?.takeIf { it.isNotBlank() }?.let { "📄 $it" } ?: "[Document]"
-        "game" -> if (msg.game == "rps") "[Rock Paper Scissors]" else "[Tic-Tac-Toe]"
+        "game" -> when (msg.game) {
+            "rps" -> "[Rock Paper Scissors]"
+            "c4" -> "[Connect Four]"
+            else -> "[Tic-Tac-Toe]"
+        }
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)
     }
 }

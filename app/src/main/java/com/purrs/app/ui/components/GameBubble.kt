@@ -9,18 +9,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,10 +42,12 @@ fun GameBubbleContent(
     onResetTtt: () -> Unit,
     onPlayRpsChoice: (String) -> Unit,
     onResetRps: () -> Unit,
+    onPlayC4Column: (Int) -> Unit,
+    onResetC4: () -> Unit,
 ) {
     val state = message.gameState ?: GameStateData()
-    if (message.game == "rps") {
-        RpsGameCard(
+    when (message.game) {
+        "rps" -> RpsGameCard(
             state = state,
             activeSender = activeSender,
             nicknames = nicknames,
@@ -49,8 +55,15 @@ fun GameBubbleContent(
             onPlayChoice = onPlayRpsChoice,
             onReset = onResetRps,
         )
-    } else {
-        TttGameCard(
+        "c4" -> ConnectFourGameCard(
+            state = state,
+            activeSender = activeSender,
+            nicknames = nicknames,
+            enabled = !message.isOptimistic,
+            onDropColumn = onPlayC4Column,
+            onReset = onResetC4,
+        )
+        else -> TttGameCard(
             state = state,
             activeSender = activeSender,
             nicknames = nicknames,
@@ -277,5 +290,116 @@ private fun RpsRevealSide(label: String, emoji: String) {
             color = colors.textMuted,
         )
         Text(text = emoji, fontSize = 26.sp)
+    }
+}
+
+/**
+ * Connect Four — 6x7 flat grid, turn-based sync, win/draw detection, Rematch.
+ */
+@Composable
+private fun ConnectFourGameCard(
+    state: GameStateData,
+    activeSender: String,
+    nicknames: Map<String, String>,
+    enabled: Boolean,
+    onDropColumn: (Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val board = if (state.c4Board.length == 42) state.c4Board else "__________________________________________"
+    val turn = state.c4Turn
+    val winner = state.c4Winner
+    val winCells = remember(board) { PurrsConstants.getC4WinCells(board) }
+
+    val disc1Color = if (colors.isDark) Color(0xFFD97972) else Color(0xFFC85A53)
+    val disc2Color = if (colors.isDark) Color(0xFFE0BA64) else Color(0xFFD49B38)
+
+    val statusText = when {
+        winner == "draw" -> "Draw"
+        winner.isNotEmpty() -> "${PurrsConstants.displayName(winner, nicknames)} wins"
+        else -> "${PurrsConstants.displayName(turn, nicknames)}'s turn"
+    }
+
+    val isMyTurn = enabled && winner.isEmpty() && turn == activeSender
+
+    Column(
+        modifier = Modifier.widthIn(min = 232.dp, max = 264.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Connect Four",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (winner.isNotEmpty()) colors.accent else colors.textMuted,
+            )
+        }
+
+        // 6x7 flat grid — tapping any column drops into its lowest empty cell
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp))
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (r in 0 until 6) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (c in 0 until 7) {
+                        val idx = r * 7 + c
+                        val ch = board[idx]
+                        val isWin = idx in winCells
+                        val colHasSpace = board[c] == '_'
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                                .clip(CircleShape)
+                                .background(
+                                    when (ch) {
+                                        '1' -> disc1Color
+                                        '2' -> disc2Color
+                                        else -> colors.bg
+                                    }
+                                )
+                                .border(
+                                    width = if (isWin) 2.dp else 1.dp,
+                                    color = when {
+                                        isWin -> colors.text
+                                        ch == '_' -> colors.border
+                                        else -> Color.Transparent
+                                    },
+                                    shape = CircleShape,
+                                )
+                                .clickable(enabled = isMyTurn && colHasSpace) {
+                                    onDropColumn(c)
+                                },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (winner.isNotEmpty() && enabled) {
+            FlatChipButton(
+                label = "Rematch",
+                primary = false,
+                onClick = onReset,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

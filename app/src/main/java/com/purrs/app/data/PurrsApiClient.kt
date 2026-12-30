@@ -611,6 +611,25 @@ class PurrsApiClient(
                 )
             }
 
+            if (gameType == "c4") {
+                return try {
+                    val boardRaw = rawState.optNonNullString("board")
+                    val board = if (boardRaw != null && boardRaw.length == 42) boardRaw else "__________________________________________"
+                    val turn = rawState.optNonNullString("turn") ?: "me"
+                    val p1 = rawState.optNonNullString("p1") ?: "me"
+                    val winner = rawState.optNonNullString("winner") ?: ""
+                    GameStateData(
+                        c4Board = board,
+                        c4Turn = turn,
+                        c4P1 = p1,
+                        c4Winner = winner,
+                        rawStateJson = rawState.toString(),
+                    )
+                } catch (_: Throwable) {
+                    GameStateData()
+                }
+            }
+
             val boardRaw = rawState.optNonNullString("board")
             val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
             val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"

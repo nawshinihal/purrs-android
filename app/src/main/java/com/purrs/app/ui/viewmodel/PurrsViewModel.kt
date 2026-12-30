@@ -1302,12 +1302,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             val targetMsg = _uiState.value.messages.firstOrNull { it.id == event.id }
                             if (targetMsg != null) {
                                 val nextGameState = withContext(Dispatchers.Default) {
-                                    PurrsApiClient.decodeGameState(
-                                        gameType = targetMsg.game,
-                                        rawState = event.gameState,
-                                        key = session.encryptionKey,
-                                    )
-                                }
+                                    try {
+                                        PurrsApiClient.decodeGameState(
+                                            gameType = targetMsg.game,
+                                            rawState = event.gameState,
+                                            key = session.encryptionKey,
+                                        )
+                                    } catch (_: Throwable) {
+                                        null
+                                    }
+                                } ?: return@collect
                                 _uiState.update { state ->
                                     state.copy(
                                         messages = state.messages.map { m ->
@@ -2592,24 +2596,41 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val normalizedGame = if (gameType == "rps") "rps" else "ttt"
-        val label = if (normalizedGame == "rps") "Rock Paper Scissors" else "Tic-Tac-Toe"
+        val normalizedGame = when (gameType) {
+            "rps", "c4", "ttt" -> gameType
+            else -> "ttt"
+        }
+        val label = when (normalizedGame) {
+            "rps" -> "Rock Paper Scissors"
+            "c4" -> "Connect Four"
+            else -> "Tic-Tac-Toe"
+        }
         val replySnapshot = _uiState.value.replyTarget
         setLocalTyping(false)
 
-        val initialJson = if (normalizedGame == "rps") {
-            JSONObject().put("round", 1)
-        } else {
-            JSONObject()
+        val initialJson = when (normalizedGame) {
+            "rps" -> JSONObject().put("round", 1)
+            "c4" -> JSONObject()
+                .put("board", "__________________________________________")
+                .put("turn", session.activeSender)
+                .put("p1", session.activeSender)
+                .put("winner", "")
+            else -> JSONObject()
                 .put("board", "_________")
                 .put("turn", session.activeSender)
                 .put("winner", "")
         }
 
-        val initialData = if (normalizedGame == "rps") {
-            GameStateData(rpsRound = 1, rawStateJson = initialJson.toString())
-        } else {
-            GameStateData(
+        val initialData = when (normalizedGame) {
+            "rps" -> GameStateData(rpsRound = 1, rawStateJson = initialJson.toString())
+            "c4" -> GameStateData(
+                c4Board = "__________________________________________",
+                c4Turn = session.activeSender,
+                c4P1 = session.activeSender,
+                c4Winner = "",
+                rawStateJson = initialJson.toString(),
+            )
+            else -> GameStateData(
                 tttBoard = "_________",
                 tttTurn = session.activeSender,
                 tttWinner = "",
@@ -2760,6 +2781,76 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
             socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to start rematch")
+        }
+    }
+
+    fun playC4Column(message: ChatMessage, column: Int) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState ?: return
+            if (column !in 0..6) return
+            val board = if (st.c4Board.length == 42) st.c4Board else "__________________________________________"
+            if (st.c4Winner.isNotEmpty() || st.c4Turn != session.activeSender) return
+
+            // Find lowest empty row in column (row 5 down to 0)
+            var targetRow = -1
+            for (r in 5 downTo 0) {
+                if (board[r * 7 + column] == '_') {
+                    targetRow = r
+                    break
+                }
+            }
+            if (targetRow == -1) return
+
+            val disc = if (session.activeSender == st.c4P1) '1' else '2'
+            val idx = targetRow * 7 + column
+            val nextBoard = board.substring(0, idx) + disc + board.substring(idx + 1)
+            val winCells = PurrsConstants.getC4WinCells(nextBoard)
+            val nextWinner = when {
+                winCells.isNotEmpty() -> session.activeSender
+                !nextBoard.contains('_') -> "draw"
+                else -> ""
+            }
+
+            val other = PurrsConstants.otherSender(session.activeSender).ifEmpty {
+                _uiState.value.knownMembers.firstOrNull { it != session.activeSender } ?: session.activeSender
+            }
+
+            val nextState = JSONObject()
+                .put("board", nextBoard)
+                .put("turn", other)
+                .put("p1", st.c4P1)
+                .put("winner", nextWinner)
+
+            if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — move not sent")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to play Connect Four move")
+        }
+    }
+
+    fun resetC4Game(message: ChatMessage) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState
+            val other = PurrsConstants.otherSender(session.activeSender).ifEmpty {
+                _uiState.value.knownMembers.firstOrNull { it != session.activeSender } ?: session.activeSender
+            }
+            val nextStarter = if (st?.c4Winner == session.activeSender) other else session.activeSender
+            val nextState = JSONObject()
+                .put("board", "__________________________________________")
+                .put("turn", nextStarter)
+                .put("p1", nextStarter)
+                .put("winner", "")
+
+            if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to start rematch")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to reset Connect Four game")
         }
     }
 
