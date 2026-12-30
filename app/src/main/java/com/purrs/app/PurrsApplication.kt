@@ -67,10 +67,10 @@ class PurrsApplication : Application(), ImageLoaderFactory {
         sessionStore = SessionStore(this)
         appUpdater = AppUpdater(this, okHttpClient)
         notificationManager = PurrsNotificationManager(this)
-        runCatching { notificationManager.ensureChannel() }
+        notificationManager.ensureChannel()
 
         // Proactively check/trigger ML Kit Subject Segmentation module download via Play Services
-        runCatching { StickerStudioEngine.prefetchSegmentationModule(this) }
+        StickerStudioEngine.prefetchSegmentationModule(this)
     }
 
     override fun newImageLoader(): ImageLoader {

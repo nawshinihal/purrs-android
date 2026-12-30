@@ -22,25 +22,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        runCatching { enableEdgeToEdge() }
+        enableEdgeToEdge()
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val voicePlayback by viewModel.voicePlayback.collectAsStateWithLifecycle()
 
             LaunchedEffect(state.preferences.darkMode) {
-                runCatching {
-                    if (state.preferences.darkMode) {
-                        enableEdgeToEdge(
-                            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-                            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-                        )
-                    } else {
-                        enableEdgeToEdge(
-                            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                        )
-                    }
+                if (state.preferences.darkMode) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                    )
                 }
             }
 
@@ -89,7 +87,6 @@ class MainActivity : ComponentActivity() {
                         onOpenGifStudio = viewModel::openGifStudio,
                         onCloseGifStudio = viewModel::closeGifStudio,
                         onSendEncodedGifBytes = viewModel::sendEncodedGifBytes,
-                        onSendDoodleBytes = viewModel::sendDoodleBytes,
                         onResolveMediaFile = viewModel::resolveDecryptedMediaFile,
                         onPrepareDocumentForViewing = viewModel::prepareDocumentForViewing,
                         onSaveVideoToGallery = viewModel::saveVideoToGallery,
@@ -108,17 +105,12 @@ class MainActivity : ComponentActivity() {
                         onTogglePinMessage = viewModel::togglePinMessage,
                         onUnpinNote = viewModel::unpinNote,
                         onUpdateMood = viewModel::updateMyMood,
-                        onUpdateNickname = viewModel::updateNickname,
                         onSendPurr = viewModel::sendPurrNudge,
                         onLaunchGame = viewModel::launchGame,
+                        onPlayTttCell = viewModel::playTttMove,
+                        onResetTtt = viewModel::resetTttGame,
                         onPlayRpsChoice = viewModel::playRpsChoice,
                         onResetRps = viewModel::resetRpsGame,
-                        onPlayC4Column = viewModel::playC4Column,
-                        onResetC4 = viewModel::resetC4Game,
-                        onSubmitGmaAnswer = viewModel::submitGmaAnswer,
-                        onNextGmaPrompt = viewModel::nextGmaPrompt,
-                        onQueensSolved = viewModel::recordQueensSolved,
-                        onNewQueensBoard = viewModel::newQueensBoard,
                         onOpenLightbox = viewModel::openLightbox,
                         onCloseLightbox = viewModel::closeLightbox,
                         onSaveLightboxImage = viewModel::saveLightboxImageToGallery,
@@ -159,11 +151,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        runCatching { viewModel.onAppForegroundChanged(true) }
+        viewModel.onAppForegroundChanged(true)
     }
 
     override fun onPause() {
         super.onPause()
-        runCatching { viewModel.onAppForegroundChanged(false) }
+        viewModel.onAppForegroundChanged(false)
     }
 }

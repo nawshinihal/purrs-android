@@ -39,8 +39,7 @@ class VoicePlayerManager(
     private val mediaRepository: MediaRepository,
     private val scope: CoroutineScope,
 ) {
-    private val appContext = context.applicationContext
-    private var player: ExoPlayer? = null
+    private val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).build()
 
     private val _state = MutableStateFlow(VoicePlaybackState())
     val state: StateFlow<VoicePlaybackState> = _state.asStateFlow()
@@ -60,23 +59,22 @@ class VoicePlayerManager(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            val activePlayer = player ?: return
             when (playbackState) {
                 Player.STATE_READY -> {
-                    val actualDur = activePlayer.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    val actualDur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.update { it.copy(isLoading = false, durationMs = actualDur) }
                     val seekFrac = pendingSeekFraction
                     if (seekFrac != null && actualDur > 0L) {
                         pendingSeekFraction = null
                         val targetMs = (actualDur * seekFrac.coerceIn(0f, 1f)).toLong()
-                        activePlayer.seekTo(targetMs)
+                        player.seekTo(targetMs)
                         _state.update { it.copy(positionMs = targetMs) }
                     }
                 }
                 Player.STATE_ENDED -> {
                     progressJob?.cancel()
-                    activePlayer.pause()
-                    activePlayer.seekTo(0L)
+                    player.pause()
+                    player.seekTo(0L)
                     _state.update {
                         VoicePlaybackState()
                     }
@@ -86,24 +84,17 @@ class VoicePlayerManager(
         }
     }
 
-    private fun getOrCreatePlayer(): ExoPlayer? {
-        player?.let { return it }
-        return runCatching {
-            ExoPlayer.Builder(appContext).build().also { built ->
-                built.addListener(listener)
-                player = built
-            }
-        }.getOrNull()
+    init {
+        player.addListener(listener)
     }
 
     fun toggleOrPlay(message: ChatMessage, onError: (String) -> Unit = {}) {
         val current = _state.value
-        val activePlayer = player
-        if (current.activeMessageId == message.id && !current.isLoading && activePlayer != null) {
-            if (activePlayer.isPlaying) {
-                activePlayer.pause()
+        if (current.activeMessageId == message.id && !current.isLoading) {
+            if (player.isPlaying) {
+                player.pause()
             } else {
-                activePlayer.play()
+                player.play()
             }
             return
         }
@@ -113,18 +104,17 @@ class VoicePlayerManager(
     fun seekTo(message: ChatMessage, fraction: Float, onError: (String) -> Unit = {}) {
         val clamped = fraction.coerceIn(0f, 1f)
         val current = _state.value
-        val activePlayer = player
-        if (current.activeMessageId == message.id && !current.isLoading && activePlayer != null) {
-            val dur = activePlayer.duration.takeIf { it > 0L }
+        if (current.activeMessageId == message.id && !current.isLoading) {
+            val dur = player.duration.takeIf { it > 0L }
                 ?: current.durationMs.takeIf { it > 0L }
                 ?: (message.durationSec * 1000L)
             if (dur > 0L) {
                 val targetMs = (dur * clamped).toLong()
-                activePlayer.seekTo(targetMs)
+                player.seekTo(targetMs)
                 _state.update { it.copy(positionMs = targetMs, durationMs = dur) }
             }
-            if (!activePlayer.isPlaying) {
-                activePlayer.play()
+            if (!player.isPlaying) {
+                player.play()
             }
             return
         }
@@ -138,7 +128,7 @@ class VoicePlayerManager(
     ) {
         loadJob?.cancel()
         progressJob?.cancel()
-        runCatching { player?.stop() }
+        player.stop()
 
         val fallbackDurationMs = (message.durationSec * 1000L).coerceAtLeast(1000L)
         pendingSeekFraction = initialSeekFraction
@@ -152,12 +142,10 @@ class VoicePlayerManager(
 
         loadJob = scope.launch(Dispatchers.Main) {
             try {
-                val activePlayer = getOrCreatePlayer()
-                    ?: throw IllegalStateException("Audio player unavailable")
                 val file = resolveAudioFile(message)
-                activePlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-                activePlayer.prepare()
-                activePlayer.play()
+                player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                player.prepare()
+                player.play()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -181,10 +169,9 @@ class VoicePlayerManager(
     private fun startProgressTicker() {
         progressJob?.cancel()
         progressJob = scope.launch(Dispatchers.Main) {
-            while (isActive && player?.isPlaying == true) {
-                val activePlayer = player ?: break
-                val dur = activePlayer.duration.takeIf { it > 0L } ?: _state.value.durationMs
-                val pos = activePlayer.currentPosition.coerceAtLeast(0L)
+            while (isActive && player.isPlaying) {
+                val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                val pos = player.currentPosition.coerceAtLeast(0L)
                 _state.update { it.copy(positionMs = pos, durationMs = dur) }
                 delay(50L)
             }
@@ -195,17 +182,13 @@ class VoicePlayerManager(
         loadJob?.cancel()
         progressJob?.cancel()
         pendingSeekFraction = null
-        runCatching { player?.stop() }
+        player.stop()
         _state.value = VoicePlaybackState()
     }
 
     fun release() {
         stop()
-        val activePlayer = player
-        player = null
-        runCatching {
-            activePlayer?.removeListener(listener)
-            activePlayer?.release()
-        }
+        player.removeListener(listener)
+        player.release()
     }
 }

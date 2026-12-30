@@ -7,8 +7,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
@@ -57,7 +55,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pets
@@ -145,11 +142,8 @@ private sealed interface ChatListItem {
     val stableKey: String
     val itemType: String
 
-    data class DayHeader(
-        val dayKey: String,
-        val label: String,
-        override val stableKey: String = "day_$dayKey",
-    ) : ChatListItem {
+    data class DayHeader(val dayKey: String, val label: String) : ChatListItem {
+        override val stableKey: String = "day_$dayKey"
         override val itemType: String = "day_header"
     }
 
@@ -157,8 +151,8 @@ private sealed interface ChatListItem {
         val message: ChatMessage,
         val isGroupedWithPrev: Boolean,
         val showMeta: Boolean,
-        override val stableKey: String = "msg_${message.id}",
     ) : ChatListItem {
+        override val stableKey: String = "msg_${message.id}"
         override val itemType: String = "msg_${message.type}"
     }
 }
@@ -186,7 +180,6 @@ fun ChatScreen(
     onOpenGifStudio: () -> Unit,
     onCloseGifStudio: () -> Unit,
     onSendEncodedGifBytes: (ByteArray) -> Unit,
-    onSendDoodleBytes: (ByteArray) -> Unit,
     onResolveMediaFile: suspend (ChatMessage) -> File,
     onPrepareDocumentForViewing: suspend (ChatMessage) -> Pair<File, String>,
     onSaveVideoToGallery: (ChatMessage) -> Unit,
@@ -205,17 +198,12 @@ fun ChatScreen(
     onTogglePinMessage: (ChatMessage) -> Unit,
     onUnpinNote: (String) -> Unit,
     onUpdateMood: (String) -> Unit,
-    onUpdateNickname: (String, String) -> Unit,
     onSendPurr: () -> Unit,
     onLaunchGame: (String) -> Unit,
+    onPlayTttCell: (ChatMessage, Int) -> Unit,
+    onResetTtt: (ChatMessage) -> Unit,
     onPlayRpsChoice: (ChatMessage, String) -> Unit,
     onResetRps: (ChatMessage) -> Unit,
-    onPlayC4Column: (ChatMessage, Int) -> Unit,
-    onResetC4: (ChatMessage) -> Unit,
-    onSubmitGmaAnswer: (ChatMessage, String) -> Unit,
-    onNextGmaPrompt: (ChatMessage) -> Unit,
-    onQueensSolved: (ChatMessage, Long) -> Unit,
-    onNewQueensBoard: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onSaveLightboxImage: (LightboxMedia) -> Unit,
@@ -246,16 +234,12 @@ fun ChatScreen(
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
 
-    val purrSoundPlayer = remember(appContext) {
-        runCatching { PurrSoundPlayer(appContext) }.getOrNull()
-    }
+    val purrSoundPlayer = remember(appContext) { PurrSoundPlayer(appContext) }
     DisposableEffect(purrSoundPlayer) {
-        onDispose { runCatching { purrSoundPlayer?.release() } }
+        onDispose { purrSoundPlayer.release() }
     }
 
     var showEmojiSheet by remember { mutableStateOf(false) }
-    var emojiSheetInitialTab by remember { mutableIntStateOf(0) }
-    var doodleBaseBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showGamesSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -267,7 +251,7 @@ fun ChatScreen(
     var highlightJob by remember { mutableStateOf<Job?>(null) }
 
     val performPanicExit: () -> Unit = {
-        runCatching { purrSoundPlayer?.release() }
+        purrSoundPlayer.release()
         onPanicExit()
         context.findActivity()?.finishAndRemoveTask()
         exitProcess(0)
@@ -342,7 +326,7 @@ fun ChatScreen(
             }.getOrDefault(false)
 
             if (saved) {
-                runCatching { purrSoundPlayer?.reload() }
+                purrSoundPlayer.reload()
                 withContext(Dispatchers.Main) {
                     onShowToast("Custom purr sound updated 🐾")
                 }
@@ -428,28 +412,6 @@ fun ChatScreen(
         Unit
     }
 
-    val launchDrawOnTopDoodle: (ChatMessage) -> Unit = { msg ->
-        coroutineScope.launch {
-            try {
-                val bmp = withContext(Dispatchers.IO) {
-                    val file = onResolveMediaFile(msg)
-                    BitmapFactory.decodeFile(file.absolutePath)
-                }
-                if (bmp != null) {
-                    doodleBaseBitmap = bmp
-                    emojiSheetInitialTab = 2
-                    showEmojiSheet = true
-                } else {
-                    onShowErrorToast("Unable to open doodle for editing")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                onShowErrorToast(t.message ?: "Unable to load doodle")
-            }
-        }
-    }
-
     val openDocumentMessage: (ChatMessage) -> Unit = { msg ->
         if (openingDocumentId == null && !msg.isOptimistic) {
             openingDocumentId = msg.id
@@ -533,13 +495,7 @@ fun ChatScreen(
             lastObservedLatestId = latestMsgId
             if (latestIsMine || listState.firstVisibleItemIndex <= 2) {
                 scrolledUpUnreadCount = 0
-                try {
-                    listState.animateScrollToItem(0)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Ignore transient scroll state errors during initial composition
-                }
+                listState.animateScrollToItem(0)
             } else if (prevId != null && prevId != latestMsgId) {
                 scrolledUpUnreadCount += 1
             }
@@ -554,20 +510,13 @@ fun ChatScreen(
                 .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
         ) {
             // Flat minimalist header
-            val partnerKey = PurrsConstants.otherSender(state.activeSender)
-            val partnerNickname = if (!state.isCurrentRoomGroup && partnerKey.isNotEmpty()) {
-                state.nicknames[partnerKey]?.takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
             ChatHeader(
-                headerTitle = when {
-                    state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty() -> state.currentGroupName
-                    partnerNickname != null -> partnerNickname
-                    else -> "Purrs"
+                headerTitle = if (state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty()) {
+                    state.currentGroupName
+                } else {
+                    "Purrs"
                 },
                 activeSender = state.activeSender,
-                nicknames = state.nicknames,
                 isConnected = state.isConnected,
                 otherOnline = state.otherOnline,
                 otherPresenceLastSeen = state.otherPresenceLastSeen,
@@ -578,7 +527,7 @@ fun ChatScreen(
                 onStatusDotClick = onReconnectAndSync,
                 onGamesClick = { showGamesSheet = true },
                 onPurrClick = {
-                    runCatching { purrSoundPlayer?.play() }
+                    purrSoundPlayer.play()
                     onSendPurr()
                 },
                 onPurrLongClick = {
@@ -602,7 +551,6 @@ fun ChatScreen(
                 myMood = state.myMood,
                 otherMood = state.otherMood,
                 allMoods = state.allMoods,
-                nicknames = state.nicknames,
                 isGroupRoom = state.isGroupRoom,
                 onSelectMood = onUpdateMood,
             )
@@ -690,7 +638,6 @@ fun ChatScreen(
                                     MessageRow(
                                         message = msg,
                                         activeSender = state.activeSender,
-                                        nicknames = state.nicknames,
                                         isOutgoing = isOutgoing,
                                         isGroupedWithPrev = entry.isGroupedWithPrev,
                                         showMeta = entry.showMeta,
@@ -711,21 +658,16 @@ fun ChatScreen(
                                         onSwipeReply = { onReplyTo(msg) },
                                         onJumpToMessage = { id -> jumpToMessage(id) },
                                         onImageClick = { onOpenLightbox(msg) },
-                                        onDrawOnTopDoodle = { launchDrawOnTopDoodle(msg) },
                                         onOpenVideoFullscreen = { fullscreenVideoMessage = msg },
                                         onOpenDocument = { openDocumentMessage(msg) },
                                         openingDocumentId = openingDocumentId,
                                         resolveMediaFile = onResolveMediaFile,
                                         onToggleVoice = { onToggleVoicePlayback(msg) },
                                         onSeekVoice = { frac -> onSeekVoicePlayback(msg, frac) },
+                                        onPlayTttCell = { idx -> onPlayTttCell(msg, idx) },
+                                        onResetTtt = { onResetTtt(msg) },
                                         onPlayRpsChoice = { pick -> onPlayRpsChoice(msg, pick) },
                                         onResetRps = { onResetRps(msg) },
-                                        onPlayC4Column = { col -> onPlayC4Column(msg, col) },
-                                        onResetC4 = { onResetC4(msg) },
-                                        onSubmitGmaAnswer = { ans -> onSubmitGmaAnswer(msg, ans) },
-                                        onNextGmaPrompt = { onNextGmaPrompt(msg) },
-                                        onQueensSolved = { ms -> onQueensSolved(msg, ms) },
-                                        onNewQueensBoard = { onNewQueensBoard(msg) },
                                     )
                                 }
                             }
@@ -755,7 +697,6 @@ fun ChatScreen(
         AnimatedVisibility(visible = state.otherIsTyping) {
             TypingIndicatorRow(
                 typingMembers = state.typingMembers,
-                nicknames = state.nicknames,
                 isGroupRoom = state.isGroupRoom,
             )
         }
@@ -781,8 +722,6 @@ fun ChatScreen(
             onOpenStickerStudio = onOpenStickerStudio,
             onOpenGifStudio = onOpenGifStudio,
             onOpenEmojiStickerSheet = {
-                doodleBaseBitmap = null
-                emojiSheetInitialTab = 0
                 showEmojiSheet = true
             },
             onStartVoiceRecord = launchVoiceRecord,
@@ -799,8 +738,6 @@ fun ChatScreen(
             visible = showSettings,
             preferences = state.preferences,
             messages = state.messages,
-            nicknames = state.nicknames,
-            knownMembers = state.knownMembers,
             deviceUserId = state.deviceUserId,
             activeSender = state.activeSender,
             activeRoomHash = state.activeRoomHash,
@@ -823,7 +760,6 @@ fun ChatScreen(
             onOpenImage = onOpenLightbox,
             onOpenVideo = { msg -> fullscreenVideoMessage = msg },
             onOpenDocument = { msg -> openDocumentMessage(msg) },
-            onUpdateNickname = onUpdateNickname,
             onDismiss = { showSettings = false },
             onSelectExperienceMode = onSelectExperienceMode,
             onSetDarkMode = onSetDarkMode,
@@ -856,26 +792,16 @@ fun ChatScreen(
         )
     }
 
-    // Emoji, Stickers & Doodle Bottom Sheet (Games kept exclusively in top header controller icon)
+    // Emoji & Stickers Bottom Sheet (Games kept exclusively in top header gamepad button)
     if (showEmojiSheet) {
         StickerEmojiSheet(
             savedStickers = state.savedStickers,
-            initialTab = emojiSheetInitialTab,
-            doodleBaseBitmap = doodleBaseBitmap,
-            onClearDoodleBase = { doodleBaseBitmap = null },
-            onDismiss = {
-                showEmojiSheet = false
-                doodleBaseBitmap = null
-            },
+            onDismiss = { showEmojiSheet = false },
             onSelectEmoji = onAppendEmoji,
             onSelectEmojiSticker = onSendEmojiSticker,
             onSelectSavedSticker = onSendSavedSticker,
             onDeleteSavedSticker = onDeleteSavedSticker,
             onPickStickerFromGallery = launchImagePicker,
-            onSendDoodleBytes = { bytes ->
-                doodleBaseBitmap = null
-                onSendDoodleBytes(bytes)
-            },
         )
     }
 
@@ -913,10 +839,6 @@ fun ChatScreen(
             onEdit = {
                 actionTargetMessage = null
                 onEditMessage(target)
-            },
-            onDrawOnTop = {
-                actionTargetMessage = null
-                launchDrawOnTopDoodle(target)
             },
             onUnsend = {
                 actionTargetMessage = null
@@ -1069,7 +991,6 @@ private fun BoxScope.ToastPillOverlay(
 private fun ChatHeader(
     headerTitle: String,
     activeSender: String,
-    nicknames: Map<String, String> = emptyMap(),
     isConnected: Boolean,
     otherOnline: Boolean,
     otherPresenceLastSeen: Long,
@@ -1085,8 +1006,8 @@ private fun ChatHeader(
     onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val otherOnlineMembers = remember(onlineMembers, activeSender, nicknames) {
-        onlineMembers.filter { it != activeSender }.map { PurrsConstants.displayName(it, nicknames) }
+    val otherOnlineMembers = remember(onlineMembers, activeSender) {
+        onlineMembers.filter { it != activeSender }.map { PurrsConstants.senderInitial(it) }
     }
     val hasOtherOnline = if (isGroupRoom) otherOnlineMembers.isNotEmpty() else otherOnline
     val presenceText = if (isGroupRoom) {
@@ -1097,15 +1018,15 @@ private fun ChatHeader(
         }
     } else {
         val otherKey = PurrsConstants.otherSender(activeSender)
-        val otherLabel = if (otherKey.isNotEmpty()) {
-            PurrsConstants.displayName(otherKey, nicknames)
+        val otherInitial = if (otherKey.isNotEmpty()) {
+            PurrsConstants.senderInitial(otherKey)
         } else {
             otherOnlineMembers.firstOrNull() ?: "Online"
         }
         if (otherOnline) {
-            if (otherLabel == "Online") "Online" else "$otherLabel online"
+            if (otherInitial == "Online") "Online" else "$otherInitial online"
         } else {
-            formatRelativeLastSeen(otherPresenceLastSeen, if (otherLabel == "Online") "Last seen" else otherLabel)
+            formatRelativeLastSeen(otherPresenceLastSeen, if (otherInitial == "Online") "Last seen" else otherInitial)
         }
     }
     val headerHeight = if (isComfortMode) 60.dp else 54.dp
@@ -1258,15 +1179,14 @@ private fun ChatHeader(
 @Composable
 private fun TypingIndicatorRow(
     typingMembers: Set<String>,
-    nicknames: Map<String, String> = emptyMap(),
     isGroupRoom: Boolean,
 ) {
     val colors = PurrsThemeTokens.colors
-    val typingLabel = remember(typingMembers, nicknames, isGroupRoom) {
-        if (typingMembers.isEmpty()) {
+    val typingLabel = remember(typingMembers, isGroupRoom) {
+        if (!isGroupRoom || typingMembers.isEmpty()) {
             "Typing"
         } else {
-            val names = typingMembers.map { PurrsConstants.displayName(it, nicknames) }
+            val names = typingMembers.map { PurrsConstants.senderInitial(it) }
             if (names.size == 1) "${names[0]} is typing"
             else "${names.take(2).joinToString(", ")} are typing"
         }
@@ -1326,7 +1246,6 @@ private fun MessageActionSheet(
     onReply: () -> Unit,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
-    onDrawOnTop: () -> Unit = {},
     onUnsend: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -1401,15 +1320,6 @@ private fun MessageActionSheet(
                 )
             }
 
-            if (message.type == "doodle" && !message.isOptimistic) {
-                ActionMenuRow(
-                    icon = Icons.Rounded.Brush,
-                    label = "Draw on top",
-                    tint = colors.text,
-                    onClick = onDrawOnTop,
-                )
-            }
-
             if (isMine && !message.isOptimistic) {
                 ActionMenuRow(
                     icon = Icons.Rounded.DeleteOutline,
@@ -1458,18 +1368,7 @@ private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListIt
     if (messages.isEmpty()) return emptyList()
 
     val chronological = ArrayList<ChatListItem>(messages.size + 4)
-    val usedKeys = HashSet<String>(messages.size + 8)
     var lastDayKey = ""
-
-    fun uniqueKey(base: String): String {
-        if (usedKeys.add(base)) return base
-        var suffix = 2
-        while (true) {
-            val candidate = "${base}_$suffix"
-            if (usedKeys.add(candidate)) return candidate
-            suffix++
-        }
-    }
 
     for (i in messages.indices) {
         val msg = messages[i]
@@ -1478,13 +1377,7 @@ private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListIt
 
         val dayKey = getDayKey(msg.ts)
         if (dayKey != lastDayKey) {
-            chronological.add(
-                ChatListItem.DayHeader(
-                    dayKey = dayKey,
-                    label = formatDayLabel(msg.ts),
-                    stableKey = uniqueKey("day_$dayKey"),
-                )
-            )
+            chronological.add(ChatListItem.DayHeader(dayKey, formatDayLabel(msg.ts)))
             lastDayKey = dayKey
         }
 
@@ -1498,13 +1391,11 @@ private fun buildReversedChatItems(messages: List<ChatMessage>): List<ChatListIt
             getDayKey(next.ts) != dayKey ||
             (next.ts - msg.ts) > PurrsConstants.GROUP_WINDOW_MS
 
-        val baseMsgKey = if (msg.id.isNotEmpty()) "msg_${msg.id}" else "msg_idx_${i}_${msg.ts}"
         chronological.add(
             ChatListItem.MessageEntry(
                 message = msg,
                 isGroupedWithPrev = isGroupedWithPrev,
                 showMeta = isLastInGroup || msg.edited || msg.isOptimistic,
-                stableKey = uniqueKey(baseMsgKey),
             )
         )
     }

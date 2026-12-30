@@ -26,7 +26,6 @@ import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsApiClient
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.PurrsSocketEvent
-import com.purrs.app.data.QueensEngine
 import com.purrs.app.data.ReplySnapshot
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
@@ -107,7 +106,6 @@ data class PurrsUiState(
     val myMood: String = "",
     val otherMood: String = "",
     val allMoods: Map<String, String> = emptyMap(),
-    val nicknames: Map<String, String> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
     // Composer & overlays
     val draftText: String = "",
@@ -203,13 +201,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var updateJob: Job? = null
 
     init {
-        runCatching { observeSocketEvents() }
-        runCatching { tryAutoResumeSession() }
-        runCatching { checkForUpdates(manual = false) }
+        observeSocketEvents()
+        tryAutoResumeSession()
+        checkForUpdates(manual = false)
     }
 
     private fun tryAutoResumeSession() {
-        val saved = runCatching { sessionStore.loadSession() }.getOrNull() ?: return
+        val saved = sessionStore.loadSession() ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isUnlocking = true, gateError = null) }
             try {
@@ -227,7 +225,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 enterRoom(session)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 _uiState.update { it.copy(isUnlocking = false) }
             }
         }
@@ -792,7 +790,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 myMood = "",
                 otherMood = "",
                 allMoods = emptyMap(),
-                nicknames = emptyMap(),
                 pinnedItems = emptyList(),
                 draftText = "",
                 replyTarget = null,
@@ -855,7 +852,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         myMood = snapshot.myMood,
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
-                        nicknames = snapshot.nicknames,
                         pinnedItems = linkedPins,
                     )
                 }
@@ -958,7 +954,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         myMood = snapshot.myMood,
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
-                        nicknames = snapshot.nicknames,
                         pinnedItems = linkedPins,
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName.ifEmpty { state.currentGroupName },
@@ -1351,16 +1346,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     otherMood = otherMoodVal,
                                     allMoods = decodedMoods,
                                 )
-                            }
-                        }
-
-                        is PurrsSocketEvent.NicknameUpdated -> {
-                            val decodedNicknames = withContext(Dispatchers.Default) {
-                                PurrsApiClient.decodeMoodsMap(event.nicknames, session.encryptionKey)
-                            }
-                            if (activeSession?.roomHash != session.roomHash) return@collect
-                            _uiState.update { state ->
-                                state.copy(nicknames = decodedNicknames)
                             }
                         }
 
@@ -1866,21 +1851,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         if (optionalCaption.isNotEmpty()) {
             sendTextCaptionAfterMedia(session, optionalCaption)
         }
-    }
-
-    fun sendDoodleBytes(bytes: ByteArray) {
-        val session = activeSession ?: return
-        if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
-            showErrorToast("Not connected to room yet — reconnecting…")
-            return
-        }
-        sendBinaryMediaOptimistically(
-            type = "doodle",
-            plainBytes = bytes,
-            mimeType = "image/png",
-            extension = "png",
-        )
     }
 
     fun sendPendingPhoto() {
@@ -2594,7 +2564,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Purr sent 🐾")
     }
 
-    // ---------- Live Mini Games (RPS, Connect Four, Guess My Answer, Queens) ----------
+    // ---------- Live Mini Games (Tic-Tac-Toe & Rock Paper Scissors) ----------
 
     fun launchGame(gameType: String) {
         val session = activeSession ?: return
@@ -2604,58 +2574,27 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val normalizedGame = when (gameType) {
-            "rps", "c4", "gma", "queens" -> gameType
-            else -> "rps"
-        }
-        val label = when (normalizedGame) {
-            "rps" -> "Rock Paper Scissors"
-            "c4" -> "Connect Four"
-            "gma" -> "Guess My Answer"
-            else -> "Queens"
-        }
+        val normalizedGame = if (gameType == "rps") "rps" else "ttt"
+        val label = if (normalizedGame == "rps") "Rock Paper Scissors" else "Tic-Tac-Toe"
         val replySnapshot = _uiState.value.replyTarget
         setLocalTyping(false)
 
-        val randomSeed = System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits
-        val randomPromptIdx = ((System.currentTimeMillis() / 1000L) % PurrsConstants.GMA_PROMPTS.size).toInt().coerceAtLeast(0)
-
-        val initialJson = when (normalizedGame) {
-            "rps" -> JSONObject().put("round", 1)
-            "c4" -> JSONObject()
-                .put("board", "_".repeat(42))
+        val initialJson = if (normalizedGame == "rps") {
+            JSONObject().put("round", 1)
+        } else {
+            JSONObject()
+                .put("board", "_________")
                 .put("turn", session.activeSender)
-                .put("p1", session.activeSender)
                 .put("winner", "")
-            "gma" -> JSONObject()
-                .put("promptIdx", randomPromptIdx)
-                .put("round", 1)
-                .put("answers", JSONObject())
-            else -> JSONObject()
-                .put("seed", randomSeed)
-                .put("round", 1)
-                .put("times", JSONObject())
         }
 
-        val initialData = when (normalizedGame) {
-            "rps" -> GameStateData(rpsRound = 1, rawStateJson = initialJson.toString())
-            "c4" -> GameStateData(
-                c4Board = "_".repeat(42),
-                c4Turn = session.activeSender,
-                c4P1 = session.activeSender,
-                c4Winner = "",
-                rawStateJson = initialJson.toString(),
-            )
-            "gma" -> GameStateData(
-                gmaPromptIdx = randomPromptIdx,
-                gmaRound = 1,
-                gmaAnswers = emptyMap(),
-                rawStateJson = initialJson.toString(),
-            )
-            else -> GameStateData(
-                queensSeed = randomSeed,
-                queensRound = 1,
-                queensTimes = emptyMap(),
+        val initialData = if (normalizedGame == "rps") {
+            GameStateData(rpsRound = 1, rawStateJson = initialJson.toString())
+        } else {
+            GameStateData(
+                tttBoard = "_________",
+                tttTurn = session.activeSender,
+                tttWinner = "",
                 rawStateJson = initialJson.toString(),
             )
         }
@@ -2715,41 +2654,28 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playC4Column(message: ChatMessage, column: Int) {
+    fun playTttMove(message: ChatMessage, cellIndex: Int) {
         val session = activeSession ?: return
         val st = message.gameState ?: return
-        if (column !in 0..6) return
-        val board = if (st.c4Board.length == 42) st.c4Board else "_".repeat(42)
-        if (st.c4Winner.isNotEmpty() || st.c4Turn != session.activeSender) return
-
-        // Find lowest empty row in column (row 5 down to 0)
-        var targetRow = -1
-        for (r in 5 downTo 0) {
-            if (board[r * 7 + column] == '_') {
-                targetRow = r
-                break
-            }
+        if (cellIndex !in 0..8) return
+        val board = if (st.tttBoard.length == 9) st.tttBoard else "_________"
+        if (st.tttWinner.isNotEmpty() || st.tttTurn != session.activeSender || board[cellIndex] != '_') {
+            return
         }
-        if (targetRow == -1) return
 
-        val disc = if (session.activeSender == st.c4P1) '1' else '2'
-        val idx = targetRow * 7 + column
-        val nextBoard = board.substring(0, idx) + disc + board.substring(idx + 1)
-        val winCells = PurrsConstants.getC4WinCells(nextBoard)
+        val mark = if (session.activeSender == "me") 'X' else 'O'
+        val nextBoard = board.substring(0, cellIndex) + mark + board.substring(cellIndex + 1)
+        val winLine = PurrsConstants.getTttWinLine(nextBoard)
         val nextWinner = when {
-            winCells.isNotEmpty() -> session.activeSender
+            winLine != null -> session.activeSender
             !nextBoard.contains('_') -> "draw"
             else -> ""
         }
-
-        val other = PurrsConstants.otherSender(session.activeSender).ifEmpty {
-            _uiState.value.knownMembers.firstOrNull { it != session.activeSender } ?: session.activeSender
-        }
+        val nextTurn = PurrsConstants.otherSender(session.activeSender)
 
         val nextState = JSONObject()
             .put("board", nextBoard)
-            .put("turn", other)
-            .put("p1", st.c4P1)
+            .put("turn", nextTurn)
             .put("winner", nextWinner)
 
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
@@ -2758,116 +2684,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun resetC4Game(message: ChatMessage) {
+    fun resetTttGame(message: ChatMessage) {
         val session = activeSession ?: return
         val st = message.gameState
-        val other = PurrsConstants.otherSender(session.activeSender).ifEmpty {
-            _uiState.value.knownMembers.firstOrNull { it != session.activeSender } ?: session.activeSender
-        }
-        val nextStarter = if (st?.c4Winner == session.activeSender) other else session.activeSender
+        val nextStarter = if (st?.tttWinner == "me") "him" else "me"
         val nextState = JSONObject()
-            .put("board", "_".repeat(42))
+            .put("board", "_________")
             .put("turn", nextStarter)
-            .put("p1", nextStarter)
             .put("winner", "")
 
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
             socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to start rematch")
-        }
-    }
-
-    fun submitGmaAnswer(message: ChatMessage, rawAnswer: String) {
-        val session = activeSession ?: return
-        val trimmed = rawAnswer.trim().take(80)
-        if (trimmed.isEmpty()) return
-        if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
-            showErrorToast("Not connected to room — unable to lock answer")
-            return
-        }
-
-        viewModelScope.launch {
-            try {
-                val enc = withContext(Dispatchers.Default) {
-                    PurrsCrypto.encryptStringParts(trimmed, session.encryptionKey)
-                }
-                val baseJson = runCatching {
-                    message.gameState?.rawStateJson?.let { JSONObject(it) }
-                }.getOrNull() ?: JSONObject()
-                    .put("promptIdx", message.gameState?.gmaPromptIdx ?: 0)
-                    .put("round", message.gameState?.gmaRound ?: 1)
-
-                val answersObj = baseJson.optJSONObject("answers") ?: JSONObject()
-                answersObj.put(
-                    session.activeSender,
-                    JSONObject()
-                        .put("ciphertext", enc.ciphertext)
-                        .put("iv", enc.iv),
-                )
-                baseJson.put("answers", answersObj)
-
-                if (!socketClient.emitGameUpdate(message.id, baseJson)) {
-                    showErrorToast("Not connected to room — unable to lock answer")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                showErrorToast(t.message ?: "Unable to lock answer")
-            }
-        }
-    }
-
-    fun nextGmaPrompt(message: ChatMessage) {
-        val session = activeSession ?: return
-        val st = message.gameState
-        val nextPromptIdx = ((st?.gmaPromptIdx ?: 0) + 1) % PurrsConstants.GMA_PROMPTS.size
-        val nextRound = (st?.gmaRound ?: 1) + 1
-        val nextState = JSONObject()
-            .put("promptIdx", nextPromptIdx)
-            .put("round", nextRound)
-            .put("answers", JSONObject())
-
-        if (!socketClient.emitGameUpdate(message.id, nextState)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
-            showErrorToast("Not connected to room — unable to load next prompt")
-        }
-    }
-
-    fun recordQueensSolved(message: ChatMessage, elapsedMs: Long) {
-        val session = activeSession ?: return
-        val st = message.gameState ?: return
-        val safeMs = elapsedMs.coerceAtLeast(1000L)
-
-        val baseJson = runCatching {
-            st.rawStateJson?.let { JSONObject(it) }
-        }.getOrNull() ?: JSONObject()
-            .put("seed", st.queensSeed)
-            .put("round", st.queensRound)
-
-        val timesObj = baseJson.optJSONObject("times") ?: JSONObject()
-        timesObj.put(session.activeSender, safeMs)
-        baseJson.put("times", timesObj)
-
-        socketClient.emitGameUpdate(message.id, baseJson)
-
-        val formatted = QueensEngine.formatSolveTime(safeMs)
-        sendTextCaptionAfterMedia(session, "♛ Solved Queens #${st.queensRound} in $formatted!")
-    }
-
-    fun newQueensBoard(message: ChatMessage) {
-        val session = activeSession ?: return
-        val st = message.gameState
-        val nextSeed = System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits
-        val nextRound = (st?.queensRound ?: 1) + 1
-        val nextState = JSONObject()
-            .put("seed", nextSeed)
-            .put("round", nextRound)
-            .put("times", JSONObject())
-
-        if (!socketClient.emitGameUpdate(message.id, nextState)) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
-            showErrorToast("Not connected to room — unable to start new board")
         }
     }
 
@@ -2914,58 +2742,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
             socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to start rematch")
-        }
-    }
-
-    // ---------- Messenger-Style Nicknames (Strictly No Self-Edit) ----------
-
-    fun updateNickname(targetSender: String, rawNickname: String) {
-        val session = activeSession ?: return
-        val cleanTarget = targetSender.trim()
-        if (cleanTarget.isEmpty()) return
-        // Strictly block changing your own nickname
-        if (cleanTarget.equals(session.activeSender, ignoreCase = true)) {
-            showErrorToast("You cannot edit your own nickname")
-            return
-        }
-
-        val trimmed = rawNickname.trim().take(28)
-        val prevNicknames = _uiState.value.nicknames
-        val nextMap = prevNicknames.toMutableMap().apply {
-            if (trimmed.isEmpty()) remove(cleanTarget) else put(cleanTarget, trimmed)
-        }
-        _uiState.update { it.copy(nicknames = nextMap) }
-
-        viewModelScope.launch {
-            try {
-                if (trimmed.isEmpty()) {
-                    apiClient.updateNickname(
-                        codeHash = session.roomHash,
-                        editor = session.activeSender,
-                        target = cleanTarget,
-                        ciphertext = null,
-                        iv = null,
-                    )
-                    showToast("Nickname cleared")
-                } else {
-                    val enc = withContext(Dispatchers.Default) {
-                        PurrsCrypto.encryptStringParts(trimmed, session.encryptionKey)
-                    }
-                    apiClient.updateNickname(
-                        codeHash = session.roomHash,
-                        editor = session.activeSender,
-                        target = cleanTarget,
-                        ciphertext = enc.ciphertext,
-                        iv = enc.iv,
-                    )
-                    showToast("Nickname updated")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                _uiState.update { it.copy(nicknames = prevNicknames) }
-                showErrorToast(t.message ?: "Unable to update nickname")
-            }
         }
     }
 
@@ -3115,13 +2891,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Gallery Full-Screen Photo Viewer & Save ----------
 
     fun openLightbox(message: ChatMessage) {
-        val isPhoto = message.type == "image" || message.type == "gif-mood" || message.type == "doodle"
+        val isPhoto = message.type == "image" || message.type == "gif-mood"
         if (isPhoto) {
             val allPhotos = _uiState.value.messages
-                .filter {
-                    (it.type == "image" || it.type == "gif-mood" || it.type == "doodle") &&
-                        (it.mediaKey != null || it.localMediaPath != null)
-                }
+                .filter { (it.type == "image" || it.type == "gif-mood") && (it.mediaKey != null || it.localMediaPath != null) }
             val items = allPhotos.map { m ->
                 LightboxMedia(
                     messageId = m.id,
@@ -3231,48 +3004,36 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            try {
-                _uiState.update { it.copy(updateState = UpdateState.Checking) }
-                val result = appUpdater.checkForUpdate()
-                result.fold(
-                    onSuccess = { info ->
-                        if (info != null) {
-                            _uiState.update {
-                                it.copy(
-                                    updateState = UpdateState.Available(info),
-                                    showUpdateDialog = true,
-                                )
-                            }
-                        } else {
-                            _uiState.update {
-                                it.copy(updateState = UpdateState.UpToDate(BuildConfig.VERSION_NAME))
-                            }
-                            if (manual) {
-                                showToast("Up to date (v${BuildConfig.VERSION_NAME})")
-                            }
+            _uiState.update { it.copy(updateState = UpdateState.Checking) }
+            val result = appUpdater.checkForUpdate()
+            result.fold(
+                onSuccess = { info ->
+                    if (info != null) {
+                        _uiState.update {
+                            it.copy(
+                                updateState = UpdateState.Available(info),
+                                showUpdateDialog = true,
+                            )
                         }
-                    },
-                    onFailure = { err ->
-                        val msg = err.message ?: "Unable to check for updates"
+                    } else {
+                        _uiState.update {
+                            it.copy(updateState = UpdateState.UpToDate(BuildConfig.VERSION_NAME))
+                        }
                         if (manual) {
-                            _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
-                            showErrorToast("Update check failed: $msg")
-                        } else {
-                            _uiState.update { it.copy(updateState = UpdateState.Idle) }
+                            showToast("Up to date (v${BuildConfig.VERSION_NAME})")
                         }
-                    },
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                if (manual) {
-                    val msg = t.message ?: "Unable to check for updates"
-                    _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
-                    showErrorToast("Update check failed: $msg")
-                } else {
-                    _uiState.update { it.copy(updateState = UpdateState.Idle) }
-                }
-            }
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Unable to check for updates"
+                    if (manual) {
+                        _uiState.update { it.copy(updateState = UpdateState.Error(msg)) }
+                        showErrorToast("Update check failed: $msg")
+                    } else {
+                        _uiState.update { it.copy(updateState = UpdateState.Idle) }
+                    }
+                },
+            )
         }
     }
 

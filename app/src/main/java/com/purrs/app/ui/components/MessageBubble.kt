@@ -3,8 +3,8 @@ package com.purrs.app.ui.components
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
-import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -79,7 +78,6 @@ import kotlin.math.roundToInt
 fun MessageRow(
     message: ChatMessage,
     activeSender: String,
-    nicknames: Map<String, String> = emptyMap(),
     isOutgoing: Boolean,
     isGroupedWithPrev: Boolean,
     showMeta: Boolean,
@@ -93,21 +91,16 @@ fun MessageRow(
     onSwipeReply: () -> Unit,
     onJumpToMessage: (String) -> Unit,
     onImageClick: () -> Unit,
-    onDrawOnTopDoodle: () -> Unit = {},
     onOpenVideoFullscreen: () -> Unit,
     onOpenDocument: () -> Unit,
     openingDocumentId: String? = null,
     resolveMediaFile: suspend (ChatMessage) -> File,
     onToggleVoice: () -> Unit,
     onSeekVoice: (Float) -> Unit,
+    onPlayTttCell: (Int) -> Unit,
+    onResetTtt: () -> Unit,
     onPlayRpsChoice: (String) -> Unit,
     onResetRps: () -> Unit,
-    onPlayC4Column: (Int) -> Unit,
-    onResetC4: () -> Unit,
-    onSubmitGmaAnswer: (String) -> Unit,
-    onNextGmaPrompt: () -> Unit,
-    onQueensSolved: (Long) -> Unit,
-    onNewQueensBoard: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val haptic = LocalHapticFeedback.current
@@ -121,28 +114,27 @@ fun MessageRow(
 
     val animatedOffsetX by animateFloatAsState(
         targetValue = if (isDragging) rawDragX else 0f,
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
         label = "swipe_reply_offset",
     )
     val swipeProgress = (animatedOffsetX / swipeThresholdPx).coerceIn(0f, 1f)
 
     val highlightColor by animateColorAsState(
         targetValue = if (isHighlighted) colors.accent.copy(alpha = 0.16f) else Color.Transparent,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(320),
         label = "jump_highlight",
     )
 
     val topPadding = when {
         isGroupedWithPrev && compactMode -> 2.dp
         isGroupedWithPrev -> 3.dp
-        compactMode -> 10.dp
-        else -> 12.dp
+        compactMode -> 6.dp
+        else -> 10.dp
     }
 
     val isEmojiSticker = message.type == "sticker" && message.mediaKey == null && message.localMediaPath == null
     val isImageSticker = message.type == "sticker" && (message.mediaKey != null || message.localMediaPath != null)
     val isPhoto = message.type == "image" || message.type == "gif-mood"
-    val isDoodle = message.type == "doodle"
     val isVoice = message.type == "voice"
     val isVideo = message.type == "video"
     val isDocument = message.type == "file"
@@ -219,7 +211,7 @@ fun MessageRow(
         ) {
             if (showSenderName && !isOutgoing && !isGroupedWithPrev) {
                 Text(
-                    text = PurrsConstants.displayName(message.sender, nicknames),
+                    text = PurrsConstants.senderInitial(message.sender),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.SemiBold,
                     ),
@@ -233,7 +225,7 @@ fun MessageRow(
                     .alpha(if (message.isOptimistic) 0.78f else 1f)
                     .combinedClickable(
                         onClick = {
-                            if (isPhoto || isImageSticker || isDoodle) onImageClick()
+                            if (isPhoto || isImageSticker) onImageClick()
                         },
                         onDoubleClick = onDoubleTap,
                         onLongClick = onLongPress,
@@ -245,7 +237,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier.padding(bottom = 4.dp),
                                 )
@@ -264,7 +255,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier.padding(bottom = 4.dp),
                                 )
@@ -290,7 +280,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier
                                         .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -308,59 +297,6 @@ fun MessageRow(
                         }
                     }
 
-                    isDoodle -> {
-                        Column(
-                            modifier = Modifier
-                                .clip(bubbleShape)
-                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
-                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
-                                .padding(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            message.replyTo?.let { reply ->
-                                ReplyQuoteBlock(
-                                    reply = reply,
-                                    nicknames = nicknames,
-                                    onClick = { onJumpToMessage(reply.id) },
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                                )
-                            }
-                            EncryptedAsyncMedia(
-                                message = message,
-                                contentDescription = "Doodle",
-                                contentScale = ContentScale.Fit,
-                                imageModifier = Modifier
-                                    .widthIn(min = 160.dp, max = 252.dp)
-                                    .heightIn(min = 110.dp, max = 220.dp)
-                                    .clip(RoundedCornerShape(10.dp)),
-                            )
-                            if (!message.isOptimistic) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onDrawOnTopDoodle)
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Brush,
-                                        contentDescription = "Draw on top",
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "Draw on top",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.textMuted,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     isVideo -> {
                         Column(
                             modifier = Modifier
@@ -372,7 +308,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                 )
@@ -402,7 +337,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
@@ -431,7 +365,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
@@ -457,22 +390,16 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
                             GameBubbleContent(
                                 message = message,
                                 activeSender = activeSender,
-                                nicknames = nicknames,
+                                onPlayTttCell = onPlayTttCell,
+                                onResetTtt = onResetTtt,
                                 onPlayRpsChoice = onPlayRpsChoice,
                                 onResetRps = onResetRps,
-                                onPlayC4Column = onPlayC4Column,
-                                onResetC4 = onResetC4,
-                                onSubmitGmaAnswer = onSubmitGmaAnswer,
-                                onNextGmaPrompt = onNextGmaPrompt,
-                                onQueensSolved = onQueensSolved,
-                                onNewQueensBoard = onNewQueensBoard,
                             )
                         }
                     }
@@ -492,7 +419,6 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
-                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
@@ -658,7 +584,6 @@ private fun EncryptedAsyncMedia(
 @Composable
 private fun ReplyQuoteBlock(
     reply: ReplySnapshot,
-    nicknames: Map<String, String> = emptyMap(),
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -681,7 +606,7 @@ private fun ReplyQuoteBlock(
         Spacer(modifier = Modifier.width(7.dp))
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             Text(
-                text = PurrsConstants.displayName(reply.sender, nicknames),
+                text = PurrsConstants.senderInitial(reply.sender),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.quoteSender,
             )

@@ -55,7 +55,6 @@ sealed interface PurrsSocketEvent {
     data class StickerCreated(val raw: JSONObject) : PurrsSocketEvent
     data class StickerDeleted(val id: String) : PurrsSocketEvent
     data class MoodUpdated(val moods: JSONObject?) : PurrsSocketEvent
-    data class NicknameUpdated(val nicknames: JSONObject?) : PurrsSocketEvent
     data class NoteCreated(val raw: JSONObject) : PurrsSocketEvent
     data class NoteDeleted(val id: String) : PurrsSocketEvent
     data class GroupUpdated(
@@ -147,26 +146,17 @@ class PurrsSocketClient(
             webSocketFactory = okHttpClient
         }
 
-        val s = runCatching { IO.socket(baseUrl, options) }.getOrElse { err ->
-            _events.tryEmit(PurrsSocketEvent.ConnectError(err.message ?: "Unable to initialize socket"))
-            return
-        }
+        val s = IO.socket(baseUrl, options)
         socket = s
 
-        fun safeOn(event: String, handler: (Array<out Any?>) -> Unit) {
-            s.on(event) { args ->
-                runCatching { handler(args) }
-            }
-        }
-
-        safeOn(Socket.EVENT_CONNECT) {
+        s.on(Socket.EVENT_CONNECT) {
             isRoomJoined = false
             joinAttemptCount = 0
             _events.tryEmit(PurrsSocketEvent.TransportConnected)
             emitJoinRoom(s, attempt = 1)
         }
 
-        safeOn(Socket.EVENT_DISCONNECT) { args ->
+        s.on(Socket.EVENT_DISCONNECT) { args ->
             isRoomJoined = false
             joinAttemptCount = 0
             cancelJoinTimers()
@@ -174,7 +164,7 @@ class PurrsSocketClient(
             _events.tryEmit(PurrsSocketEvent.Disconnected(reason))
         }
 
-        safeOn(Socket.EVENT_CONNECT_ERROR) { args ->
+        s.on(Socket.EVENT_CONNECT_ERROR) { args ->
             isRoomJoined = false
             val err = args.firstOrNull()?.let { arg ->
                 when (arg) {
@@ -186,8 +176,8 @@ class PurrsSocketClient(
             _events.tryEmit(PurrsSocketEvent.ConnectError(err))
         }
 
-        safeOn("presence_update") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("presence_update") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val onlineMap = parseOnlineMap(obj.optJSONObject("online"))
             _events.tryEmit(
                 PurrsSocketEvent.PresenceUpdate(
@@ -198,8 +188,8 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("typing") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("typing") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(
                 PurrsSocketEvent.Typing(
                     sender = obj.optString("sender", ""),
@@ -208,8 +198,8 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("seen") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("seen") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(
                 PurrsSocketEvent.Seen(
                     sender = obj.optString("sender", ""),
@@ -218,38 +208,38 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("purr_shake") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("purr_shake") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val by = obj.optString("by", "").ifEmpty { obj.optString("sender", "") }
             if (by.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.PurrShake(by))
             }
         }
 
-        safeOn("send_message") { args ->
+        s.on("send_message") { args ->
             val obj = args.firstJsonObject()
             if (obj == null) {
                 _events.tryEmit(PurrsSocketEvent.ProtocolError("Malformed send_message event from server"))
-                return@safeOn
+                return@on
             }
             _events.tryEmit(PurrsSocketEvent.MessageReceived(obj))
         }
 
-        safeOn("edit_message") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("edit_message") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(PurrsSocketEvent.MessageEdited(obj))
         }
 
-        safeOn("unsend_message") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("unsend_message") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val id = obj.optString("id", "")
             if (id.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.MessageUnsent(id))
             }
         }
 
-        safeOn("reaction_update") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("reaction_update") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val id = obj.optString("id", "")
             if (id.isNotEmpty()) {
                 val map = mutableMapOf<String, String>()
@@ -266,52 +256,47 @@ class PurrsSocketClient(
             }
         }
 
-        safeOn("game_update") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("game_update") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val id = obj.optString("id", "")
             if (id.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.GameUpdated(id, obj.optJSONObject("game_state")))
             }
         }
 
-        safeOn("sticker_created") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("sticker_created") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(PurrsSocketEvent.StickerCreated(obj))
         }
 
-        safeOn("sticker_deleted") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("sticker_deleted") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val id = obj.optString("id", "")
             if (id.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.StickerDeleted(id))
             }
         }
 
-        safeOn("mood_updated") { args ->
+        s.on("mood_updated") { args ->
             val obj = args.firstJsonObject()
             _events.tryEmit(PurrsSocketEvent.MoodUpdated(obj?.optJSONObject("moods")))
         }
 
-        safeOn("nickname_updated") { args ->
-            val obj = args.firstJsonObject()
-            _events.tryEmit(PurrsSocketEvent.NicknameUpdated(obj?.optJSONObject("nicknames")))
-        }
-
-        safeOn("note_created") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("note_created") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(PurrsSocketEvent.NoteCreated(obj))
         }
 
-        safeOn("note_deleted") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("note_deleted") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             val id = obj.optString("id", "")
             if (id.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.NoteDeleted(id))
             }
         }
 
-        safeOn("group_updated") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("group_updated") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(
                 PurrsSocketEvent.GroupUpdated(
                     isGroup = obj.optBoolean("is_group", obj.optBoolean("isGroup", false)),
@@ -322,8 +307,8 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("group_member_removed") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("group_member_removed") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(
                 PurrsSocketEvent.GroupMemberRemoved(
                     memberId = obj.optString("memberId", ""),
@@ -333,8 +318,8 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("group_member_left") { args ->
-            val obj = args.firstJsonObject() ?: return@safeOn
+        s.on("group_member_left") { args ->
+            val obj = args.firstJsonObject() ?: return@on
             _events.tryEmit(
                 PurrsSocketEvent.GroupMemberLeft(
                     memberId = obj.optString("memberId", ""),
@@ -344,7 +329,7 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("group_removed") { args ->
+        s.on("group_removed") { args ->
             val obj = args.firstJsonObject()
             isRoomJoined = false
             cancelJoinTimers()
@@ -356,7 +341,7 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("group_deleted") { args ->
+        s.on("group_deleted") { args ->
             val obj = args.firstJsonObject()
             isRoomJoined = false
             cancelJoinTimers()
@@ -368,11 +353,11 @@ class PurrsSocketClient(
             )
         }
 
-        safeOn("room_cleared") {
+        s.on("room_cleared") {
             _events.tryEmit(PurrsSocketEvent.RoomCleared)
         }
 
-        runCatching { s.connect() }
+        s.connect()
     }
 
     fun ensureConnected(codeHash: String, sender: String, userId: String = "") {
@@ -405,80 +390,76 @@ class PurrsSocketClient(
 
         var handled = false
         val timeoutFuture = scheduler.schedule({
-            runCatching {
-                if (!handled && socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
-                    handled = true
-                    activeJoinTimeoutTask = null
-                    handleJoinFailure(
-                        targetSocket = targetSocket,
-                        attempt = attempt,
-                        reason = "Room join timed out — retrying…",
-                    )
-                }
+            if (!handled && socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
+                handled = true
+                activeJoinTimeoutTask = null
+                handleJoinFailure(
+                    targetSocket = targetSocket,
+                    attempt = attempt,
+                    reason = "Room join timed out — retrying…",
+                )
             }
         }, JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         activeJoinTimeoutTask = timeoutFuture
 
         targetSocket.emit("join_room", arrayOf<Any>(payload), Ack { args ->
-            runCatching {
-                if (handled) return@runCatching
-                handled = true
-                timeoutFuture.cancel(false)
-                if (activeJoinTimeoutTask === timeoutFuture) {
-                    activeJoinTimeoutTask = null
-                }
-
-                if (socket !== targetSocket) return@runCatching
-                val res = args.firstJsonObject()
-                val err = res?.extractError()
-                if (res == null || err != null || (res.has("ok") && !res.optBoolean("ok", false))) {
-                    isRoomJoined = false
-                    val code = res?.optString("code", "") ?: ""
-                    if (code == "BANNED") {
-                        cancelJoinTimers()
-                        _events.tryEmit(
-                            PurrsSocketEvent.GroupRemoved(
-                                groupName = "",
-                                reason = err ?: "You have been removed from this group.",
-                            )
-                        )
-                        return@runCatching
-                    }
-                    if (code == "GROUP_NOT_FOUND") {
-                        cancelJoinTimers()
-                        _events.tryEmit(
-                            PurrsSocketEvent.GroupDeleted(
-                                groupName = "",
-                                reason = err ?: "This group no longer exists.",
-                            )
-                        )
-                        return@runCatching
-                    }
-                    handleJoinFailure(
-                        targetSocket = targetSocket,
-                        attempt = attempt,
-                        reason = err ?: "Unable to join room",
-                    )
-                    return@runCatching
-                }
-
-                isRoomJoined = true
-                joinAttemptCount = 0
-                cancelJoinTimers()
-                val onlineMap = parseOnlineMap(res.optJSONObject("online"))
-                _events.tryEmit(
-                    PurrsSocketEvent.JoinedRoom(
-                        roomId = res.optString("room_id", ""),
-                        online = onlineMap,
-                        onlineMembers = parseOnlineMembers(res, onlineMap),
-                        lastSeen = parseLastSeenMap(res.optJSONObject("last_seen")),
-                        isGroup = res.optBoolean("is_group", res.optBoolean("isGroup", false)),
-                        groupName = res.optString("group_name", res.optString("groupName", "")),
-                        creatorId = res.optString("creator_id", res.optString("creatorId", "")),
-                        members = PurrsApiClient.parseGroupMembers(res.optJSONArray("members")),
-                    )
-                )
+            if (handled) return@Ack
+            handled = true
+            timeoutFuture.cancel(false)
+            if (activeJoinTimeoutTask === timeoutFuture) {
+                activeJoinTimeoutTask = null
             }
+
+            if (socket !== targetSocket) return@Ack
+            val res = args.firstJsonObject()
+            val err = res?.extractError()
+            if (res == null || err != null || (res.has("ok") && !res.optBoolean("ok", false))) {
+                isRoomJoined = false
+                val code = res?.optString("code", "") ?: ""
+                if (code == "BANNED") {
+                    cancelJoinTimers()
+                    _events.tryEmit(
+                        PurrsSocketEvent.GroupRemoved(
+                            groupName = "",
+                            reason = err ?: "You have been removed from this group.",
+                        )
+                    )
+                    return@Ack
+                }
+                if (code == "GROUP_NOT_FOUND") {
+                    cancelJoinTimers()
+                    _events.tryEmit(
+                        PurrsSocketEvent.GroupDeleted(
+                            groupName = "",
+                            reason = err ?: "This group no longer exists.",
+                        )
+                    )
+                    return@Ack
+                }
+                handleJoinFailure(
+                    targetSocket = targetSocket,
+                    attempt = attempt,
+                    reason = err ?: "Unable to join room",
+                )
+                return@Ack
+            }
+
+            isRoomJoined = true
+            joinAttemptCount = 0
+            cancelJoinTimers()
+            val onlineMap = parseOnlineMap(res.optJSONObject("online"))
+            _events.tryEmit(
+                PurrsSocketEvent.JoinedRoom(
+                    roomId = res.optString("room_id", ""),
+                    online = onlineMap,
+                    onlineMembers = parseOnlineMembers(res, onlineMap),
+                    lastSeen = parseLastSeenMap(res.optJSONObject("last_seen")),
+                    isGroup = res.optBoolean("is_group", res.optBoolean("isGroup", false)),
+                    groupName = res.optString("group_name", res.optString("groupName", "")),
+                    creatorId = res.optString("creator_id", res.optString("creatorId", "")),
+                    members = PurrsApiClient.parseGroupMembers(res.optJSONArray("members")),
+                )
+            )
         })
     }
 

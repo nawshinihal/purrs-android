@@ -13,20 +13,7 @@ data class GameStateData(
     val tttTurn: String = "me",
     val tttWinner: String = "",
     val rpsRound: Int = 1,
-    val rpsDecoded: Map<String, String> = emptyMap(), // sender -> "rock"|"paper"|"scissors"
-    // Connect Four (6 rows x 7 cols = 42 chars: '_', '1' = p1, '2' = p2)
-    val c4Board: String = "_".repeat(42),
-    val c4Turn: String = "me",
-    val c4P1: String = "me",
-    val c4Winner: String = "",
-    // Guess My Answer
-    val gmaPromptIdx: Int = 0,
-    val gmaRound: Int = 1,
-    val gmaAnswers: Map<String, String> = emptyMap(), // sender -> decrypted answer
-    // Queens shared puzzle race
-    val queensSeed: Long = 1001L,
-    val queensRound: Int = 1,
-    val queensTimes: Map<String, Long> = emptyMap(), // sender -> solveTimeMs
+    val rpsDecoded: Map<String, String> = emptyMap(), // "me"/"him" -> "rock"|"paper"|"scissors"
     val rawStateJson: String? = null,
 )
 
@@ -103,7 +90,6 @@ data class RoomSnapshot(
     val myMood: String = "",
     val otherMood: String = "",
     val allMoods: Map<String, String> = emptyMap(),
-    val nicknames: Map<String, String> = emptyMap(),
     val onlineMembers: List<String> = emptyList(),
     val memberLastSeen: Map<String, Long> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
@@ -144,39 +130,18 @@ object PurrsConstants {
     const val GROUP_WINDOW_MS = 120_000L
 
     val MOOD_PRESETS = listOf(
+        "😔",
+        "😊",
+        "🤣",
+        "😍",
         "😊 happy",
-        "😍 in love",
-        "🤣 laughing",
-        "🥺 missing u",
-        "😔 low",
         "😴 sleepy",
         "🍜 hungry",
         "💻 working",
+        "🥺 missing u",
         "🎧 chill",
         "⚡ busy",
-    )
-
-    val GMA_PROMPTS = listOf(
-        "Ideal midnight snack?",
-        "Dream weekend getaway?",
-        "Go-to comfort movie?",
-        "Coffee or tea order?",
-        "Best season of the year?",
-        "Favorite way to unwind?",
-        "Pizza topping you can't skip?",
-        "Morning person or night owl?",
-        "Favorite dessert ever?",
-        "Rainy day activity?",
-        "City trip or nature cabin?",
-        "Song you never skip?",
-        "Superpower you'd pick first?",
-        "Best breakfast food?",
-        "Dream pet besides a cat?",
-        "Favorite ice cream flavor?",
-        "Comfort TV show to rewatch?",
-        "First thing you'd buy if rich?",
-        "Favorite smell?",
-        "Best holiday of the year?",
+        "❤️ love",
     )
 
     val REACTIONS = listOf(
@@ -243,40 +208,6 @@ object PurrsConstants {
         return null
     }
 
-    fun getC4WinCells(board: String): Set<Int> {
-        if (board.length != 42) return emptySet()
-        val rows = 6
-        val cols = 7
-        val dirs = arrayOf(
-            intArrayOf(0, 1),
-            intArrayOf(1, 0),
-            intArrayOf(1, 1),
-            intArrayOf(1, -1),
-        )
-        for (r in 0 until rows) {
-            for (c in 0 until cols) {
-                val ch = board[r * cols + c]
-                if (ch == '_') continue
-                for (d in dirs) {
-                    val cells = HashSet<Int>(4)
-                    cells.add(r * cols + c)
-                    var ok = true
-                    for (step in 1..3) {
-                        val nr = r + d[0] * step
-                        val nc = c + d[1] * step
-                        if (nr !in 0 until rows || nc !in 0 until cols || board[nr * cols + nc] != ch) {
-                            ok = false
-                            break
-                        }
-                        cells.add(nr * cols + nc)
-                    }
-                    if (ok) return cells
-                }
-            }
-        }
-        return emptySet()
-    }
-
     fun getRpsWinner(meChoice: String, himChoice: String): String {
         if (meChoice == himChoice) return "draw"
         return if (
@@ -304,26 +235,14 @@ object PurrsConstants {
         else -> sender.trim().ifEmpty { "?" }
     }
 
-    fun displayName(sender: String, nicknames: Map<String, String>): String {
-        val nick = nicknames[sender]?.trim()
-        return if (!nick.isNullOrEmpty()) nick else senderInitial(sender)
-    }
-
     fun messagePreviewLabel(msg: ChatMessage): String = when (msg.type) {
         "image" -> if (msg.mimeType == "image/gif") "[GIF]" else "[Image]"
-        "doodle" -> "[Doodle]"
         "gif-mood" -> "[GIF]"
         "sticker" -> "[Sticker]"
         "voice" -> "[Voice note]"
         "video" -> "[Video]"
         "file" -> msg.fileName?.takeIf { it.isNotBlank() }?.let { "📄 $it" } ?: "[Document]"
-        "game" -> when (msg.game) {
-            "rps" -> "[Rock Paper Scissors]"
-            "c4" -> "[Connect Four]"
-            "gma" -> "[Guess My Answer]"
-            "queens" -> "[Queens]"
-            else -> "[Game]"
-        }
+        "game" -> if (msg.game == "rps") "[Rock Paper Scissors]" else "[Tic-Tac-Toe]"
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)
     }
 }
