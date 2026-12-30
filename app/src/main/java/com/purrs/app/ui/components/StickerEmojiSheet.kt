@@ -267,6 +267,15 @@ fun GamesSheet(
                     onLaunchGame("c4")
                 },
             )
+            GameLauncherRow(
+                icon = "💬",
+                title = "Guess My Answer",
+                subtitle = "Lock in answers & reveal match",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("gma")
+                },
+            )
             Spacer(modifier = Modifier.height(8.dp))
         }
     }

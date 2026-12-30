@@ -19,6 +19,10 @@ data class GameStateData(
     val c4Turn: String = "me",
     val c4P1: String = "me",
     val c4Winner: String = "",
+    // Guess My Answer
+    val gmaPromptIdx: Int = 0,
+    val gmaRound: Int = 1,
+    val gmaAnswers: Map<String, String> = emptyMap(),
     val rawStateJson: String? = null,
 )
 
@@ -149,6 +153,31 @@ object PurrsConstants {
         "⚡ busy",
         "❤️ love",
     )
+
+    val GMA_PROMPTS: List<String> by lazy {
+        listOf(
+            "Ideal midnight snack?",
+            "Dream weekend getaway?",
+            "Go-to comfort movie?",
+            "Coffee or tea order?",
+            "Best season of the year?",
+            "Favorite way to unwind?",
+            "Pizza topping you can't skip?",
+            "Morning person or night owl?",
+            "Favorite dessert ever?",
+            "Rainy day activity?",
+            "City trip or nature cabin?",
+            "Song you never skip?",
+            "Superpower you'd pick first?",
+            "Best breakfast food?",
+            "Dream pet besides a cat?",
+            "Favorite ice cream flavor?",
+            "Comfort TV show to rewatch?",
+            "First thing you'd buy if rich?",
+            "Favorite smell?",
+            "Best holiday of the year?",
+        )
+    }
 
     val REACTIONS = listOf(
         ReactionOption("love", "❤️", "Love"),
@@ -290,6 +319,7 @@ object PurrsConstants {
         "game" -> when (msg.game) {
             "rps" -> "[Rock Paper Scissors]"
             "c4" -> "[Connect Four]"
+            "gma" -> "[Guess My Answer]"
             else -> "[Tic-Tac-Toe]"
         }
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)

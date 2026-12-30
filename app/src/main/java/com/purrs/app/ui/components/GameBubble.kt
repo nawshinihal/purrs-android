@@ -1,5 +1,9 @@
 package com.purrs.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,15 +21,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purrs.app.data.ChatMessage
@@ -44,6 +57,8 @@ fun GameBubbleContent(
     onResetRps: () -> Unit,
     onPlayC4Column: (Int) -> Unit,
     onResetC4: () -> Unit,
+    onSubmitGmaAnswer: (String) -> Unit,
+    onNextGmaPrompt: () -> Unit,
 ) {
     val state = message.gameState ?: GameStateData()
     when (message.game) {
@@ -62,6 +77,14 @@ fun GameBubbleContent(
             enabled = !message.isOptimistic,
             onDropColumn = onPlayC4Column,
             onReset = onResetC4,
+        )
+        "gma" -> GuessMyAnswerCard(
+            state = state,
+            activeSender = activeSender,
+            nicknames = nicknames,
+            enabled = !message.isOptimistic,
+            onLockAnswer = onSubmitGmaAnswer,
+            onNextPrompt = onNextGmaPrompt,
         )
         else -> TttGameCard(
             state = state,
@@ -401,5 +424,183 @@ private fun ConnectFourGameCard(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+/**
+ * Guess My Answer — shared prompt card with encrypted simultaneous lock-in & reveal.
+ * Lazy-composed only when a "gma" game message is rendered.
+ */
+@Composable
+private fun GuessMyAnswerCard(
+    state: GameStateData,
+    activeSender: String,
+    nicknames: Map<String, String>,
+    enabled: Boolean,
+    onLockAnswer: (String) -> Unit,
+    onNextPrompt: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val prompts = PurrsConstants.GMA_PROMPTS
+    val safeIdx = if (prompts.isNotEmpty()) Math.floorMod(state.gmaPromptIdx, prompts.size) else 0
+    val prompt = prompts.getOrNull(safeIdx) ?: "Guess my answer"
+    val answers = state.gmaAnswers
+    val myAnswer = answers[activeSender]
+    val otherKey = PurrsConstants.otherSender(activeSender)
+    val otherAnswer = if (otherKey.isNotEmpty()) {
+        answers[otherKey]
+    } else {
+        answers.entries.firstOrNull { it.key != activeSender }?.value
+    }
+    val otherSenderKey = if (otherKey.isNotEmpty()) {
+        otherKey
+    } else {
+        answers.keys.firstOrNull { it != activeSender } ?: ""
+    }
+    val otherName = if (otherSenderKey.isNotEmpty()) {
+        PurrsConstants.displayName(otherSenderKey, nicknames)
+    } else {
+        "Other"
+    }
+    val revealed = !myAnswer.isNullOrBlank() && !otherAnswer.isNullOrBlank()
+
+    var inputText by remember(state.gmaRound, state.gmaPromptIdx) { mutableStateOf("") }
+
+    fun submitDraft() {
+        val trimmed = inputText.trim()
+        if (trimmed.isNotEmpty() && enabled) {
+            onLockAnswer(trimmed)
+            inputText = ""
+        }
+    }
+
+    Column(
+        modifier = Modifier.widthIn(min = 228.dp, max = 264.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Guess My Answer",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            Text(
+                text = "#${state.gmaRound}",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+        }
+
+        Text(
+            text = prompt,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = colors.text,
+        )
+
+        if (revealed) {
+            val isMatch = myAnswer!!.trim().equals(otherAnswer!!.trim(), ignoreCase = true)
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surface)
+                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = if (isMatch) "Exact match!" else "Revealed",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isMatch) colors.accent else colors.textMuted,
+                    )
+                    GmaRevealLine(
+                        name = PurrsConstants.displayName(activeSender, nicknames),
+                        answer = myAnswer,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.border)
+                    GmaRevealLine(
+                        name = otherName,
+                        answer = otherAnswer,
+                    )
+                }
+            }
+
+            if (enabled) {
+                FlatChipButton(
+                    label = "Next Prompt",
+                    primary = false,
+                    onClick = onNextPrompt,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else if (myAnswer.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.surface)
+                    .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (inputText.isEmpty()) {
+                        Text(
+                            text = "Lock in your answer…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.placeholder,
+                        )
+                    }
+                    BasicTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it.take(80) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text),
+                        cursorBrush = SolidColor(colors.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitDraft() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            FlatChipButton(
+                label = "Lock Answer",
+                primary = inputText.isNotBlank(),
+                onClick = { submitDraft() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Text(
+                text = "Locked in · Waiting for $otherName…",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GmaRevealLine(name: String, answer: String) {
+    val colors = PurrsThemeTokens.colors
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.textMuted,
+        )
+        Text(
+            text = answer,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.text,
+        )
     }
 }

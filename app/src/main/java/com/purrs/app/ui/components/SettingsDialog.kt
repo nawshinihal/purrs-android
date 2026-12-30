@@ -35,6 +35,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -71,9 +73,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -149,7 +154,7 @@ fun SettingsDrawer(
     onOpenImage: (ChatMessage) -> Unit,
     onOpenVideo: (ChatMessage) -> Unit,
     onOpenDocument: (ChatMessage) -> Unit,
-    onUpdateNickname: (targetSender: String, nickname: String) -> Unit,
+    onUpdateNickname: (targetSender: String, nickname: String, onComplete: (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSelectExperienceMode: (ExperienceMode) -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
@@ -492,6 +497,7 @@ fun SettingsDrawer(
                                     groupMembers = currentGroupMembers,
                                     nicknames = nicknames,
                                     onUpdateNickname = onUpdateNickname,
+                                    onCloseDrawer = onDismiss,
                                 )
                             }
                         }
@@ -1314,9 +1320,29 @@ private fun NicknamesSubViewContent(
     knownMembers: Set<String>,
     groupMembers: List<GroupMember>,
     nicknames: Map<String, String>,
-    onUpdateNickname: (targetSender: String, nickname: String) -> Unit,
+    onUpdateNickname: (targetSender: String, nickname: String, onComplete: (Boolean) -> Unit) -> Unit,
+    onCloseDrawer: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var isSaving by remember { mutableStateOf(false) }
+
+    fun saveAndClose(target: String, rawValue: String) {
+        if (isSaving) return
+        isSaving = true
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        onUpdateNickname(target, rawValue.trim()) { succeeded ->
+            isSaving = false
+            if (succeeded) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                onCloseDrawer()
+            }
+        }
+    }
+
     val editableTargets = remember(activeSender, isGroupRoom, knownMembers, groupMembers) {
         val list = LinkedHashSet<String>()
         val other = PurrsConstants.otherSender(activeSender)
@@ -1398,7 +1424,7 @@ private fun NicknamesSubViewContent(
                             modifier = Modifier
                                 .clickable {
                                     draft = ""
-                                    onUpdateNickname(target, "")
+                                    saveAndClose(target, "")
                                 }
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
@@ -1434,13 +1460,17 @@ private fun NicknamesSubViewContent(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                             cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = { saveAndClose(target, draft) },
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     FlatChipButton(
-                        label = "Save",
+                        label = if (isSaving) "Saving…" else "Save",
                         primary = draft.trim() != currentNick,
-                        onClick = { onUpdateNickname(target, draft.trim()) },
+                        onClick = { saveAndClose(target, draft) },
                     )
                 }
             }

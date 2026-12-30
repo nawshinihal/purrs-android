@@ -114,6 +114,8 @@ class MainActivity : ComponentActivity() {
                         onResetRps = viewModel::resetRpsGame,
                         onPlayC4Column = viewModel::playC4Column,
                         onResetC4 = viewModel::resetC4Game,
+                        onSubmitGmaAnswer = viewModel::submitGmaAnswer,
+                        onNextGmaPrompt = viewModel::nextGmaPrompt,
                         onOpenLightbox = viewModel::openLightbox,
                         onCloseLightbox = viewModel::closeLightbox,
                         onSaveLightboxImage = viewModel::saveLightboxImageToGallery,

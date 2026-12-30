@@ -198,7 +198,7 @@ fun ChatScreen(
     onTogglePinMessage: (ChatMessage) -> Unit,
     onUnpinNote: (String) -> Unit,
     onUpdateMood: (String) -> Unit,
-    onUpdateNickname: (String, String) -> Unit,
+    onUpdateNickname: (String, String, (Boolean) -> Unit) -> Unit,
     onSendPurr: () -> Unit,
     onLaunchGame: (String) -> Unit,
     onPlayTttCell: (ChatMessage, Int) -> Unit,
@@ -207,6 +207,8 @@ fun ChatScreen(
     onResetRps: (ChatMessage) -> Unit,
     onPlayC4Column: (ChatMessage, Int) -> Unit,
     onResetC4: (ChatMessage) -> Unit,
+    onSubmitGmaAnswer: (ChatMessage, String) -> Unit,
+    onNextGmaPrompt: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onSaveLightboxImage: (LightboxMedia) -> Unit,
@@ -682,6 +684,8 @@ fun ChatScreen(
                                         onResetRps = { onResetRps(msg) },
                                         onPlayC4Column = { col -> onPlayC4Column(msg, col) },
                                         onResetC4 = { onResetC4(msg) },
+                                        onSubmitGmaAnswer = { answer -> onSubmitGmaAnswer(msg, answer) },
+                                        onNextGmaPrompt = { onNextGmaPrompt(msg) },
                                     )
                                 }
                             }

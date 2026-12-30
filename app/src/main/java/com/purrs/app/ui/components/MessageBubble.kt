@@ -104,6 +104,8 @@ fun MessageRow(
     onResetRps: () -> Unit,
     onPlayC4Column: (Int) -> Unit,
     onResetC4: () -> Unit,
+    onSubmitGmaAnswer: (String) -> Unit,
+    onNextGmaPrompt: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val haptic = LocalHapticFeedback.current
@@ -413,6 +415,8 @@ fun MessageRow(
                                 onResetRps = onResetRps,
                                 onPlayC4Column = onPlayC4Column,
                                 onResetC4 = onResetC4,
+                                onSubmitGmaAnswer = onSubmitGmaAnswer,
+                                onNextGmaPrompt = onNextGmaPrompt,
                             )
                         }
                     }

@@ -2597,16 +2597,24 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val normalizedGame = when (gameType) {
-            "rps", "c4", "ttt" -> gameType
+            "rps", "c4", "gma", "ttt" -> gameType
             else -> "ttt"
         }
         val label = when (normalizedGame) {
             "rps" -> "Rock Paper Scissors"
             "c4" -> "Connect Four"
+            "gma" -> "Guess My Answer"
             else -> "Tic-Tac-Toe"
         }
         val replySnapshot = _uiState.value.replyTarget
         setLocalTyping(false)
+
+        val initialPromptIdx = if (normalizedGame == "gma") {
+            val prompts = PurrsConstants.GMA_PROMPTS
+            if (prompts.isNotEmpty()) (0 until prompts.size).random() else 0
+        } else {
+            0
+        }
 
         val initialJson = when (normalizedGame) {
             "rps" -> JSONObject().put("round", 1)
@@ -2615,6 +2623,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 .put("turn", session.activeSender)
                 .put("p1", session.activeSender)
                 .put("winner", "")
+            "gma" -> JSONObject()
+                .put("promptIdx", initialPromptIdx)
+                .put("round", 1)
+                .put("answers", JSONObject())
             else -> JSONObject()
                 .put("board", "_________")
                 .put("turn", session.activeSender)
@@ -2628,6 +2640,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 c4Turn = session.activeSender,
                 c4P1 = session.activeSender,
                 c4Winner = "",
+                rawStateJson = initialJson.toString(),
+            )
+            "gma" -> GameStateData(
+                gmaPromptIdx = initialPromptIdx,
+                gmaRound = 1,
+                gmaAnswers = emptyMap(),
                 rawStateJson = initialJson.toString(),
             )
             else -> GameStateData(
@@ -2854,15 +2872,96 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun submitGmaAnswer(message: ChatMessage, rawAnswer: String) {
+        try {
+            val session = activeSession ?: return
+            val trimmed = rawAnswer.trim().take(80)
+            if (trimmed.isEmpty()) return
+            if (!socketClient.isReadyForRoom) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to lock answer")
+                return
+            }
+
+            viewModelScope.launch {
+                try {
+                    val enc = withContext(Dispatchers.Default) {
+                        PurrsCrypto.encryptStringParts(trimmed, session.encryptionKey)
+                    }
+                    val baseJson = runCatching {
+                        message.gameState?.rawStateJson?.let { JSONObject(it) }
+                    }.getOrNull() ?: JSONObject()
+                        .put("promptIdx", message.gameState?.gmaPromptIdx ?: 0)
+                        .put("round", message.gameState?.gmaRound ?: 1)
+
+                    val answersObj = baseJson.optJSONObject("answers") ?: JSONObject()
+                    answersObj.put(
+                        session.activeSender,
+                        JSONObject()
+                            .put("ciphertext", enc.ciphertext)
+                            .put("iv", enc.iv),
+                    )
+                    baseJson.put("answers", answersObj)
+
+                    if (!socketClient.emitGameUpdate(message.id, baseJson)) {
+                        showErrorToast("Not connected to room — unable to lock answer")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showErrorToast(t.message ?: "Unable to lock answer")
+                }
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to lock answer")
+        }
+    }
+
+    fun nextGmaPrompt(message: ChatMessage) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState
+            val prompts = PurrsConstants.GMA_PROMPTS
+            val nextPromptIdx = if (prompts.isNotEmpty()) {
+                ((st?.gmaPromptIdx ?: 0) + 1) % prompts.size
+            } else {
+                0
+            }
+            val nextRound = (st?.gmaRound ?: 1) + 1
+            val nextState = JSONObject()
+                .put("promptIdx", nextPromptIdx)
+                .put("round", nextRound)
+                .put("answers", JSONObject())
+
+            if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to load next prompt")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to load next prompt")
+        }
+    }
+
     // ---------- Messenger-Style Nicknames (Strictly No Self-Edit) ----------
 
-    fun updateNickname(targetSender: String, rawNickname: String) {
-        val session = activeSession ?: return
+    fun updateNickname(
+        targetSender: String,
+        rawNickname: String,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        val session = activeSession ?: run {
+            onComplete(false)
+            return
+        }
         val cleanTarget = targetSender.trim()
-        if (cleanTarget.isEmpty()) return
+        if (cleanTarget.isEmpty()) {
+            onComplete(false)
+            return
+        }
         // Strictly block changing your own nickname
         if (cleanTarget.equals(session.activeSender, ignoreCase = true)) {
             showErrorToast("You cannot edit your own nickname")
+            onComplete(false)
             return
         }
 
@@ -2897,11 +2996,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     showToast("Nickname updated")
                 }
+                onComplete(true)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 _uiState.update { it.copy(nicknames = prevNicknames) }
                 showErrorToast(t.message ?: "Unable to update nickname")
+                onComplete(false)
             }
         }
     }

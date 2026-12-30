@@ -630,6 +630,40 @@ class PurrsApiClient(
                 }
             }
 
+            if (gameType == "gma") {
+                return try {
+                    val answersObj = rawState.optJSONObject("answers")
+                    val decodedAnswers = mutableMapOf<String, String>()
+                    if (answersObj != null) {
+                        val it = answersObj.keys()
+                        while (it.hasNext()) {
+                            val sender = it.next()
+                            try {
+                                val entry = answersObj.optJSONObject(sender) ?: continue
+                                val ct = entry.optNonNullString("ciphertext") ?: continue
+                                val iv = entry.optNonNullString("iv") ?: continue
+                                val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
+                                if (plain.isNotEmpty() && plain != PurrsCrypto.UNABLE_TO_DECRYPT) {
+                                    decodedAnswers[sender] = plain
+                                }
+                            } catch (_: Throwable) {
+                                // Skip malformed entry safely
+                            }
+                        }
+                    }
+                    val promptIdx = if (rawState.isNull("promptIdx")) 0 else rawState.optInt("promptIdx", 0).coerceAtLeast(0)
+                    val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    GameStateData(
+                        gmaPromptIdx = promptIdx,
+                        gmaRound = round,
+                        gmaAnswers = decodedAnswers,
+                        rawStateJson = rawState.toString(),
+                    )
+                } catch (_: Throwable) {
+                    GameStateData()
+                }
+            }
+
             val boardRaw = rawState.optNonNullString("board")
             val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
             val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"
