@@ -102,6 +102,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val mediaRepository = app.mediaRepository
     private val sessionStore = app.sessionStore
     private val appUpdater = app.appUpdater
+    private val notificationManager = app.notificationManager
 
     private val voiceRecorder = VoiceRecorderManager(application)
     private val voicePlayer = VoicePlayerManager(application, mediaRepository, viewModelScope)
@@ -121,6 +122,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var activeSession: ActiveSession? = null
     private var hasCompletedInitialJoin: Boolean = false
     private var isAppForeground: Boolean = true
+    private var unreadCount: Int = 0
+    private val unreadMessageIds = LinkedHashSet<String>()
     private var isTypingLocal: Boolean = false
     private var typingDebounceJob: Job? = null
     private var typingStopJob: Job? = null
@@ -280,6 +283,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         voiceRecorder.cancel()
         activeSession = session
         hasCompletedInitialJoin = false
+        clearUnreadNotifications()
         mediaRepository.setSession(session)
 
         _uiState.update {
@@ -456,6 +460,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         cancelVoiceRecording()
         voicePlayer.stop()
         socketClient.disconnect()
+        clearUnreadNotifications()
         mediaRepository.clearCache()
         sessionStore.clearSession()
         activeSession = null
@@ -489,6 +494,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { voiceRecorder.cancel() }
         runCatching { voicePlayer.stop() }
         runCatching { socketClient.disconnect() }
+        runCatching { clearUnreadNotifications() }
 
         activeSession = null
         hasCompletedInitialJoin = false
@@ -510,6 +516,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegroundChanged(foreground: Boolean) {
         isAppForeground = foreground
+        if (foreground) {
+            clearUnreadNotifications()
+        }
         val session = activeSession ?: return
         if (foreground) {
             socketClient.ensureConnected(session.roomHash, session.activeSender)
@@ -518,6 +527,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             setLocalTyping(false)
         }
+    }
+
+    private fun clearUnreadNotifications() {
+        unreadMessageIds.clear()
+        unreadCount = 0
+        notificationManager.clearAll()
     }
 
     // ---------- Socket.IO Event Handling ----------
@@ -642,11 +657,20 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                 PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
                             }
                             if (activeSession?.roomHash != session.roomHash) return@collect
+                            val isNewIncoming = decoded.sender != session.activeSender &&
+                                _uiState.value.messages.none { it.id == decoded.id }
                             if (decoded.decryptError != null) {
                                 showErrorToast("Decrypt failed: ${decoded.decryptError}")
                             }
                             reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
-                            markRoomAsSeen()
+                            if (isNewIncoming && (!isAppForeground || notificationManager.isScreenLockedOrOff())) {
+                                if (unreadMessageIds.add(decoded.id)) {
+                                    unreadCount = unreadMessageIds.size
+                                    notificationManager.postUnreadBadgeNotification(unreadCount)
+                                }
+                            } else {
+                                markRoomAsSeen()
+                            }
                         }
 
                         is PurrsSocketEvent.MessageEdited -> {
@@ -668,6 +692,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         is PurrsSocketEvent.MessageUnsent -> {
                             if (voicePlayback.value.activeMessageId == event.id) {
                                 voicePlayer.stop()
+                            }
+                            if (unreadMessageIds.remove(event.id)) {
+                                unreadCount = unreadMessageIds.size
+                                if (unreadCount > 0) {
+                                    notificationManager.postUnreadBadgeNotification(unreadCount)
+                                } else {
+                                    notificationManager.clearAll()
+                                }
                             }
                             _uiState.update { state ->
                                 state.copy(messages = state.messages.filterNot { it.id == event.id })
@@ -722,6 +754,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
                         PurrsSocketEvent.RoomCleared -> {
                             voicePlayer.stop()
+                            clearUnreadNotifications()
                             _uiState.update {
                                 it.copy(
                                     messages = emptyList(),
@@ -1905,7 +1938,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Internal Helpers ----------
 
     private fun markRoomAsSeen() {
-        if (!isAppForeground || !socketClient.isReadyForRoom || activeSession == null) return
+        if (!isAppForeground || notificationManager.isScreenLockedOrOff() || !socketClient.isReadyForRoom || activeSession == null) return
         val latestTs = _uiState.value.messages
             .filterNot { it.isOptimistic }
             .maxOfOrNull { it.ts } ?: return

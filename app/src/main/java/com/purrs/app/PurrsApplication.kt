@@ -16,6 +16,7 @@ import com.purrs.app.data.SessionStore
 import com.purrs.app.media.EncryptedMediaFetcher
 import com.purrs.app.media.EncryptedMediaKeyer
 import com.purrs.app.media.StickerStudioEngine
+import com.purrs.app.notify.PurrsNotificationManager
 import com.purrs.app.update.AppUpdater
 import okhttp3.OkHttpClient
 import java.io.File
@@ -36,6 +37,8 @@ class PurrsApplication : Application(), ImageLoaderFactory {
     lateinit var sessionStore: SessionStore
         private set
     lateinit var appUpdater: AppUpdater
+        private set
+    lateinit var notificationManager: PurrsNotificationManager
         private set
 
     override fun onCreate() {
@@ -63,6 +66,8 @@ class PurrsApplication : Application(), ImageLoaderFactory {
         mediaRepository = MediaRepository(this, apiClient)
         sessionStore = SessionStore(this)
         appUpdater = AppUpdater(this, okHttpClient)
+        notificationManager = PurrsNotificationManager(this)
+        notificationManager.ensureChannel()
 
         // Proactively check/trigger ML Kit Subject Segmentation module download via Play Services
         StickerStudioEngine.prefetchSegmentationModule(this)
