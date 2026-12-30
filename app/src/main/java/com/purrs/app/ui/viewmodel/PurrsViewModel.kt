@@ -2,11 +2,14 @@ package com.purrs.app.ui.viewmodel
 
 import android.app.Application
 import android.content.ContentValues
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -45,6 +48,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import javax.crypto.SecretKey
@@ -111,6 +115,7 @@ data class PurrsUiState(
     val stickerStudioUri: Uri? = null,
     val gifStudioUri: Uri? = null,
     val isProcessingImage: Boolean = false,
+    val processingAttachmentLabel: String? = null,
     val isRecordingVoice: Boolean = false,
     val recordingElapsedSec: Int = 0,
     val lightboxItems: List<LightboxMedia> = emptyList(),
@@ -2006,6 +2011,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         mimeType: String,
         extension: String,
         durationSec: Int? = null,
+        fileName: String? = null,
+        fileSize: Long = plainBytes.size.toLong(),
     ) {
         val session = activeSession ?: return
         if (!socketClient.isReadyForRoom) {
@@ -2031,6 +2038,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 mediaKey = tempId,
                 iv = "",
                 mimeType = mimeType,
+                fileName = fileName,
+                fileSize = fileSize,
                 durationSec = durationSec ?: 0,
                 ts = System.currentTimeMillis(),
                 isOptimistic = true,
@@ -2069,7 +2078,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val metaCiphertext = withContext(Dispatchers.Default) {
-                    PurrsCrypto.encodeMediaReplyMetadata(replySnapshot, session.encryptionKey)
+                    PurrsCrypto.encodeMediaMetadata(
+                        replyTo = replySnapshot,
+                        fileName = fileName,
+                        fileSize = if (type == "file" || type == "video") fileSize else 0L,
+                        key = session.encryptionKey,
+                    )
                 }
 
                 val result = socketClient.emitMediaMessage(
@@ -2098,6 +2112,292 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 rollbackOptimisticMessage(tempId)
                 showErrorToast(t.message ?: "Unable to upload media")
             }
+        }
+    }
+
+    // ---------- Video & Document Attachments ----------
+
+    fun sendVideoAttachment(uri: Uri?) {
+        if (uri == null) return
+        val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
+        val optionalCaption = _uiState.value.draftText.trim()
+        _uiState.update {
+            it.copy(
+                draftText = if (optionalCaption.isNotEmpty()) "" else it.draftText,
+                processingAttachmentLabel = "Preparing & encrypting video…",
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val (fileName, mimeType, bytes, durationSec) = withContext(Dispatchers.IO) {
+                    val info = queryUriMeta(uri)
+                    val resolvedMime = (info.mimeType?.takeIf { it.startsWith("video/") } ?: "video/mp4")
+                        .take(120)
+                    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
+                        ?.takeIf { it.isNotBlank() } ?: "mp4"
+                    val resolvedName = info.displayName?.takeIf { it.isNotBlank() }
+                        ?: "Video_${System.currentTimeMillis()}.$ext"
+                    val rawBytes = readUriBytesWithLimit(uri, PurrsConstants.MAX_ATTACHMENT_BYTES)
+                    val durSec = extractVideoDurationSec(uri)
+                    Quadruple(resolvedName, resolvedMime, rawBytes, durSec)
+                }
+
+                _uiState.update { it.copy(processingAttachmentLabel = null) }
+
+                val ext = fileName.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..6 } ?: "mp4"
+                sendBinaryMediaOptimistically(
+                    type = "video",
+                    plainBytes = bytes,
+                    mimeType = mimeType,
+                    extension = ext,
+                    durationSec = durationSec,
+                    fileName = fileName,
+                    fileSize = bytes.size.toLong(),
+                )
+                if (optionalCaption.isNotEmpty()) {
+                    sendTextCaptionAfterMedia(session, optionalCaption)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        processingAttachmentLabel = null,
+                        draftText = if (optionalCaption.isNotEmpty() && it.draftText.isEmpty()) optionalCaption else it.draftText,
+                    )
+                }
+                showErrorToast(t.message ?: "Unable to send video")
+            }
+        }
+    }
+
+    fun sendDocumentAttachment(uri: Uri?) {
+        if (uri == null) return
+        val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
+        val optionalCaption = _uiState.value.draftText.trim()
+        _uiState.update {
+            it.copy(
+                draftText = if (optionalCaption.isNotEmpty()) "" else it.draftText,
+                processingAttachmentLabel = "Encrypting document…",
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val (fileName, mimeType, bytes) = withContext(Dispatchers.IO) {
+                    val info = queryUriMeta(uri)
+                    val resolvedMime = (info.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream")
+                        .take(120)
+                    val resolvedName = info.displayName?.takeIf { it.isNotBlank() }
+                        ?: "Document_${System.currentTimeMillis()}"
+                    val rawBytes = readUriBytesWithLimit(uri, PurrsConstants.MAX_ATTACHMENT_BYTES)
+                    Triple(resolvedName, resolvedMime, rawBytes)
+                }
+
+                _uiState.update { it.copy(processingAttachmentLabel = null) }
+
+                val ext = fileName.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..8 } ?: "bin"
+                sendBinaryMediaOptimistically(
+                    type = "file",
+                    plainBytes = bytes,
+                    mimeType = mimeType,
+                    extension = ext,
+                    durationSec = null,
+                    fileName = fileName,
+                    fileSize = bytes.size.toLong(),
+                )
+                if (optionalCaption.isNotEmpty()) {
+                    sendTextCaptionAfterMedia(session, optionalCaption)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        processingAttachmentLabel = null,
+                        draftText = if (optionalCaption.isNotEmpty() && it.draftText.isEmpty()) optionalCaption else it.draftText,
+                    )
+                }
+                showErrorToast(t.message ?: "Unable to send document")
+            }
+        }
+    }
+
+    suspend fun resolveDecryptedMediaFile(message: ChatMessage): File {
+        val local = message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        if (local != null) return local
+        val key = message.mediaKey ?: throw IllegalStateException("Missing media key")
+        val session = activeSession ?: throw IllegalStateException("No active session")
+        return mediaRepository.getOrFetchDecryptedFile(key, message.iv, session)
+    }
+
+    suspend fun prepareDocumentForViewing(message: ChatMessage): Pair<File, String> = withContext(Dispatchers.IO) {
+        val decrypted = resolveDecryptedMediaFile(message)
+        val mime = message.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val fallbackExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+            ?.takeIf { it.isNotBlank() }
+        val rawName = message.fileName?.takeIf { it.isNotBlank() }
+            ?: if (fallbackExt != null) "document.$fallbackExt" else "document.bin"
+        val safeName = rawName.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().ifEmpty { "document.bin" }
+        val shareDir = File(app.cacheDir, "shared_docs").apply { mkdirs() }
+        val target = File(shareDir, "${message.id.take(8)}_$safeName")
+        if (!target.exists() || target.length() != decrypted.length()) {
+            decrypted.copyTo(target, overwrite = true)
+        }
+        target to mime
+    }
+
+    fun saveVideoToGallery(message: ChatMessage) {
+        viewModelScope.launch {
+            try {
+                val sourceFile = withContext(Dispatchers.IO) { resolveDecryptedMediaFile(message) }
+                val mime = message.mimeType?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                    ?.takeIf { it.isNotBlank() } ?: "mp4"
+                val fileName = message.fileName?.takeIf { it.isNotBlank() }
+                    ?: "Purrs_${System.currentTimeMillis()}.$ext"
+
+                withContext(Dispatchers.IO) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                            put(MediaStore.Video.Media.MIME_TYPE, mime)
+                            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Purrs")
+                            put(MediaStore.Video.Media.IS_PENDING, 1)
+                        }
+                        val resolver = app.contentResolver
+                        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Unable to create video gallery entry")
+                        resolver.openOutputStream(uri)?.use { out ->
+                            sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                        } ?: throw IllegalStateException("Unable to write video file")
+                        values.clear()
+                        values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val dir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                            "Purrs",
+                        ).apply { mkdirs() }
+                        val dest = File(dir, fileName)
+                        sourceFile.copyTo(dest, overwrite = true)
+                        MediaScannerConnection.scanFile(app, arrayOf(dest.absolutePath), arrayOf(mime), null)
+                    }
+                }
+                showToast("Video saved to Gallery")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast("Save failed: ${t.message ?: "Unable to save video"}")
+            }
+        }
+    }
+
+    fun saveDocumentToDownloads(message: ChatMessage) {
+        viewModelScope.launch {
+            try {
+                val (preparedFile, mime) = prepareDocumentForViewing(message)
+                val displayName = message.fileName?.takeIf { it.isNotBlank() } ?: preparedFile.name
+                withContext(Dispatchers.IO) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                            put(MediaStore.Downloads.MIME_TYPE, mime)
+                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Purrs")
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val resolver = app.contentResolver
+                        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Unable to save to Downloads")
+                        resolver.openOutputStream(uri)?.use { out ->
+                            preparedFile.inputStream().use { inp -> inp.copyTo(out) }
+                        } ?: throw IllegalStateException("Unable to write document")
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val dir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "Purrs",
+                        ).apply { mkdirs() }
+                        val dest = File(dir, displayName)
+                        preparedFile.copyTo(dest, overwrite = true)
+                        MediaScannerConnection.scanFile(app, arrayOf(dest.absolutePath), arrayOf(mime), null)
+                    }
+                }
+                showToast("Saved to Downloads")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast("Save failed: ${t.message ?: "Unable to save document"}")
+            }
+        }
+    }
+
+    private data class UriMetaInfo(val displayName: String?, val mimeType: String?)
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun queryUriMeta(uri: Uri): UriMetaInfo {
+        var displayName: String? = null
+        val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull()
+        runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = c.getString(idx)
+                }
+            }
+        }
+        return UriMetaInfo(displayName = displayName, mimeType = mime)
+    }
+
+    private fun readUriBytesWithLimit(uri: Uri, maxBytes: Long): ByteArray {
+        val input = app.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Unable to read selected file")
+        return input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    val maxMb = maxBytes / (1024L * 1024L)
+                    throw IllegalStateException("File exceeds ${maxMb}MB limit")
+                }
+                out.write(buf, 0, read)
+            }
+            if (total == 0L) throw IllegalStateException("Selected file is empty")
+            out.toByteArray()
+        }
+    }
+
+    private fun extractVideoDurationSec(uri: Uri): Int? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(app, uri)
+            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            if (ms != null && ms > 0L) ((ms + 500L) / 1000L).toInt().coerceIn(1, 3600) else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 

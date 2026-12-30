@@ -28,6 +28,12 @@ data class DecodedPayload(
     val replyTo: ReplySnapshot?,
 )
 
+data class MediaMetadata(
+    val replyTo: ReplySnapshot? = null,
+    val fileName: String? = null,
+    val fileSize: Long = 0L,
+)
+
 data class DecryptStringResult(
     val plainText: String,
     val error: String? = null,
@@ -167,19 +173,71 @@ object PurrsCrypto {
     }
 
     fun encodeMediaReplyMetadata(replyTo: ReplySnapshot?, key: SecretKey): String {
-        if (replyTo == null) return ""
-        val encMeta = encryptStringParts(encodePlainPayload("", replyTo), key)
+        return encodeMediaMetadata(replyTo = replyTo, fileName = null, fileSize = 0L, key = key)
+    }
+
+    fun encodeMediaMetadata(
+        replyTo: ReplySnapshot?,
+        fileName: String?,
+        fileSize: Long,
+        key: SecretKey,
+    ): String {
+        val cleanName = fileName?.trim()?.takeIf { it.isNotEmpty() }?.take(180)
+        if (replyTo == null && cleanName == null && fileSize <= 0L) return ""
+        val envelope = JSONObject().put("t", "")
+        if (replyTo != null) {
+            val replyObj = JSONObject()
+                .put("id", replyTo.id)
+                .put("s", if (replyTo.sender == "him") "him" else "me")
+                .put("t", truncateSnippet(replyTo.text, 110))
+            envelope.put("r", replyObj)
+        }
+        if (cleanName != null) {
+            envelope.put("fn", cleanName)
+        }
+        if (fileSize > 0L) {
+            envelope.put("fs", fileSize)
+        }
+        val encMeta = encryptStringParts(ENVELOPE_PREFIX + envelope.toString(), key)
         return "${encMeta.iv}:${encMeta.ciphertext}"
     }
 
     fun decodeMediaReplyMetadata(ciphertext: String?, key: SecretKey?): ReplySnapshot? {
-        if (ciphertext.isNullOrEmpty() || key == null) return null
+        return decodeMediaMetadata(ciphertext, key).replyTo
+    }
+
+    fun decodeMediaMetadata(ciphertext: String?, key: SecretKey?): MediaMetadata {
+        if (ciphertext.isNullOrEmpty() || key == null) return MediaMetadata()
         val sep = ciphertext.indexOf(':')
-        if (sep <= 0 || sep >= ciphertext.length - 1) return null
+        if (sep <= 0 || sep >= ciphertext.length - 1) return MediaMetadata()
         val iv = ciphertext.substring(0, sep)
         val ct = ciphertext.substring(sep + 1)
         val plain = decryptStringParts(ct, iv, key)
-        return decodePlainPayload(plain).replyTo
+        if (plain.startsWith(ENVELOPE_PREFIX)) {
+            try {
+                val parsed = JSONObject(plain.substring(ENVELOPE_PREFIX.length))
+                val r = parsed.optJSONObject("r")
+                val replyTo = if (r != null && r.has("t")) {
+                    ReplySnapshot(
+                        id = r.optString("id", ""),
+                        sender = if (r.optString("s") == "him") "him" else "me",
+                        text = r.optString("t", ""),
+                    )
+                } else {
+                    null
+                }
+                val fileName = parsed.optString("fn", "").takeIf { it.isNotEmpty() }
+                val fileSize = parsed.optLong("fs", 0L).coerceAtLeast(0L)
+                return MediaMetadata(
+                    replyTo = replyTo,
+                    fileName = fileName,
+                    fileSize = fileSize,
+                )
+            } catch (_: Exception) {
+                // Fall back to legacy decoder
+            }
+        }
+        return MediaMetadata(replyTo = decodePlainPayload(plain).replyTo)
     }
 
     fun truncateSnippet(text: String, maxLen: Int = 110): String {

@@ -2,9 +2,12 @@ package com.purrs.app.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -90,6 +93,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.GroupMember
@@ -100,10 +104,12 @@ import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.media.PurrSoundPlayer
 import com.purrs.app.media.VoicePlaybackState
+import com.purrs.app.ui.components.AttachmentSheet
 import com.purrs.app.ui.components.ComposerBar
 import com.purrs.app.ui.components.DaySeparator
 import com.purrs.app.ui.components.ExpandableMoodBar
 import com.purrs.app.ui.components.FlatChipButton
+import com.purrs.app.ui.components.FullscreenVideoDialog
 import com.purrs.app.ui.components.GamesSheet
 import com.purrs.app.ui.components.GifStudioDialog
 import com.purrs.app.ui.components.ImageLightbox
@@ -118,6 +124,7 @@ import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.LightboxMedia
 import com.purrs.app.ui.viewmodel.PurrsUiState
 import com.purrs.app.update.UpdateState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -161,7 +168,9 @@ fun ChatScreen(
     onSendEmojiSticker: (String) -> Unit,
     onSendSavedSticker: (SavedSticker) -> Unit,
     onDeleteSavedSticker: (SavedSticker) -> Unit,
-    onImagePicked: (android.net.Uri?) -> Unit,
+    onImagePicked: (Uri?) -> Unit,
+    onVideoPicked: (Uri?) -> Unit,
+    onDocumentPicked: (Uri?) -> Unit,
     onClearPendingImage: () -> Unit,
     onSendPendingPhoto: () -> Unit,
     onOpenStickerStudio: () -> Unit,
@@ -171,6 +180,10 @@ fun ChatScreen(
     onOpenGifStudio: () -> Unit,
     onCloseGifStudio: () -> Unit,
     onSendEncodedGifBytes: (ByteArray) -> Unit,
+    onResolveMediaFile: suspend (ChatMessage) -> File,
+    onPrepareDocumentForViewing: suspend (ChatMessage) -> Pair<File, String>,
+    onSaveVideoToGallery: (ChatMessage) -> Unit,
+    onSaveDocumentToDownloads: (ChatMessage) -> Unit,
     onStartVoiceRecord: () -> Unit,
     onCancelVoiceRecord: () -> Unit,
     onSendVoiceRecord: () -> Unit,
@@ -227,9 +240,13 @@ fun ChatScreen(
     }
 
     var showEmojiSheet by remember { mutableStateOf(false) }
+    var showAttachmentSheet by remember { mutableStateOf(false) }
     var showGamesSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var fullscreenVideoMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var openingDocumentId by remember { mutableStateOf<String?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var highlightJob by remember { mutableStateOf<Job?>(null) }
 
@@ -257,6 +274,31 @@ fun ChatScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         onImagePicked(uri)
+    }
+
+    // Native Android Video Picker
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        onVideoPicked(uri)
+    }
+
+    // Native Android Document Picker
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        onDocumentPicked(uri)
+    }
+
+    // Native Android Camera Capture (saves to FileProvider cache/camera/)
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val captured = pendingCameraUri
+        pendingCameraUri = null
+        if (success && captured != null) {
+            onImagePicked(captured)
+        }
     }
 
     // Audio file picker for hot-swapping filesDir/purr.mp3 without rebuilding
@@ -340,6 +382,66 @@ fun ChatScreen(
         photoPickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
+    }
+
+    val launchVideoPicker = {
+        videoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+        )
+    }
+
+    val launchDocumentPicker = {
+        documentPickerLauncher.launch(arrayOf("*/*"))
+    }
+
+    val launchCameraCapture = {
+        runCatching {
+            val cameraDir = File(appContext.cacheDir, "camera").apply { mkdirs() }
+            val photoFile = File(cameraDir, "capture_${System.currentTimeMillis()}.jpg")
+            val photoUri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                photoFile,
+            )
+            pendingCameraUri = photoUri
+            cameraCaptureLauncher.launch(photoUri)
+        }.onFailure { err ->
+            pendingCameraUri = null
+            onShowErrorToast(err.message ?: "Unable to open camera")
+        }
+        Unit
+    }
+
+    val openDocumentMessage: (ChatMessage) -> Unit = { msg ->
+        if (openingDocumentId == null && !msg.isOptimistic) {
+            openingDocumentId = msg.id
+            coroutineScope.launch {
+                try {
+                    val (file, mime) = onPrepareDocumentForViewing(msg)
+                    val contentUri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        file,
+                    )
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(contentUri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    try {
+                        context.startActivity(viewIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        onSaveDocumentToDownloads(msg)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    onShowErrorToast(t.message ?: "Unable to open document")
+                } finally {
+                    openingDocumentId = null
+                }
+            }
+        }
     }
 
     // Build reverse-ordered list for bottom-anchored LazyColumn(reverseLayout = true)
@@ -556,6 +658,10 @@ fun ChatScreen(
                                         onSwipeReply = { onReplyTo(msg) },
                                         onJumpToMessage = { id -> jumpToMessage(id) },
                                         onImageClick = { onOpenLightbox(msg) },
+                                        onOpenVideoFullscreen = { fullscreenVideoMessage = msg },
+                                        onOpenDocument = { openDocumentMessage(msg) },
+                                        openingDocumentId = openingDocumentId,
+                                        resolveMediaFile = onResolveMediaFile,
                                         onToggleVoice = { onToggleVoicePlayback(msg) },
                                         onSeekVoice = { frac -> onSeekVoicePlayback(msg, frac) },
                                         onPlayTttCell = { idx -> onPlayTttCell(msg, idx) },
@@ -602,6 +708,7 @@ fun ChatScreen(
             editTarget = state.editTarget,
             pendingImageUri = state.pendingImageUri,
             isProcessingImage = state.isProcessingImage,
+            processingAttachmentLabel = state.processingAttachmentLabel,
             isRecordingVoice = state.isRecordingVoice,
             recordingElapsedSec = state.recordingElapsedSec,
             isComfortMode = state.preferences.isComfortMode,
@@ -609,7 +716,7 @@ fun ChatScreen(
             onSendText = onSendText,
             onClearReply = onClearReply,
             onCancelEdit = onCancelEdit,
-            onPickImage = launchImagePicker,
+            onOpenAttachmentSheet = { showAttachmentSheet = true },
             onClearPendingImage = onClearPendingImage,
             onSendPendingPhoto = onSendPendingPhoto,
             onOpenStickerStudio = onOpenStickerStudio,
@@ -625,6 +732,17 @@ fun ChatScreen(
 
         // Floating 🐾 / 💕 purr overlay matching Purrs web
         PurrParticleOverlay(purrNonce = state.purrShakeNonce)
+    }
+
+    // WhatsApp-style paperclip attachment sheet (Gallery, Camera, Document, Video)
+    if (showAttachmentSheet) {
+        AttachmentSheet(
+            onDismiss = { showAttachmentSheet = false },
+            onSelectGallery = launchImagePicker,
+            onSelectCamera = launchCameraCapture,
+            onSelectDocument = launchDocumentPicker,
+            onSelectVideo = launchVideoPicker,
+        )
     }
 
     // Emoji & Stickers Bottom Sheet (Games kept exclusively in top header gamepad button)
@@ -731,6 +849,16 @@ fun ChatScreen(
             initialIndex = state.lightboxInitialIndex,
             onDismiss = onCloseLightbox,
             onSaveToGallery = onSaveLightboxImage,
+        )
+    }
+
+    // Full-screen Native Video Player Dialog
+    fullscreenVideoMessage?.let { videoMsg ->
+        FullscreenVideoDialog(
+            message = videoMsg,
+            resolveMediaFile = onResolveMediaFile,
+            onSaveToGallery = { onSaveVideoToGallery(videoMsg) },
+            onDismiss = { fullscreenVideoMessage = null },
         )
     }
 

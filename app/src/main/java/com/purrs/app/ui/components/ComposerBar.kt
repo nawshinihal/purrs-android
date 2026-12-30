@@ -23,8 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,6 +57,7 @@ fun ComposerBar(
     editTarget: ChatMessage?,
     pendingImageUri: Uri?,
     isProcessingImage: Boolean,
+    processingAttachmentLabel: String? = null,
     isRecordingVoice: Boolean,
     recordingElapsedSec: Int,
     isComfortMode: Boolean = false,
@@ -64,7 +65,7 @@ fun ComposerBar(
     onSendText: () -> Unit,
     onClearReply: () -> Unit,
     onCancelEdit: () -> Unit,
-    onPickImage: () -> Unit,
+    onOpenAttachmentSheet: () -> Unit,
     onClearPendingImage: () -> Unit,
     onSendPendingPhoto: () -> Unit,
     onOpenStickerStudio: () -> Unit,
@@ -108,7 +109,7 @@ fun ComposerBar(
                 onOpenGifStudio = onOpenGifStudio,
                 onCancel = onClearPendingImage,
             )
-        } else if (isProcessingImage) {
+        } else if (isProcessingImage || processingAttachmentLabel != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -123,7 +124,7 @@ fun ComposerBar(
                     color = colors.accent,
                 )
                 Text(
-                    text = "Optimizing 512px WebP & encrypting…",
+                    text = processingAttachmentLabel ?: "Optimizing 512px WebP & encrypting…",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted,
                 )
@@ -138,16 +139,16 @@ fun ComposerBar(
                 onSend = onSendVoiceRecord,
             )
         } else {
-            val actionBtnSize = if (isComfortMode) 44.dp else 38.dp
-            val actionIconSize = if (isComfortMode) 24.dp else 21.dp
-            val inputMinHeight = if (isComfortMode) 46.dp else 40.dp
+            val actionBtnSize = if (isComfortMode) 44.dp else 40.dp
+            val actionIconSize = if (isComfortMode) 23.dp else 20.dp
+            val inputMinHeight = actionBtnSize
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = if (isComfortMode) 10.dp else 8.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -156,7 +157,7 @@ fun ComposerBar(
                         .clip(RoundedCornerShape(12.dp))
                         .background(colors.bg)
                         .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = if (isComfortMode) 11.dp else 9.dp),
+                        .padding(horizontal = 12.dp, vertical = if (isComfortMode) 10.dp else 9.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (draftText.isEmpty()) {
@@ -176,6 +177,19 @@ fun ComposerBar(
                     )
                 }
 
+                // WhatsApp-style paperclip attachment sheet button (Gallery, Camera, Document, Video)
+                IconButton(
+                    onClick = onOpenAttachmentSheet,
+                    modifier = Modifier.size(actionBtnSize),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AttachFile,
+                        contentDescription = "Attach media or document",
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(actionIconSize),
+                    )
+                }
+
                 // Voice note mic button
                 IconButton(
                     onClick = onStartVoiceRecord,
@@ -184,19 +198,6 @@ fun ComposerBar(
                     Icon(
                         imageVector = Icons.Rounded.Mic,
                         contentDescription = "Record voice note",
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(actionIconSize),
-                    )
-                }
-
-                // Image / Sticker photo picker
-                IconButton(
-                    onClick = onPickImage,
-                    modifier = Modifier.size(actionBtnSize),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Image,
-                        contentDescription = "Pick image or sticker",
                         tint = colors.textMuted,
                         modifier = Modifier.size(actionIconSize),
                     )
@@ -216,7 +217,8 @@ fun ComposerBar(
                 }
 
                 // Send button: enabled whenever text OR a staged photo/sticker is ready
-                val canSend = !isProcessingImage && (draftText.isNotBlank() || pendingImageUri != null)
+                val canSend = !isProcessingImage && processingAttachmentLabel == null &&
+                    (draftText.isNotBlank() || pendingImageUri != null)
                 Box(
                     modifier = Modifier
                         .size(actionBtnSize)

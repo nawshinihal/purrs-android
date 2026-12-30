@@ -487,10 +487,15 @@ class PurrsApiClient(
 
             var text = ""
             var replyTo: ReplySnapshot? = null
+            var fileName: String? = null
+            var fileSize = 0L
             var decryptError: String? = null
 
             if (mediaKey != null) {
-                replyTo = PurrsCrypto.decodeMediaReplyMetadata(ciphertext, key)
+                val meta = PurrsCrypto.decodeMediaMetadata(ciphertext, key)
+                replyTo = meta.replyTo
+                fileName = meta.fileName
+                fileSize = meta.fileSize
             } else if (ciphertext.isNotEmpty() && iv.isNotEmpty()) {
                 val dec = PurrsCrypto.decryptStringPartsWithError(ciphertext, iv, key)
                 decryptError = dec.error
@@ -533,6 +538,8 @@ class PurrsApiClient(
                 mediaKey = mediaKey,
                 iv = iv,
                 mimeType = raw.optNonNullString("mime_type"),
+                fileName = fileName,
+                fileSize = fileSize,
                 durationSec = if (raw.isNull("duration")) 0 else raw.optInt("duration", 0),
                 game = gameType,
                 gameState = parsedGameState,

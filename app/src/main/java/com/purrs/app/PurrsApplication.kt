@@ -44,11 +44,11 @@ class PurrsApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
-        // Standard REST / media OkHttpClient with bounded request timeouts
+        // Standard REST / media OkHttpClient with bounded request timeouts (supports up to 20MB encrypted attachments)
         okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
 

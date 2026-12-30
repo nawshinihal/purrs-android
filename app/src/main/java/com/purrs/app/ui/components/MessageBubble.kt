@@ -91,6 +91,10 @@ fun MessageRow(
     onSwipeReply: () -> Unit,
     onJumpToMessage: (String) -> Unit,
     onImageClick: () -> Unit,
+    onOpenVideoFullscreen: () -> Unit,
+    onOpenDocument: () -> Unit,
+    openingDocumentId: String? = null,
+    resolveMediaFile: suspend (ChatMessage) -> File,
     onToggleVoice: () -> Unit,
     onSeekVoice: (Float) -> Unit,
     onPlayTttCell: (Int) -> Unit,
@@ -132,6 +136,8 @@ fun MessageRow(
     val isImageSticker = message.type == "sticker" && (message.mediaKey != null || message.localMediaPath != null)
     val isPhoto = message.type == "image" || message.type == "gif-mood"
     val isVoice = message.type == "voice"
+    val isVideo = message.type == "video"
+    val isDocument = message.type == "file"
     val isGame = message.type == "game"
 
     val bubbleShape = RoundedCornerShape(
@@ -287,6 +293,55 @@ fun MessageRow(
                                     .widthIn(min = 140.dp, max = 260.dp)
                                     .heightIn(min = 100.dp, max = 280.dp)
                                     .clip(RoundedCornerShape(12.dp)),
+                            )
+                        }
+                    }
+
+                    isVideo -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(4.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                )
+                            }
+                            VideoMessageBubble(
+                                message = message,
+                                resolveMediaFile = resolveMediaFile,
+                                onOpenFullscreen = onOpenVideoFullscreen,
+                            )
+                        }
+                    }
+
+                    isDocument -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(
+                                    horizontal = if (compactMode) 10.dp else 11.dp,
+                                    vertical = if (compactMode) 8.dp else 9.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                )
+                            }
+                            DocumentMessageBubble(
+                                message = message,
+                                isOpening = openingDocumentId == message.id,
+                                onOpenDocument = onOpenDocument,
                             )
                         }
                     }

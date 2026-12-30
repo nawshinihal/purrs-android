@@ -20,12 +20,14 @@ data class GameStateData(
 data class ChatMessage(
     val id: String,
     val sender: String, // "me" (T) or "him" (H)
-    val type: String, // "text", "image", "sticker", "voice", "game", "gif-mood"
+    val type: String, // "text", "image", "sticker", "voice", "video", "file", "game", "gif-mood"
     val text: String = "",
     val replyTo: ReplySnapshot? = null,
     val mediaKey: String? = null,
     val iv: String = "",
     val mimeType: String? = null,
+    val fileName: String? = null,
+    val fileSize: Long = 0L,
     val durationSec: Int = 0,
     val game: String = "", // "ttt" or "rps"
     val gameState: GameStateData? = null,
@@ -122,6 +124,7 @@ data class ReactionOption(
 object PurrsConstants {
     const val MAX_VOICE_SECONDS = 20
     const val MAX_IMAGE_DIM = 512
+    const val MAX_ATTACHMENT_BYTES = 20L * 1024L * 1024L
     const val MAX_PINNED_MESSAGES = 10
     const val TYPING_TIMEOUT_MS = 2500L
     const val GROUP_WINDOW_MS = 120_000L
@@ -237,6 +240,8 @@ object PurrsConstants {
         "gif-mood" -> "[GIF]"
         "sticker" -> "[Sticker]"
         "voice" -> "[Voice note]"
+        "video" -> "[Video]"
+        "file" -> msg.fileName?.takeIf { it.isNotBlank() }?.let { "📄 $it" } ?: "[Document]"
         "game" -> if (msg.game == "rps") "[Rock Paper Scissors]" else "[Tic-Tac-Toe]"
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)
     }
