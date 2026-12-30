@@ -135,7 +135,10 @@ fun StickerEmojiSheet(
                                 modifier = Modifier
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onSelectEmoji(emoji) },
+                                    .clickable {
+                                        onSelectEmoji(emoji)
+                                        onDismiss()
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(text = emoji, fontSize = 24.sp)
