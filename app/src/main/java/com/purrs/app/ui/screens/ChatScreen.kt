@@ -613,6 +613,15 @@ fun ChatScreen(
                 )
             }
 
+            // Quiet non-inline connection notice strip (only shown after reconnect grace window)
+            val connNotice = state.connectionNotice
+            if (connNotice != null && !state.isConnected) {
+                ConnectionNoticeBar(
+                    message = connNotice,
+                    onRetry = onReconnectAndSync,
+                )
+            }
+
         // Messages stage
         Box(
             modifier = Modifier
@@ -1094,7 +1103,7 @@ private fun ChatHeader(
     val otherOnlineMembers = remember(onlineMembers, activeSender, nicknames) {
         onlineMembers.filter { it != activeSender }.map { PurrsConstants.displayName(it, nicknames) }
     }
-    val hasOtherOnline = if (isGroupRoom) otherOnlineMembers.isNotEmpty() else otherOnline
+    val hasOtherOnline = isConnected && (if (isGroupRoom) otherOnlineMembers.isNotEmpty() else otherOnline)
     val presenceText = if (isGroupRoom) {
         when {
             otherOnlineMembers.isEmpty() -> "$knownMemberCount members"
@@ -1256,6 +1265,43 @@ private fun ChatHeader(
                     )
                 }
             }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.border)
+    }
+}
+
+@Composable
+private fun ConnectionNoticeBar(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceSubtle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+            )
+            Text(
+                text = "Retry",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.accent,
+                modifier = Modifier
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
         HorizontalDivider(thickness = 1.dp, color = colors.border)
     }

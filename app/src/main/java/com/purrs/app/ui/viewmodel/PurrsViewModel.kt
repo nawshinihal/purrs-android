@@ -89,6 +89,7 @@ data class PurrsUiState(
     val currentGroupMembers: List<GroupMember> = emptyList(),
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
+    val connectionNotice: String? = null, // Quiet non-inline status/retry notice shown only after grace window
     val lastSyncSummary: String = "Not synced yet",
     val lastSyncError: String? = null,
     val isLoadingRoom: Boolean = false,
@@ -722,6 +723,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 roomError = null,
                 isConnected = false,
                 connectionStatus = "Connecting…",
+                connectionNotice = null,
                 lastSyncSummary = "Opening room…",
                 lastSyncError = null,
                 otherOnline = false,
@@ -844,8 +846,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reconnectAndSync() {
         val session = activeSession ?: return
-        showToast("Syncing room…")
+        pendingConnectErrorJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isConnected = socketClient.isReadyForRoom,
+                connectionStatus = if (socketClient.isReadyForRoom) "Connected" else "Reconnecting…",
+                connectionNotice = null,
+            )
+        }
         socketClient.connect(session.roomHash, session.activeSender, deviceId)
+        scheduleConnectionGraceCheck(session.roomHash, detail = null)
         syncRoomFromServer(showStatusOnSuccess = true)
     }
 
@@ -927,7 +937,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             } catch (t: Throwable) {
                 val err = "Fetch failed: ${t.message ?: "Network error"}"
                 _uiState.update { it.copy(lastSyncError = err) }
-                showErrorToast(err)
+                if (showStatusOnSuccess) {
+                    showErrorToast(err)
+                } else if (!socketClient.isReadyForRoom) {
+                    scheduleConnectionGraceCheck(session.roomHash, detail = err)
+                }
             }
         }
     }
@@ -1007,11 +1021,41 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
         val session = activeSession ?: return
         if (foreground) {
+            val readyNow = socketClient.isReadyForRoom
+            if (!readyNow) {
+                // Immediately reflect real disconnected state on header dot and suppress transient errors
+                // during a 5s reconnect grace window while socket re-establishes.
+                _uiState.update {
+                    it.copy(
+                        isConnected = false,
+                        connectionStatus = "Reconnecting…",
+                        connectionNotice = null,
+                    )
+                }
+                scheduleConnectionGraceCheck(session.roomHash, detail = null)
+            }
             socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             syncRoomFromServer(showStatusOnSuccess = false)
             markRoomAsSeen()
         } else {
             setLocalTyping(false)
+        }
+    }
+
+    private fun scheduleConnectionGraceCheck(roomHash: String, detail: String?) {
+        pendingConnectErrorJob?.cancel()
+        pendingConnectErrorJob = viewModelScope.launch {
+            delay(5000L)
+            if (activeSession?.roomHash == roomHash && !socketClient.isReadyForRoom) {
+                _uiState.update { state ->
+                    state.copy(
+                        isConnected = false,
+                        connectionStatus = "Offline",
+                        connectionNotice = "Connection interrupted",
+                        lastSyncError = detail ?: state.lastSyncError,
+                    )
+                }
+            }
         }
     }
 
@@ -1032,7 +1076,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     when (event) {
                         PurrsSocketEvent.TransportConnected -> {
-                            pendingConnectErrorJob?.cancel()
+                            // Keep grace timer alive until join_room succeeds, or start a fresh one
                             // Do NOT turn dot green until join_room is ACKed ok:true
                             _uiState.update {
                                 it.copy(
@@ -1051,46 +1095,41 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     typingMembers = emptySet(),
                                 )
                             }
+                            scheduleConnectionGraceCheck(session.roomHash, detail = "Disconnected: ${event.reason}")
                         }
 
                         is PurrsSocketEvent.ConnectError -> {
+                            // Never flash an inline red WebSocket error pill inside the chat feed;
+                            // record detail for Technical details and only show a quiet non-inline
+                            // status/retry notice if still disconnected after the 5s grace window.
                             _uiState.update {
                                 it.copy(
                                     isConnected = false,
                                     connectionStatus = "Reconnecting…",
+                                    lastSyncError = "Socket error: ${event.message}",
                                 )
                             }
-                            // Suppress split-second transient WebSocket errors on resume/reconnect;
-                            // only surface an error banner if still disconnected after a 3.5s grace window.
-                            pendingConnectErrorJob?.cancel()
-                            val errMsg = event.message
-                            val errRoomHash = session.roomHash
-                            pendingConnectErrorJob = viewModelScope.launch {
-                                delay(3500L)
-                                if (activeSession?.roomHash == errRoomHash &&
-                                    !socketClient.isReadyForRoom &&
-                                    !_uiState.value.isConnected
-                                ) {
-                                    _uiState.update { it.copy(connectionStatus = "Connection error") }
-                                    showErrorToast("Socket error: $errMsg")
-                                }
-                            }
+                            scheduleConnectionGraceCheck(session.roomHash, detail = "Socket error: ${event.message}")
                         }
 
                         is PurrsSocketEvent.JoinFailed -> {
                             _uiState.update {
                                 it.copy(
                                     isConnected = false,
-                                    connectionStatus = if (event.silent) "Joining room…" else "Join failed",
+                                    connectionStatus = if (event.silent) "Joining room…" else "Offline",
+                                    connectionNotice = if (event.silent) it.connectionNotice else "Connection interrupted",
+                                    lastSyncError = "Room join error: ${event.message}",
                                 )
                             }
-                            if (!event.silent) {
-                                showErrorToast("Room join error: ${event.message}")
+                            if (event.silent) {
+                                scheduleConnectionGraceCheck(session.roomHash, detail = "Room join error: ${event.message}")
                             }
                         }
 
                         is PurrsSocketEvent.ProtocolError -> {
-                            showErrorToast("Socket error: ${event.message}")
+                            _uiState.update {
+                                it.copy(lastSyncError = "Socket error: ${event.message}")
+                            }
                         }
 
                         is PurrsSocketEvent.JoinedRoom -> {
@@ -1122,6 +1161,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     serverRoomId = event.roomId.ifEmpty { state.serverRoomId },
                                     isConnected = true,
                                     connectionStatus = "Connected",
+                                    connectionNotice = null,
                                     lastSyncError = if (hasRoomMismatch) state.lastSyncError else null,
                                     otherOnline = otherOnlineNow,
                                     otherPresenceLastSeen = otherLastSeenNow,
@@ -1437,7 +1477,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    showErrorToast("Socket handler error: ${t.message ?: t.javaClass.simpleName}")
+                    _uiState.update {
+                        it.copy(lastSyncError = "Socket handler error: ${t.message ?: t.javaClass.simpleName}")
+                    }
                 }
             }
         }

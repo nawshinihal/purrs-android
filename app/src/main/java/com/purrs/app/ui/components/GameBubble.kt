@@ -41,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
@@ -739,29 +741,35 @@ private fun QueensGameCard(
         }
     }
 
-    // Soft/muted colored-region palette tailored to Light and Dark mode
+    // Distinct, readable flat colored-region palette tailored to Light and Dark mode
     val regionColors = remember(colors.isDark) {
         if (colors.isDark) {
             listOf(
-                Color(0xFF2B3B33), // muted sage
-                Color(0xFF3E2D33), // dusty rose
-                Color(0xFF3C3526), // warm ochre
-                Color(0xFF293544), // slate blue
-                Color(0xFF342E44), // soft lavender
-                Color(0xFF3F3128), // warm clay
-                Color(0xFF293B3D), // muted teal
+                Color(0xFF35634B), // emerald sage
+                Color(0xFF7A3E4D), // berry rose
+                Color(0xFF785E2B), // warm ochre
+                Color(0xFF325478), // steel blue
+                Color(0xFF5A437A), // muted violet
+                Color(0xFF7A4B31), // terracotta
+                Color(0xFF2E666B), // deep teal
             )
         } else {
             listOf(
-                Color(0xFFDCEAE0), // soft sage
-                Color(0xFFF3DFE4), // dusty rose
-                Color(0xFFF4EAD2), // soft sand/amber
-                Color(0xFFDCE6F2), // muted slate blue
-                Color(0xFFE7E1F4), // soft lavender
-                Color(0xFFF2E2D5), // warm peach/clay
-                Color(0xFFD9ECEC), // soft mist teal
+                Color(0xFFA8D5B8), // crisp sage green
+                Color(0xFFF0B3C0), // clear rose pink
+                Color(0xFFF4D489), // warm honey amber
+                Color(0xFFA8CCF0), // clear sky blue
+                Color(0xFFCBB6EC), // clear lavender
+                Color(0xFFF2BC94), // warm apricot
+                Color(0xFF9EDADA), // clear aqua teal
             )
         }
+    }
+    val sameRegionEdgeColor = remember(colors.isDark) {
+        if (colors.isDark) Color(0x38FFFFFF) else Color(0x302C2B28)
+    }
+    val diffRegionEdgeColor = remember(colors.isDark) {
+        if (colors.isDark) Color(0xCCE6E3DC) else Color(0xCC2C2B28)
     }
 
     fun pushUndo() {
@@ -899,12 +907,12 @@ private fun QueensGameCard(
             }
         }
 
-        // 6x6 colored-region grid
+        // 6x6 colored-region grid with crisp inter-region boundaries
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp)),
+                .border(BorderStroke(1.5.dp, diffRegionEdgeColor), RoundedCornerShape(8.dp)),
         ) {
             for (r in 0 until n) {
                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -917,8 +925,13 @@ private fun QueensGameCard(
                         val isManualX = idx in manualX
                         val isAutoX = idx in autoExcluded
 
+                        val diffTop = r > 0 && board.regions.getOrElse((r - 1) * n + c) { regId } != regId
+                        val diffBottom = r < n - 1 && board.regions.getOrElse((r + 1) * n + c) { regId } != regId
+                        val diffLeft = c > 0 && board.regions.getOrElse(r * n + (c - 1)) { regId } != regId
+                        val diffRight = c < n - 1 && board.regions.getOrElse(r * n + (c + 1)) { regId } != regId
+
                         val cellBg = if (isConflict) {
-                            colors.error.copy(alpha = if (colors.isDark) 0.42f else 0.28f)
+                            colors.error.copy(alpha = if (colors.isDark) 0.55f else 0.36f)
                         } else {
                             bgColor
                         }
@@ -928,9 +941,55 @@ private fun QueensGameCard(
                                 .weight(1f)
                                 .aspectRatio(1f)
                                 .background(cellBg)
-                                .border(
-                                    width = if (isConflict) 1.5.dp else 0.5.dp,
-                                    color = if (isConflict) colors.error else colors.borderStrong.copy(alpha = 0.55f),
+                                .drawWithContent {
+                                    drawContent()
+                                    val thinPx = 0.35.dp.toPx()
+                                    val regionPx = 1.dp.toPx()
+                                    val w = size.width
+                                    val h = size.height
+                                    if (r > 0) {
+                                        val sw = if (diffTop) regionPx else thinPx
+                                        drawLine(
+                                            color = if (diffTop) diffRegionEdgeColor else sameRegionEdgeColor,
+                                            start = Offset(0f, sw / 2f),
+                                            end = Offset(w, sw / 2f),
+                                            strokeWidth = sw,
+                                        )
+                                    }
+                                    if (r < n - 1) {
+                                        val sw = if (diffBottom) regionPx else thinPx
+                                        drawLine(
+                                            color = if (diffBottom) diffRegionEdgeColor else sameRegionEdgeColor,
+                                            start = Offset(0f, h - sw / 2f),
+                                            end = Offset(w, h - sw / 2f),
+                                            strokeWidth = sw,
+                                        )
+                                    }
+                                    if (c > 0) {
+                                        val sw = if (diffLeft) regionPx else thinPx
+                                        drawLine(
+                                            color = if (diffLeft) diffRegionEdgeColor else sameRegionEdgeColor,
+                                            start = Offset(sw / 2f, 0f),
+                                            end = Offset(sw / 2f, h),
+                                            strokeWidth = sw,
+                                        )
+                                    }
+                                    if (c < n - 1) {
+                                        val sw = if (diffRight) regionPx else thinPx
+                                        drawLine(
+                                            color = if (diffRight) diffRegionEdgeColor else sameRegionEdgeColor,
+                                            start = Offset(w - sw / 2f, 0f),
+                                            end = Offset(w - sw / 2f, h),
+                                            strokeWidth = sw,
+                                        )
+                                    }
+                                }
+                                .then(
+                                    if (isConflict) {
+                                        Modifier.border(width = 1.5.dp, color = colors.error)
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                                 .clickable(enabled = enabled && !isFinished) {
                                     handleTapCell(idx)
@@ -949,14 +1008,14 @@ private fun QueensGameCard(
                                     text = "×",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.text.copy(alpha = 0.78f),
+                                    color = colors.text.copy(alpha = 0.85f),
                                 )
 
                                 isAutoX -> Text(
                                     text = "×",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Normal,
-                                    color = colors.textMuted.copy(alpha = 0.45f),
+                                    color = colors.text.copy(alpha = 0.42f),
                                 )
                             }
                         }
