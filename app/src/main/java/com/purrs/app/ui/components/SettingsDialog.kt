@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -104,6 +106,7 @@ private enum class SettingsSubView {
     MAIN,
     SEARCH,
     MEDIA,
+    NICKNAMES,
 }
 
 private enum class MediaFilter(val label: String) {
@@ -123,6 +126,8 @@ fun SettingsDrawer(
     visible: Boolean,
     preferences: UserPreferences,
     messages: List<ChatMessage>,
+    nicknames: Map<String, String>,
+    knownMembers: Set<String>,
     deviceUserId: String,
     activeSender: String,
     activeRoomHash: String,
@@ -145,6 +150,7 @@ fun SettingsDrawer(
     onOpenImage: (ChatMessage) -> Unit,
     onOpenVideo: (ChatMessage) -> Unit,
     onOpenDocument: (ChatMessage) -> Unit,
+    onUpdateNickname: (targetSender: String, nickname: String) -> Unit,
     onDismiss: () -> Unit,
     onSelectExperienceMode: (ExperienceMode) -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
@@ -200,6 +206,7 @@ fun SettingsDrawer(
         messages.asReversed().filter { msg ->
             !msg.isOptimistic && (msg.mediaKey != null || msg.localMediaPath != null) && (
                 msg.type == "image" ||
+                    msg.type == "doodle" ||
                     msg.type == "gif-mood" ||
                     msg.type == "video" ||
                     msg.type == "sticker"
@@ -217,8 +224,8 @@ fun SettingsDrawer(
         // Dimmed left scrim
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(animationSpec = tween(220)),
-            exit = fadeOut(animationSpec = tween(180)),
+            enter = fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing)),
+            exit = fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing)),
         ) {
             Box(
                 modifier = Modifier
@@ -237,11 +244,11 @@ fun SettingsDrawer(
             visible = visible,
             enter = slideInHorizontally(
                 initialOffsetX = { it },
-                animationSpec = tween(240),
+                animationSpec = tween(210, easing = FastOutSlowInEasing),
             ),
             exit = slideOutHorizontally(
                 targetOffsetX = { it },
-                animationSpec = tween(200),
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
             ),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
@@ -322,6 +329,22 @@ fun SettingsDrawer(
                                     title = "Media Gallery",
                                     trailingText = if (totalMediaCount > 0) "$totalMediaCount" else "Empty",
                                     onClick = { subView = SettingsSubView.MEDIA },
+                                )
+                                HairlineDivider()
+
+                                // Nicknames (Messenger-style, strictly other person only)
+                                val otherKey = PurrsConstants.otherSender(activeSender)
+                                val nickSummary = if (otherKey.isNotEmpty()) {
+                                    nicknames[otherKey]?.takeIf { it.isNotBlank() } ?: "Set"
+                                } else {
+                                    val count = nicknames.keys.count { !it.equals(activeSender, ignoreCase = true) }
+                                    if (count > 0) "$count set" else "Set"
+                                }
+                                DrawerNavRow(
+                                    icon = Icons.Rounded.Edit,
+                                    title = "Nicknames",
+                                    trailingText = nickSummary,
+                                    onClick = { subView = SettingsSubView.NICKNAMES },
                                 )
                                 HairlineDivider()
 
@@ -440,12 +463,37 @@ fun SettingsDrawer(
                             ) {
                                 SearchMessagesSubViewContent(
                                     messages = messages,
+                                    nicknames = nicknames,
                                     searchQuery = searchQuery,
                                     onSearchQueryChange = { searchQuery = it },
                                     onSelectResult = { msg ->
                                         onDismiss()
                                         onJumpToMessage(msg.id)
                                     },
+                                )
+                            }
+                        }
+
+                        SettingsSubView.NICKNAMES -> {
+                            DrawerSubViewHeader(
+                                title = "Nicknames",
+                                onBack = { subView = SettingsSubView.MAIN },
+                                onClose = onDismiss,
+                            )
+                            HorizontalDivider(thickness = 1.dp, color = colors.border)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                NicknamesSubViewContent(
+                                    activeSender = activeSender,
+                                    isGroupRoom = isCurrentRoomGroup,
+                                    knownMembers = knownMembers,
+                                    groupMembers = currentGroupMembers,
+                                    nicknames = nicknames,
+                                    onUpdateNickname = onUpdateNickname,
                                 )
                             }
                         }
@@ -1262,8 +1310,151 @@ private fun DrawerSecuritySection(
 }
 
 @Composable
+private fun NicknamesSubViewContent(
+    activeSender: String,
+    isGroupRoom: Boolean,
+    knownMembers: Set<String>,
+    groupMembers: List<GroupMember>,
+    nicknames: Map<String, String>,
+    onUpdateNickname: (targetSender: String, nickname: String) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val editableTargets = remember(activeSender, isGroupRoom, knownMembers, groupMembers) {
+        val list = LinkedHashSet<String>()
+        val other = PurrsConstants.otherSender(activeSender)
+        if (!isGroupRoom && other.isNotEmpty()) {
+            list.add(other)
+        } else {
+            groupMembers.forEach { m ->
+                if (!m.name.equals(activeSender, ignoreCase = true)) list.add(m.name)
+            }
+            knownMembers.forEach { m ->
+                if (!m.equals(activeSender, ignoreCase = true)) list.add(m)
+            }
+        }
+        list.filterNot { it.equals(activeSender, ignoreCase = true) }
+    }
+
+    Text(
+        text = "You can set or clear nicknames for others. Your own nickname can only be changed by someone else.",
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.textMuted,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    HairlineDivider()
+
+    // Non-editable self status row
+    val myCurrentNick = nicknames[activeSender]?.takeIf { it.isNotBlank() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = "${PurrsConstants.senderInitial(activeSender)} (You)",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+        )
+        Text(
+            text = myCurrentNick ?: "No nickname set by others",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (myCurrentNick != null) colors.text else colors.textMuted,
+        )
+    }
+    HairlineDivider()
+
+    if (editableTargets.isEmpty()) {
+        Text(
+            text = "No other room members yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted,
+            modifier = Modifier.padding(16.dp),
+        )
+    } else {
+        editableTargets.forEach { target ->
+            val currentNick = nicknames[target].orEmpty()
+            var draft by remember(target, currentNick) { mutableStateOf(currentNick) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = PurrsConstants.senderInitial(target),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.text,
+                    )
+                    if (currentNick.isNotEmpty()) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.error,
+                            modifier = Modifier
+                                .clickable {
+                                    draft = ""
+                                    onUpdateNickname(target, "")
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.bg)
+                            .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = "Set nickname for ${PurrsConstants.senderInitial(target)}…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.placeholder,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it.take(28) },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                            cursorBrush = SolidColor(colors.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    FlatChipButton(
+                        label = "Save",
+                        primary = draft.trim() != currentNick,
+                        onClick = { onUpdateNickname(target, draft.trim()) },
+                    )
+                }
+            }
+            HairlineDivider()
+        }
+    }
+}
+
+@Composable
 private fun SearchMessagesSubViewContent(
     messages: List<ChatMessage>,
+    nicknames: Map<String, String>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onSelectResult: (ChatMessage) -> Unit,
@@ -1334,6 +1525,7 @@ private fun SearchMessagesSubViewContent(
                             (msg.fileName?.contains(needle, ignoreCase = true) == true) ||
                             (msg.replyTo?.text?.contains(needle, ignoreCase = true) == true) ||
                             PurrsConstants.senderInitial(msg.sender).contains(needle, ignoreCase = true) ||
+                            PurrsConstants.displayName(msg.sender, nicknames).contains(needle, ignoreCase = true) ||
                             PurrsConstants.messagePreviewLabel(msg).contains(needle, ignoreCase = true)
                         )
                 }
@@ -1366,6 +1558,7 @@ private fun SearchMessagesSubViewContent(
         matches.forEach { msg ->
             SearchResultRow(
                 message = msg,
+                nicknames = nicknames,
                 onClick = { onSelectResult(msg) },
             )
             HairlineDivider()
@@ -1431,7 +1624,9 @@ private fun MediaGallerySubViewContent(
         val filteredVisual = remember(sharedVisualMedia, mediaFilter) {
             when (mediaFilter) {
                 MediaFilter.ALL -> sharedVisualMedia
-                MediaFilter.PHOTOS -> sharedVisualMedia.filter { it.type == "image" || it.type == "gif-mood" }
+                MediaFilter.PHOTOS -> sharedVisualMedia.filter {
+                    it.type == "image" || it.type == "gif-mood" || it.type == "doodle"
+                }
                 MediaFilter.VIDEOS -> sharedVisualMedia.filter { it.type == "video" }
                 MediaFilter.STICKERS -> sharedVisualMedia.filter { it.type == "sticker" }
                 MediaFilter.DOCS -> emptyList()
@@ -1492,10 +1687,11 @@ private fun MediaGallerySubViewContent(
 @Composable
 private fun SearchResultRow(
     message: ChatMessage,
+    nicknames: Map<String, String>,
     onClick: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val senderLabel = PurrsConstants.senderInitial(message.sender)
+    val senderLabel = PurrsConstants.displayName(message.sender, nicknames)
     val timeLabel = remember(message.ts) {
         SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(message.ts))
     }

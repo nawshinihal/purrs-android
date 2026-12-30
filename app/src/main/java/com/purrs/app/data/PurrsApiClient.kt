@@ -147,6 +147,7 @@ class PurrsApiClient(
             }
 
             val decodedMoods = decodeMoodsMap(room.optJSONObject("moods"), encryptionKey)
+            val decodedNicknames = decodeMoodsMap(room.optJSONObject("nicknames"), encryptionKey)
             val rawNotes = json.optJSONArray("notes")
             val pinnedItems = ArrayList<PinnedItem>(rawNotes?.length() ?: 0)
             if (rawNotes != null) {
@@ -177,6 +178,7 @@ class PurrsApiClient(
                 myMood = decodedMoods[activeSender].orEmpty(),
                 otherMood = otherMoodValue,
                 allMoods = decodedMoods,
+                nicknames = decodedNicknames,
                 onlineMembers = onlineMembers,
                 memberLastSeen = memberLastSeen,
                 pinnedItems = pinnedItems,
@@ -302,6 +304,36 @@ class PurrsApiClient(
         httpClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 throw IOException("HTTP ${res.code}: Unable to update mood")
+            }
+        }
+    }
+
+    suspend fun updateNickname(
+        codeHash: String,
+        editor: String,
+        target: String,
+        ciphertext: String?,
+        iv: String?,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("editor", editor)
+            .put("target", target)
+            .put("ciphertext", ciphertext ?: JSONObject.NULL)
+            .put("iv", iv ?: JSONObject.NULL)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/rooms/nickname")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                val rawBody = res.body?.string().orEmpty()
+                val err = runCatching { JSONObject(rawBody).optNonNullString("error") }.getOrNull()
+                throw IOException(err ?: "HTTP ${res.code}: Unable to update nickname")
             }
         }
     }
@@ -557,34 +589,103 @@ class PurrsApiClient(
             key: SecretKey,
         ): GameStateData {
             if (rawState == null) return GameStateData()
-            if (gameType == "rps") {
-                val decodedPicks = mutableMapOf<String, String>()
-                for (player in listOf("me", "him")) {
-                    val entry = rawState.optJSONObject(player) ?: continue
-                    val ct = entry.optNonNullString("ciphertext") ?: continue
-                    val iv = entry.optNonNullString("iv") ?: continue
-                    val pick = PurrsCrypto.decryptStringParts(ct, iv, key)
-                    if (PurrsConstants.RPS_EMOJI_MAP.containsKey(pick)) {
-                        decodedPicks[player] = pick
+            return when (gameType) {
+                "rps" -> {
+                    val decodedPicks = mutableMapOf<String, String>()
+                    val keys = rawState.keys()
+                    while (keys.hasNext()) {
+                        val player = keys.next()
+                        if (player == "round") continue
+                        val entry = rawState.optJSONObject(player) ?: continue
+                        val ct = entry.optNonNullString("ciphertext") ?: continue
+                        val iv = entry.optNonNullString("iv") ?: continue
+                        val pick = PurrsCrypto.decryptStringParts(ct, iv, key)
+                        if (PurrsConstants.RPS_EMOJI_MAP.containsKey(pick)) {
+                            decodedPicks[player] = pick
+                        }
                     }
+                    GameStateData(
+                        rpsRound = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1),
+                        rpsDecoded = decodedPicks,
+                        rawStateJson = rawState.toString(),
+                    )
                 }
-                return GameStateData(
-                    rpsRound = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1),
-                    rpsDecoded = decodedPicks,
-                    rawStateJson = rawState.toString(),
-                )
-            }
 
-            val boardRaw = rawState.optNonNullString("board")
-            val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
-            val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"
-            val winner = rawState.optNonNullString("winner") ?: ""
-            return GameStateData(
-                tttBoard = board,
-                tttTurn = turn,
-                tttWinner = winner,
-                rawStateJson = rawState.toString(),
-            )
+                "c4" -> {
+                    val boardRaw = rawState.optNonNullString("board")
+                    val board = if (boardRaw != null && boardRaw.length == 42) boardRaw else "_".repeat(42)
+                    val turn = rawState.optNonNullString("turn") ?: "me"
+                    val p1 = rawState.optNonNullString("p1") ?: "me"
+                    val winner = rawState.optNonNullString("winner") ?: ""
+                    GameStateData(
+                        c4Board = board,
+                        c4Turn = turn,
+                        c4P1 = p1,
+                        c4Winner = winner,
+                        rawStateJson = rawState.toString(),
+                    )
+                }
+
+                "gma" -> {
+                    val answersObj = rawState.optJSONObject("answers")
+                    val decodedAnswers = mutableMapOf<String, String>()
+                    if (answersObj != null) {
+                        val it = answersObj.keys()
+                        while (it.hasNext()) {
+                            val sender = it.next()
+                            val entry = answersObj.optJSONObject(sender) ?: continue
+                            val ct = entry.optNonNullString("ciphertext") ?: continue
+                            val iv = entry.optNonNullString("iv") ?: continue
+                            val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
+                            if (plain.isNotEmpty() && plain != PurrsCrypto.UNABLE_TO_DECRYPT) {
+                                decodedAnswers[sender] = plain
+                            }
+                        }
+                    }
+                    val promptIdx = if (rawState.isNull("promptIdx")) 0 else rawState.optInt("promptIdx", 0).coerceAtLeast(0)
+                    val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    GameStateData(
+                        gmaPromptIdx = promptIdx,
+                        gmaRound = round,
+                        gmaAnswers = decodedAnswers,
+                        rawStateJson = rawState.toString(),
+                    )
+                }
+
+                "queens" -> {
+                    val seed = if (rawState.isNull("seed")) 1001L else rawState.optLong("seed", 1001L)
+                    val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    val timesObj = rawState.optJSONObject("times")
+                    val times = mutableMapOf<String, Long>()
+                    if (timesObj != null) {
+                        val it = timesObj.keys()
+                        while (it.hasNext()) {
+                            val sender = it.next()
+                            val ms = timesObj.optLong(sender, 0L)
+                            if (ms > 0L) times[sender] = ms
+                        }
+                    }
+                    GameStateData(
+                        queensSeed = seed,
+                        queensRound = round,
+                        queensTimes = times,
+                        rawStateJson = rawState.toString(),
+                    )
+                }
+
+                else -> {
+                    val boardRaw = rawState.optNonNullString("board")
+                    val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
+                    val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"
+                    val winner = rawState.optNonNullString("winner") ?: ""
+                    GameStateData(
+                        tttBoard = board,
+                        tttTurn = turn,
+                        tttWinner = winner,
+                        rawStateJson = rawState.toString(),
+                    )
+                }
+            }
         }
 
         fun parseSavedSticker(raw: JSONObject): SavedSticker = SavedSticker(

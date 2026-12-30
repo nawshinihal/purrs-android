@@ -1,6 +1,7 @@
 package com.purrs.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -183,25 +184,26 @@ fun ExpandableMoodBar(
     myMood: String,
     otherMood: String,
     allMoods: Map<String, String> = emptyMap(),
+    nicknames: Map<String, String> = emptyMap(),
     isGroupRoom: Boolean = false,
     onSelectMood: (String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     var expanded by remember { mutableStateOf(false) }
-    val myInitial = PurrsConstants.senderInitial(activeSender)
+    val myInitial = PurrsConstants.displayName(activeSender, nicknames)
     val otherSenderKey = PurrsConstants.otherSender(activeSender)
     val otherInitial = if (otherSenderKey.isNotEmpty()) {
-        PurrsConstants.senderInitial(otherSenderKey)
+        PurrsConstants.displayName(otherSenderKey, nicknames)
     } else {
         val firstOther = allMoods.keys.firstOrNull { it != activeSender }
-        if (firstOther != null) PurrsConstants.senderInitial(firstOther) else "Partner"
+        if (firstOther != null) PurrsConstants.displayName(firstOther, nicknames) else "Partner"
     }
     val otherMemberMoods = remember(allMoods, activeSender) {
         allMoods.entries.filter { it.key != activeSender && it.value.isNotBlank() }
     }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(160),
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
         label = "mood_chevron",
     )
 
@@ -257,7 +259,7 @@ fun ExpandableMoodBar(
                         "No moods yet"
                     } else {
                         otherMemberMoods.joinToString(" · ") { (k, v) ->
-                            "${PurrsConstants.senderInitial(k)}: $v"
+                            "${PurrsConstants.displayName(k, nicknames)}: $v"
                         }
                     }
                 } else {

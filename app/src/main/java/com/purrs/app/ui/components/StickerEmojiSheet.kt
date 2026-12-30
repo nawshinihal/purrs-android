@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -54,22 +55,26 @@ import com.purrs.app.ui.theme.PurrsThemeTokens
 import java.io.File
 
 /**
- * Bottom tray with Emojis and Stickers only (Games moved exclusively to top header gamepad button).
+ * Bottom tray with 3 tabs: Emojis, Stickers, and Doodle (GIF maker remains separate).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StickerEmojiSheet(
     savedStickers: List<SavedSticker>,
+    initialTab: Int = 0,
+    doodleBaseBitmap: Bitmap? = null,
+    onClearDoodleBase: () -> Unit = {},
     onDismiss: () -> Unit,
     onSelectEmoji: (String) -> Unit,
     onSelectEmojiSticker: (String) -> Unit,
     onSelectSavedSticker: (SavedSticker) -> Unit,
     onDeleteSavedSticker: (SavedSticker) -> Unit,
     onPickStickerFromGallery: () -> Unit,
+    onSendDoodleBytes: (ByteArray) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Emojis, 1 = Stickers
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -82,7 +87,8 @@ fun StickerEmojiSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 16.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -103,104 +109,125 @@ fun StickerEmojiSheet(
                     onClick = { activeTab = 1 },
                     modifier = Modifier.weight(1f),
                 )
+                SegmentedTab(
+                    label = "Doodle",
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    modifier = Modifier.weight(1f),
+                )
             }
 
             HorizontalDivider(thickness = 1.dp, color = colors.border)
 
-            if (activeTab == 0) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(7),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp),
-                ) {
-                    items(PurrsConstants.QUICK_EMOJIS) { emoji ->
-                        Box(
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSelectEmoji(emoji) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(text = emoji, fontSize = 24.sp)
-                        }
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.surfaceSubtle)
-                            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
-                            .clickable {
-                                onDismiss()
-                                onPickStickerFromGallery()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AddPhotoAlternate,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "Make custom Sticker or GIF from photo",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.text,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
+            when (activeTab) {
+                0 -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        columns = GridCells.Fixed(7),
+                        contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .height(240.dp),
                     ) {
-                        items(savedStickers, key = { "saved_${it.id}" }) { sticker ->
-                            SavedStickerTile(
-                                sticker = sticker,
-                                onClick = {
-                                    onDismiss()
-                                    onSelectSavedSticker(sticker)
-                                },
-                                onDelete = { onDeleteSavedSticker(sticker) },
-                            )
-                        }
-
-                        items(PurrsConstants.EMOJI_STICKERS, key = { "emoji_$it" }) { emoji ->
+                        items(PurrsConstants.QUICK_EMOJIS) { emoji ->
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.surfaceSubtle)
-                                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onDismiss()
-                                        onSelectEmojiSticker(emoji)
-                                    },
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSelectEmoji(emoji) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(text = emoji, fontSize = 32.sp)
+                                Text(text = emoji, fontSize = 24.sp)
                             }
                         }
                     }
+                }
+
+                1 -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(300.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceSubtle)
+                                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onPickStickerFromGallery()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Make custom Sticker or GIF from photo",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.text,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            items(savedStickers, key = { "saved_${it.id}" }) { sticker ->
+                                SavedStickerTile(
+                                    sticker = sticker,
+                                    onClick = {
+                                        onDismiss()
+                                        onSelectSavedSticker(sticker)
+                                    },
+                                    onDelete = { onDeleteSavedSticker(sticker) },
+                                )
+                            }
+
+                            items(PurrsConstants.EMOJI_STICKERS, key = { "emoji_$it" }) { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.surfaceSubtle)
+                                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onDismiss()
+                                            onSelectEmojiSticker(emoji)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = emoji, fontSize = 32.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    DoodlePad(
+                        baseBitmap = doodleBaseBitmap,
+                        onCancelBase = if (doodleBaseBitmap != null) onClearDoodleBase else null,
+                        onSendDoodle = { bytes ->
+                            onDismiss()
+                            onSendDoodleBytes(bytes)
+                        },
+                    )
                 }
             }
         }
@@ -208,7 +235,8 @@ fun StickerEmojiSheet(
 }
 
 /**
- * Dedicated Mini Games sheet accessible exclusively from the top header gamepad icon.
+ * Dedicated Mini Games sheet accessible from the top header controller icon.
+ * Includes Rock Paper Scissors, Connect Four, Guess My Answer, and Queens.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -230,35 +258,59 @@ fun GamesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .navigationBarsPadding()
+                .padding(vertical = 12.dp),
         ) {
             Text(
-                text = "Mini Games",
+                text = "Games",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.text,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
             HorizontalDivider(thickness = 1.dp, color = colors.border)
 
             GameLauncherRow(
-                icon = "#",
-                title = "Tic-Tac-Toe",
-                subtitle = "Live 3×3 board",
-                onClick = {
-                    onDismiss()
-                    onLaunchGame("ttt")
-                },
-            )
-            GameLauncherRow(
                 icon = "🪨",
                 title = "Rock Paper Scissors",
-                subtitle = "Encrypted secret picks",
+                subtitle = "Secret simultaneous picks",
                 onClick = {
                     onDismiss()
                     onLaunchGame("rps")
                 },
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            GameLauncherRow(
+                icon = "🔴",
+                title = "Connect Four",
+                subtitle = "6×7 turn-based grid",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("c4")
+                },
+            )
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            GameLauncherRow(
+                icon = "💬",
+                title = "Guess My Answer",
+                subtitle = "Lock in answers & reveal match",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("gma")
+                },
+            )
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            GameLauncherRow(
+                icon = "♛",
+                title = "Queens",
+                subtitle = "Shared colored-region logic race",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("queens")
+                },
+            )
         }
     }
 }
@@ -345,32 +397,28 @@ private fun GameLauncherRow(
     onClick: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val shape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surfaceSubtle)
-            .border(BorderStroke(1.dp, colors.border), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(colors.surface)
-                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp)),
+                .background(colors.surfaceSubtle)
+                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = icon, fontSize = 18.sp, color = colors.text)
+            Text(text = icon, fontSize = 17.sp, color = colors.text)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = colors.text,
             )
             Text(

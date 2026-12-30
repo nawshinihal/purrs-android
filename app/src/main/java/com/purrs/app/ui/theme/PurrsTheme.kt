@@ -10,9 +10,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.purrs.app.R
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.PurrsAccent
 
@@ -160,6 +162,13 @@ private fun darkPurrsColors(accent: PurrsAccent): PurrsColors {
 
 val LocalPurrsColors = staticCompositionLocalOf { lightPurrsColors(PurrsAccent.SLATE) }
 
+val InterFontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+)
+
 private fun buildPurrsTypography(
     experienceMode: ExperienceMode,
     largeText: Boolean,
@@ -171,74 +180,89 @@ private fun buildPurrsTypography(
         largeText -> 19.sp to 25.sp
         else -> 17.sp to 22.sp
     }
+    val (titleSmallSize, titleSmallLine) = when {
+        isComfort && largeText -> 18.sp to 23.sp
+        isComfort -> 16.5.sp to 21.5.sp
+        largeText -> 16.5.sp to 21.5.sp
+        else -> 15.sp to 20.sp
+    }
     val (bodyLargeSize, bodyLargeLine) = when {
         isComfort && largeText -> 18.5.sp to 26.sp
         isComfort -> 16.5.sp to 23.5.sp
         largeText -> 17.5.sp to 25.sp
-        else -> 15.5.sp to 22.sp
+        else -> 15.sp to 21.5.sp
     }
     val (bodyMediumSize, bodyMediumLine) = when {
-        isComfort && largeText -> 17.5.sp to 24.sp
-        isComfort -> 16.sp to 22.sp
-        largeText -> 16.sp to 22.sp
-        else -> 14.5.sp to 20.sp
+        isComfort && largeText -> 17.sp to 23.5.sp
+        isComfort -> 15.5.sp to 21.5.sp
+        largeText -> 15.5.sp to 21.5.sp
+        else -> 14.sp to 19.5.sp
     }
     val (bodySmallSize, bodySmallLine) = when {
-        isComfort && largeText -> 15.sp to 20.sp
-        isComfort -> 13.5.sp to 18.5.sp
-        largeText -> 13.5.sp to 18.5.sp
+        isComfort && largeText -> 14.5.sp to 19.5.sp
+        isComfort -> 13.sp to 18.sp
+        largeText -> 13.sp to 18.sp
         else -> 12.sp to 16.sp
     }
     val (labelMediumSize, labelMediumLine) = when {
-        isComfort && largeText -> 14.5.sp to 19.sp
-        isComfort -> 13.5.sp to 18.sp
-        largeText -> 13.5.sp to 18.sp
+        isComfort && largeText -> 14.sp to 18.5.sp
+        isComfort -> 13.sp to 17.5.sp
+        largeText -> 13.sp to 17.5.sp
         else -> 12.sp to 16.sp
     }
     val (labelSmallSize, labelSmallLine) = when {
-        isComfort && largeText -> 13.sp to 17.sp
-        isComfort -> 12.sp to 15.5.sp
-        largeText -> 12.sp to 15.5.sp
-        else -> 11.sp to 14.sp
+        isComfort && largeText -> 12.5.sp to 16.5.sp
+        isComfort -> 11.5.sp to 15.sp
+        largeText -> 11.5.sp to 15.sp
+        else -> 10.5.sp to 14.sp
     }
 
     return Typography(
         titleMedium = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = titleSize,
             lineHeight = titleLine,
-            letterSpacing = (-0.1).sp,
+            letterSpacing = (-0.2).sp,
+        ),
+        titleSmall = TextStyle(
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = titleSmallSize,
+            lineHeight = titleSmallLine,
+            letterSpacing = (-0.2).sp,
         ),
         bodyLarge = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodyLargeSize,
             lineHeight = bodyLargeLine,
+            letterSpacing = (-0.05).sp,
         ),
         bodyMedium = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodyMediumSize,
             lineHeight = bodyMediumLine,
         ),
         bodySmall = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodySmallSize,
             lineHeight = bodySmallLine,
         ),
         labelMedium = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = labelMediumSize,
             lineHeight = labelMediumLine,
         ),
         labelSmall = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = InterFontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = labelSmallSize,
             lineHeight = labelSmallLine,
+            letterSpacing = 0.05.sp,
         ),
     )
 }
