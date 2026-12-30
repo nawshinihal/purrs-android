@@ -49,6 +49,14 @@ data class SavedSticker(
     val decryptError: String? = null,
 )
 
+data class PinnedItem(
+    val id: String,
+    val text: String,
+    val by: String,
+    val createdAt: Long = 0L,
+    val messageId: String? = null,
+)
+
 data class RoomSnapshot(
     val roomId: String,
     val otherLastSeen: Long,
@@ -56,6 +64,9 @@ data class RoomSnapshot(
     val otherPresenceLastSeen: Long,
     val messages: List<ChatMessage>,
     val stickers: List<SavedSticker>,
+    val myMood: String = "",
+    val otherMood: String = "",
+    val pinnedItems: List<PinnedItem> = emptyList(),
     val decryptErrorCount: Int = 0,
     val lastDecryptError: String? = null,
 )
@@ -83,8 +94,24 @@ data class ReactionOption(
 object PurrsConstants {
     const val MAX_VOICE_SECONDS = 20
     const val MAX_IMAGE_DIM = 512
+    const val MAX_PINNED_MESSAGES = 10
     const val TYPING_TIMEOUT_MS = 2500L
     const val GROUP_WINDOW_MS = 120_000L
+
+    val MOOD_PRESETS = listOf(
+        "😔",
+        "😊",
+        "🤣",
+        "😍",
+        "😊 happy",
+        "😴 sleepy",
+        "🍜 hungry",
+        "💻 working",
+        "🥺 missing u",
+        "🎧 chill",
+        "⚡ busy",
+        "❤️ love",
+    )
 
     val REACTIONS = listOf(
         ReactionOption("love", "❤️", "Love"),

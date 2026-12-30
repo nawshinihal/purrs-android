@@ -1,7 +1,12 @@
 package com.purrs.app.ui.viewmodel
 
 import android.app.Application
+import android.content.ContentValues
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -11,6 +16,7 @@ import com.purrs.app.crypto.PurrsCrypto
 import com.purrs.app.data.ActiveSession
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.GameStateData
+import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsApiClient
 import com.purrs.app.data.PurrsConstants
@@ -43,6 +49,7 @@ import javax.crypto.SecretKey
 enum class GateStep { CODE, INITIAL }
 
 data class LightboxMedia(
+    val messageId: String = "",
     val mediaKey: String?,
     val iv: String,
     val mimeType: String?,
@@ -76,6 +83,9 @@ data class PurrsUiState(
     val otherIsTyping: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
     val savedStickers: List<SavedSticker> = emptyList(),
+    val myMood: String = "",
+    val otherMood: String = "",
+    val pinnedItems: List<PinnedItem> = emptyList(),
     // Composer & overlays
     val draftText: String = "",
     val replyTarget: ReplySnapshot? = null,
@@ -86,7 +96,8 @@ data class PurrsUiState(
     val isProcessingImage: Boolean = false,
     val isRecordingVoice: Boolean = false,
     val recordingElapsedSec: Int = 0,
-    val lightboxMedia: LightboxMedia? = null,
+    val lightboxItems: List<LightboxMedia> = emptyList(),
+    val lightboxInitialIndex: Int = 0,
     val toastMessage: String? = null,
     val toastIsError: Boolean = false,
     val purrShakeNonce: Int = 0,
@@ -124,6 +135,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var isAppForeground: Boolean = true
     private var unreadCount: Int = 0
     private val unreadMessageIds = LinkedHashSet<String>()
+    private val pinnedNoteToMessageId = mutableMapOf<String, String>()
     private var isTypingLocal: Boolean = false
     private var typingDebounceJob: Job? = null
     private var typingStopJob: Job? = null
@@ -306,6 +318,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 otherIsTyping = false,
                 messages = emptyList(),
                 savedStickers = emptyList(),
+                myMood = "",
+                otherMood = "",
+                pinnedItems = emptyList(),
                 draftText = "",
                 replyTarget = null,
                 editTarget = null,
@@ -314,7 +329,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 gifStudioUri = null,
                 isRecordingVoice = false,
                 recordingElapsedSec = 0,
-                lightboxMedia = null,
+                lightboxItems = emptyList(),
+                lightboxInitialIndex = 0,
             )
         }
 
@@ -327,6 +343,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (activeSession?.roomHash != session.roomHash) return@launch
 
+                val sortedMessages = snapshot.messages.sortedBy { m -> m.ts }
+                val linkedPins = linkPinnedItems(snapshot.pinnedItems, sortedMessages)
                 _uiState.update {
                     it.copy(
                         isLoadingRoom = false,
@@ -341,8 +359,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherReadTs = snapshot.otherLastSeen,
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = snapshot.otherPresenceLastSeen,
-                        messages = snapshot.messages.sortedBy { m -> m.ts },
+                        messages = sortedMessages,
                         savedStickers = snapshot.stickers,
+                        myMood = snapshot.myMood,
+                        otherMood = snapshot.otherMood,
+                        pinnedItems = linkedPins,
                     )
                 }
                 if (snapshot.decryptErrorCount > 0) {
@@ -417,6 +438,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         if (localPath != null) m.copy(localMediaPath = localPath) else m
                     } + inFlightOptimistic).sortedBy { it.ts }
 
+                    val linkedPins = linkPinnedItems(snapshot.pinnedItems, merged)
                     state.copy(
                         serverRoomId = snapshot.roomId.ifEmpty { state.serverRoomId },
                         lastSyncSummary = "HTTP 200 · ${snapshot.messages.size} msgs",
@@ -430,6 +452,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherPresenceLastSeen = maxOf(state.otherPresenceLastSeen, snapshot.otherPresenceLastSeen),
                         messages = merged,
                         savedStickers = snapshot.stickers,
+                        myMood = snapshot.myMood,
+                        otherMood = snapshot.otherMood,
+                        pinnedItems = linkedPins,
                     )
                 }
                 if (snapshot.decryptErrorCount > 0) {
@@ -465,6 +490,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         sessionStore.clearSession()
         activeSession = null
         hasCompletedInitialJoin = false
+        pinnedNoteToMessageId.clear()
         pendingCode = null
         pendingHash = null
         pendingKey = null
@@ -498,6 +524,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         activeSession = null
         hasCompletedInitialJoin = false
+        pinnedNoteToMessageId.clear()
         pendingCode = null
         pendingHash = null
         pendingKey = null
@@ -752,12 +779,47 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
 
+                        is PurrsSocketEvent.MoodUpdated -> {
+                            val decodedMoods = withContext(Dispatchers.Default) {
+                                PurrsApiClient.decodeMoodsMap(event.moods, session.encryptionKey)
+                            }
+                            if (activeSession?.roomHash != session.roomHash) return@collect
+                            _uiState.update { state ->
+                                state.copy(
+                                    myMood = decodedMoods[session.activeSender].orEmpty(),
+                                    otherMood = decodedMoods[other].orEmpty(),
+                                )
+                            }
+                        }
+
+                        is PurrsSocketEvent.NoteCreated -> {
+                            val decodedPin = withContext(Dispatchers.Default) {
+                                PurrsApiClient.decodePinnedNote(event.raw, session.encryptionKey)
+                            }
+                            if (activeSession?.roomHash != session.roomHash) return@collect
+                            _uiState.update { state ->
+                                val linked = linkPinnedItem(decodedPin, state.messages)
+                                val next = (listOf(linked) + state.pinnedItems.filterNot { it.id == linked.id })
+                                    .take(PurrsConstants.MAX_PINNED_MESSAGES)
+                                state.copy(pinnedItems = next)
+                            }
+                        }
+
+                        is PurrsSocketEvent.NoteDeleted -> {
+                            pinnedNoteToMessageId.remove(event.id)
+                            _uiState.update { state ->
+                                state.copy(pinnedItems = state.pinnedItems.filterNot { it.id == event.id })
+                            }
+                        }
+
                         PurrsSocketEvent.RoomCleared -> {
                             voicePlayer.stop()
                             clearUnreadNotifications()
+                            pinnedNoteToMessageId.clear()
                             _uiState.update {
                                 it.copy(
                                     messages = emptyList(),
+                                    pinnedItems = emptyList(),
                                     replyTarget = null,
                                     editTarget = null,
                                     otherIsTyping = false,
@@ -1774,21 +1836,251 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- Mood Bar & Pinned Messages (Max 10) ----------
+
+    fun updateMyMood(rawMood: String) {
+        val session = activeSession ?: return
+        val trimmed = rawMood.trim().take(16)
+        val previousMood = _uiState.value.myMood
+        _uiState.update { it.copy(myMood = trimmed) }
+
+        viewModelScope.launch {
+            try {
+                if (trimmed.isEmpty()) {
+                    apiClient.updateMood(
+                        codeHash = session.roomHash,
+                        sender = session.activeSender,
+                        ciphertext = null,
+                        iv = null,
+                    )
+                } else {
+                    val enc = withContext(Dispatchers.Default) {
+                        PurrsCrypto.encryptStringParts(trimmed, session.encryptionKey)
+                    }
+                    apiClient.updateMood(
+                        codeHash = session.roomHash,
+                        sender = session.activeSender,
+                        ciphertext = enc.ciphertext,
+                        iv = enc.iv,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(myMood = previousMood) }
+                showErrorToast(t.message ?: "Unable to update mood")
+            }
+        }
+    }
+
+    fun togglePinMessage(message: ChatMessage) {
+        val session = activeSession ?: return
+        if (message.isOptimistic) return
+
+        val existingPin = findPinForMessage(message, _uiState.value.pinnedItems)
+        if (existingPin != null) {
+            unpinNote(existingPin.id)
+            return
+        }
+
+        if (_uiState.value.pinnedItems.size >= PurrsConstants.MAX_PINNED_MESSAGES) {
+            showToast("Max ${PurrsConstants.MAX_PINNED_MESSAGES} pinned messages reached")
+            return
+        }
+
+        val pinLabel = formatPinnedLabel(message)
+        viewModelScope.launch {
+            try {
+                val enc = withContext(Dispatchers.Default) {
+                    PurrsCrypto.encryptStringParts(pinLabel, session.encryptionKey)
+                }
+                val created = apiClient.createPinnedNote(
+                    codeHash = session.roomHash,
+                    ciphertext = enc.ciphertext,
+                    iv = enc.iv,
+                    by = session.activeSender,
+                )
+                val noteId = created.optString("id", "")
+                if (noteId.isNotEmpty()) {
+                    pinnedNoteToMessageId[noteId] = message.id
+                    val newItem = PinnedItem(
+                        id = noteId,
+                        text = pinLabel,
+                        by = session.activeSender,
+                        createdAt = created.optLong("created_at", System.currentTimeMillis()),
+                        messageId = message.id,
+                    )
+                    _uiState.update { state ->
+                        val next = (listOf(newItem) + state.pinnedItems.filterNot { it.id == noteId })
+                            .take(PurrsConstants.MAX_PINNED_MESSAGES)
+                        state.copy(pinnedItems = next)
+                    }
+                }
+                showToast("Message pinned")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to pin message")
+            }
+        }
+    }
+
+    fun unpinNote(noteId: String) {
+        val session = activeSession ?: return
+        val prevItems = _uiState.value.pinnedItems
+        pinnedNoteToMessageId.remove(noteId)
+        _uiState.update { state ->
+            state.copy(pinnedItems = state.pinnedItems.filterNot { it.id == noteId })
+        }
+
+        viewModelScope.launch {
+            try {
+                apiClient.deletePinnedNote(session.roomHash, noteId)
+                showToast("Message unpinned")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(pinnedItems = prevItems) }
+                showErrorToast(t.message ?: "Unable to unpin message")
+            }
+        }
+    }
+
+    private fun formatPinnedLabel(message: ChatMessage): String {
+        val initial = PurrsConstants.senderInitial(message.sender)
+        val preview = PurrsConstants.messagePreviewLabel(message).ifEmpty { "[Message]" }
+        return "$initial: $preview"
+    }
+
+    private fun findPinForMessage(message: ChatMessage, pins: List<PinnedItem>): PinnedItem? {
+        val label = formatPinnedLabel(message)
+        return pins.firstOrNull { it.messageId == message.id }
+            ?: pins.firstOrNull { it.text == label }
+    }
+
+    private fun linkPinnedItem(pin: PinnedItem, messages: List<ChatMessage>): PinnedItem {
+        val knownId = pinnedNoteToMessageId[pin.id] ?: pin.messageId
+        if (knownId != null && messages.any { it.id == knownId }) {
+            return pin.copy(messageId = knownId)
+        }
+        val matched = messages.lastOrNull { msg ->
+            formatPinnedLabel(msg) == pin.text || PurrsConstants.messagePreviewLabel(msg) == pin.text
+        }
+        if (matched != null) {
+            pinnedNoteToMessageId[pin.id] = matched.id
+            return pin.copy(messageId = matched.id)
+        }
+        return pin
+    }
+
+    private fun linkPinnedItems(pins: List<PinnedItem>, messages: List<ChatMessage>): List<PinnedItem> {
+        return pins
+            .take(PurrsConstants.MAX_PINNED_MESSAGES)
+            .map { linkPinnedItem(it, messages) }
+    }
+
+    // ---------- Gallery Full-Screen Photo Viewer & Save ----------
+
     fun openLightbox(message: ChatMessage) {
+        val isPhoto = message.type == "image" || message.type == "gif-mood"
+        if (isPhoto) {
+            val allPhotos = _uiState.value.messages
+                .filter { (it.type == "image" || it.type == "gif-mood") && (it.mediaKey != null || it.localMediaPath != null) }
+            val items = allPhotos.map { m ->
+                LightboxMedia(
+                    messageId = m.id,
+                    mediaKey = m.mediaKey,
+                    iv = m.iv,
+                    mimeType = m.mimeType,
+                    localMediaPath = m.localMediaPath,
+                )
+            }
+            val startIdx = allPhotos.indexOfFirst { it.id == message.id }.coerceAtLeast(0)
+            if (items.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        lightboxItems = items,
+                        lightboxInitialIndex = startIdx,
+                    )
+                }
+                return
+            }
+        }
         _uiState.update {
             it.copy(
-                lightboxMedia = LightboxMedia(
-                    mediaKey = message.mediaKey,
-                    iv = message.iv,
-                    mimeType = message.mimeType,
-                    localMediaPath = message.localMediaPath,
-                )
+                lightboxItems = listOf(
+                    LightboxMedia(
+                        messageId = message.id,
+                        mediaKey = message.mediaKey,
+                        iv = message.iv,
+                        mimeType = message.mimeType,
+                        localMediaPath = message.localMediaPath,
+                    )
+                ),
+                lightboxInitialIndex = 0,
             )
         }
     }
 
     fun closeLightbox() {
-        _uiState.update { it.copy(lightboxMedia = null) }
+        _uiState.update { it.copy(lightboxItems = emptyList(), lightboxInitialIndex = 0) }
+    }
+
+    fun saveLightboxImageToGallery(media: LightboxMedia) {
+        val session = activeSession ?: return
+        viewModelScope.launch {
+            try {
+                val sourceFile = withContext(Dispatchers.IO) {
+                    val local = media.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                    local ?: run {
+                        val key = media.mediaKey ?: throw IllegalStateException("Missing image data")
+                        mediaRepository.getOrFetchDecryptedFile(key, media.iv, session)
+                    }
+                }
+                val mime = media.mimeType?.takeIf { it.startsWith("image/") } ?: "image/webp"
+                val ext = when {
+                    mime.contains("gif", ignoreCase = true) -> "gif"
+                    mime.contains("png", ignoreCase = true) -> "png"
+                    mime.contains("jpeg", ignoreCase = true) || mime.contains("jpg", ignoreCase = true) -> "jpg"
+                    else -> "webp"
+                }
+                val fileName = "Purrs_${System.currentTimeMillis()}.$ext"
+
+                withContext(Dispatchers.IO) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                            put(MediaStore.Images.Media.MIME_TYPE, mime)
+                            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Purrs")
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                        val resolver = app.contentResolver
+                        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Unable to create gallery entry")
+                        resolver.openOutputStream(uri)?.use { out ->
+                            sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                        } ?: throw IllegalStateException("Unable to write gallery file")
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val dir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                            "Purrs",
+                        ).apply { mkdirs() }
+                        val dest = File(dir, fileName)
+                        sourceFile.copyTo(dest, overwrite = true)
+                        MediaScannerConnection.scanFile(app, arrayOf(dest.absolutePath), arrayOf(mime), null)
+                    }
+                }
+                showToast("Saved to Gallery")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast("Save failed: ${t.message ?: "Unable to save photo"}")
+            }
+        }
     }
 
     // ---------- In-App OTA Updater ----------

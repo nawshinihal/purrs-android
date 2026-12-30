@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -52,22 +53,23 @@ import com.purrs.app.media.EncryptedMediaRequest
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import java.io.File
 
+/**
+ * Bottom tray with Emojis and Stickers only (Games moved exclusively to top header gamepad button).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StickerEmojiSheet(
     savedStickers: List<SavedSticker>,
-    initialTab: Int = 0,
     onDismiss: () -> Unit,
     onSelectEmoji: (String) -> Unit,
     onSelectEmojiSticker: (String) -> Unit,
     onSelectSavedSticker: (SavedSticker) -> Unit,
     onDeleteSavedSticker: (SavedSticker) -> Unit,
     onPickStickerFromGallery: () -> Unit,
-    onLaunchGame: (String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0 = Emojis, 1 = Stickers, 2 = Games
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Emojis, 1 = Stickers
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -101,12 +103,6 @@ fun StickerEmojiSheet(
                     onClick = { activeTab = 1 },
                     modifier = Modifier.weight(1f),
                 )
-                SegmentedTab(
-                    label = "Games",
-                    selected = activeTab == 2,
-                    onClick = { activeTab = 2 },
-                    modifier = Modifier.weight(1f),
-                )
             }
 
             HorizontalDivider(thickness = 1.dp, color = colors.border)
@@ -133,33 +129,6 @@ fun StickerEmojiSheet(
                         }
                     }
                 }
-            } else if (activeTab == 2) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    GameLauncherRow(
-                        icon = "#",
-                        title = "Tic-Tac-Toe",
-                        subtitle = "Live 3×3 board",
-                        onClick = {
-                            onDismiss()
-                            onLaunchGame("ttt")
-                        },
-                    )
-                    GameLauncherRow(
-                        icon = "🪨",
-                        title = "Rock Paper Scissors",
-                        subtitle = "Encrypted secret picks",
-                        onClick = {
-                            onDismiss()
-                            onLaunchGame("rps")
-                        },
-                    )
-                }
             } else {
                 Column(
                     modifier = Modifier
@@ -167,7 +136,6 @@ fun StickerEmojiSheet(
                         .height(300.dp)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    // Pick image from gallery to create/send a 512px WebP sticker
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -235,6 +203,62 @@ fun StickerEmojiSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Dedicated Mini Games sheet accessible exclusively from the top header gamepad icon.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GamesSheet(
+    onDismiss: () -> Unit,
+    onLaunchGame: (String) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Mini Games",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            GameLauncherRow(
+                icon = "#",
+                title = "Tic-Tac-Toe",
+                subtitle = "Live 3×3 board",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("ttt")
+                },
+            )
+            GameLauncherRow(
+                icon = "🪨",
+                title = "Rock Paper Scissors",
+                subtitle = "Encrypted secret picks",
+                onClick = {
+                    onDismiss()
+                    onLaunchGame("rps")
+                },
+            )
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

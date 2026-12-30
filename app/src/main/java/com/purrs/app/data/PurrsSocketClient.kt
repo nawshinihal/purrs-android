@@ -48,6 +48,9 @@ sealed interface PurrsSocketEvent {
     data class GameUpdated(val id: String, val gameState: JSONObject?) : PurrsSocketEvent
     data class StickerCreated(val raw: JSONObject) : PurrsSocketEvent
     data class StickerDeleted(val id: String) : PurrsSocketEvent
+    data class MoodUpdated(val moods: JSONObject?) : PurrsSocketEvent
+    data class NoteCreated(val raw: JSONObject) : PurrsSocketEvent
+    data class NoteDeleted(val id: String) : PurrsSocketEvent
     data object RoomCleared : PurrsSocketEvent
 }
 
@@ -235,6 +238,24 @@ class PurrsSocketClient(
             val id = obj.optString("id", "")
             if (id.isNotEmpty()) {
                 _events.tryEmit(PurrsSocketEvent.StickerDeleted(id))
+            }
+        }
+
+        s.on("mood_updated") { args ->
+            val obj = args.firstJsonObject()
+            _events.tryEmit(PurrsSocketEvent.MoodUpdated(obj?.optJSONObject("moods")))
+        }
+
+        s.on("note_created") { args ->
+            val obj = args.firstJsonObject() ?: return@on
+            _events.tryEmit(PurrsSocketEvent.NoteCreated(obj))
+        }
+
+        s.on("note_deleted") { args ->
+            val obj = args.firstJsonObject() ?: return@on
+            val id = obj.optString("id", "")
+            if (id.isNotEmpty()) {
+                _events.tryEmit(PurrsSocketEvent.NoteDeleted(id))
             }
         }
 

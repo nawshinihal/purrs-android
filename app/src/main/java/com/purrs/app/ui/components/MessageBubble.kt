@@ -2,11 +2,19 @@ package com.purrs.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,16 +25,22 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,10 +49,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -53,6 +71,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -63,10 +82,13 @@ fun MessageRow(
     isGroupedWithPrev: Boolean,
     showMeta: Boolean,
     isSeen: Boolean,
+    isHighlighted: Boolean,
     compactMode: Boolean,
     voicePlayback: VoicePlaybackState,
     onLongPress: () -> Unit,
     onDoubleTap: () -> Unit,
+    onSwipeReply: () -> Unit,
+    onJumpToMessage: (String) -> Unit,
     onImageClick: () -> Unit,
     onToggleVoice: () -> Unit,
     onSeekVoice: (Float) -> Unit,
@@ -76,6 +98,28 @@ fun MessageRow(
     onResetRps: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 54.dp.toPx() }
+    val maxSwipePx = with(density) { 76.dp.toPx() }
+
+    var rawDragX by remember(message.id) { mutableFloatStateOf(0f) }
+    var isDragging by remember(message.id) { mutableStateOf(false) }
+    var hapticFired by remember(message.id) { mutableStateOf(false) }
+
+    val animatedOffsetX by animateFloatAsState(
+        targetValue = if (isDragging) rawDragX else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+        label = "swipe_reply_offset",
+    )
+    val swipeProgress = (animatedOffsetX / swipeThresholdPx).coerceIn(0f, 1f)
+
+    val highlightColor by animateColorAsState(
+        targetValue = if (isHighlighted) colors.accent.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(320),
+        label = "jump_highlight",
+    )
+
     val topPadding = when {
         isGroupedWithPrev && compactMode -> 2.dp
         isGroupedWithPrev -> 3.dp
@@ -96,201 +140,276 @@ fun MessageRow(
         bottomEnd = 16.dp,
     )
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = topPadding),
-        horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
+            .padding(top = topPadding)
+            .clip(RoundedCornerShape(12.dp))
+            .background(highlightColor)
+            .draggable(
+                orientation = Orientation.Horizontal,
+                state = rememberDraggableState { delta ->
+                    isDragging = true
+                    val next = (rawDragX + delta).coerceIn(0f, maxSwipePx)
+                    rawDragX = next
+                    if (next >= swipeThresholdPx && !hapticFired) {
+                        hapticFired = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    } else if (next < swipeThresholdPx * 0.7f && hapticFired) {
+                        hapticFired = false
+                    }
+                },
+                onDragStopped = {
+                    val triggered = rawDragX >= swipeThresholdPx
+                    isDragging = false
+                    rawDragX = 0f
+                    hapticFired = false
+                    if (triggered) {
+                        onSwipeReply()
+                    }
+                },
+            ),
     ) {
-        Box(
+        // Subtle reply icon indicator on the left while swiping right
+        if (swipeProgress > 0.05f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(28.dp)
+                    .alpha(swipeProgress)
+                    .clip(CircleShape)
+                    .background(if (swipeProgress >= 1f) colors.accent else colors.surfaceSubtle)
+                    .border(
+                        width = 1.dp,
+                        color = if (swipeProgress >= 1f) colors.accent else colors.borderStrong,
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Reply,
+                    contentDescription = "Reply",
+                    tint = if (swipeProgress >= 1f) colors.accentFg else colors.textMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        Column(
             modifier = Modifier
-                .widthIn(max = 292.dp)
-                .alpha(if (message.isOptimistic) 0.78f else 1f)
-                .combinedClickable(
-                    onClick = {
-                        if (isPhoto || isImageSticker) onImageClick()
-                    },
-                    onDoubleClick = onDoubleTap,
-                    onLongClick = onLongPress,
-                ),
+                .fillMaxWidth()
+                .offset { IntOffset(animatedOffsetX.roundToInt(), 0) },
+            horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
         ) {
-            when {
-                isEmojiSticker -> {
-                    Column(horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start) {
-                        message.replyTo?.let { reply ->
-                            ReplyQuoteBlock(reply = reply, modifier = Modifier.padding(bottom = 4.dp))
-                        }
-                        Text(
-                            text = message.text,
-                            fontSize = 46.sp,
-                            lineHeight = 52.sp,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-
-                isImageSticker -> {
-                    Column(horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start) {
-                        message.replyTo?.let { reply ->
-                            ReplyQuoteBlock(reply = reply, modifier = Modifier.padding(bottom = 4.dp))
-                        }
-                        EncryptedAsyncMedia(
-                            message = message,
-                            contentDescription = "Sticker",
-                            contentScale = ContentScale.Fit,
-                            transparentBackground = true,
-                            imageModifier = Modifier.size(164.dp),
-                        )
-                    }
-                }
-
-                isPhoto -> {
-                    Column(
-                        modifier = Modifier
-                            .clip(bubbleShape)
-                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
-                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
-                            .padding(4.dp),
-                    ) {
-                        message.replyTo?.let { reply ->
-                            ReplyQuoteBlock(
-                                reply = reply,
-                                modifier = Modifier
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 292.dp)
+                    .alpha(if (message.isOptimistic) 0.78f else 1f)
+                    .combinedClickable(
+                        onClick = {
+                            if (isPhoto || isImageSticker) onImageClick()
+                        },
+                        onDoubleClick = onDoubleTap,
+                        onLongClick = onLongPress,
+                    ),
+            ) {
+                when {
+                    isEmojiSticker -> {
+                        Column(horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                            }
+                            Text(
+                                text = message.text,
+                                fontSize = 46.sp,
+                                lineHeight = 52.sp,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
-                        EncryptedAsyncMedia(
-                            message = message,
-                            contentDescription = "Photo",
-                            contentScale = ContentScale.Fit,
-                            imageModifier = Modifier
-                                .widthIn(min = 140.dp, max = 260.dp)
-                                .heightIn(min = 100.dp, max = 280.dp)
-                                .clip(RoundedCornerShape(12.dp)),
-                        )
                     }
-                }
 
-                isVoice -> {
-                    Column(
-                        modifier = Modifier
-                            .clip(bubbleShape)
-                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
-                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
-                            .padding(
-                                horizontal = if (compactMode) 10.dp else 12.dp,
-                                vertical = if (compactMode) 8.dp else 10.dp,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        message.replyTo?.let { reply ->
-                            ReplyQuoteBlock(reply = reply)
+                    isImageSticker -> {
+                        Column(horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                            }
+                            EncryptedAsyncMedia(
+                                message = message,
+                                contentDescription = "Sticker",
+                                contentScale = ContentScale.Fit,
+                                transparentBackground = true,
+                                imageModifier = Modifier.size(164.dp),
+                            )
                         }
-                        VoiceNoteBubble(
-                            message = message,
-                            playbackState = voicePlayback,
-                            onTogglePlay = onToggleVoice,
-                            onSeek = onSeekVoice,
-                        )
                     }
-                }
 
-                isGame -> {
-                    Column(
-                        modifier = Modifier
-                            .clip(bubbleShape)
-                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
-                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        message.replyTo?.let { reply ->
-                            ReplyQuoteBlock(reply = reply)
+                    isPhoto -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(4.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                )
+                            }
+                            EncryptedAsyncMedia(
+                                message = message,
+                                contentDescription = "Photo",
+                                contentScale = ContentScale.Fit,
+                                imageModifier = Modifier
+                                    .widthIn(min = 140.dp, max = 260.dp)
+                                    .heightIn(min = 100.dp, max = 280.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
                         }
-                        GameBubbleContent(
-                            message = message,
-                            activeSender = activeSender,
-                            onPlayTttCell = onPlayTttCell,
-                            onResetTtt = onResetTtt,
-                            onPlayRpsChoice = onPlayRpsChoice,
-                            onResetRps = onResetRps,
-                        )
                     }
-                }
 
-                else -> {
-                    Column(
-                        modifier = Modifier
-                            .clip(bubbleShape)
-                            .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
-                            .border(BorderStroke(1.dp, colors.border), bubbleShape)
-                            .padding(
-                                horizontal = if (compactMode) 11.dp else 13.dp,
-                                vertical = if (compactMode) 6.dp else 8.dp,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        message.replyTo?.let { reply ->
-                            ReplyQuoteBlock(reply = reply)
+                    isVoice -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(
+                                    horizontal = if (compactMode) 10.dp else 12.dp,
+                                    vertical = if (compactMode) 8.dp else 10.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                )
+                            }
+                            VoiceNoteBubble(
+                                message = message,
+                                playbackState = voicePlayback,
+                                onTogglePlay = onToggleVoice,
+                                onSeek = onSeekVoice,
+                            )
                         }
-                        Text(
-                            text = message.text,
-                            style = if (compactMode) {
-                                MaterialTheme.typography.bodyMedium
-                            } else {
-                                MaterialTheme.typography.bodyLarge
-                            },
-                            color = colors.text,
-                        )
+                    }
+
+                    isGame -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                )
+                            }
+                            GameBubbleContent(
+                                message = message,
+                                activeSender = activeSender,
+                                onPlayTttCell = onPlayTttCell,
+                                onResetTtt = onResetTtt,
+                                onPlayRpsChoice = onPlayRpsChoice,
+                                onResetRps = onResetRps,
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(
+                                    horizontal = if (compactMode) 11.dp else 13.dp,
+                                    vertical = if (compactMode) 6.dp else 8.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                )
+                            }
+                            Text(
+                                text = message.text,
+                                style = if (compactMode) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    MaterialTheme.typography.bodyLarge
+                                },
+                                color = colors.text,
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Reaction badges
-        if (message.reactions.isNotEmpty()) {
-            ReactionBadgeRow(
-                reactions = message.reactions,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-        }
-
-        // Compact metadata (timestamp + edited + Sent/Seen/Sending…)
-        if (showMeta || message.isOptimistic) {
-            val timeLabel = remember(message.ts) { formatMessageTime(message.ts) }
-            val statusText = when {
-                !isOutgoing -> null
-                message.isOptimistic -> "Sending…"
-                isSeen -> "Seen"
-                else -> "Sent"
-            }
-
-            Row(
-                modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = colors.textMuted,
+            // Reaction badges
+            if (message.reactions.isNotEmpty()) {
+                ReactionBadgeRow(
+                    reactions = message.reactions,
+                    modifier = Modifier.padding(top = 3.dp),
                 )
-                if (message.edited) {
+            }
+
+            // Compact metadata (timestamp + edited + Sent/Seen/Sending…)
+            if (showMeta || message.isOptimistic) {
+                val timeLabel = remember(message.ts) { formatMessageTime(message.ts) }
+                val statusText = when {
+                    !isOutgoing -> null
+                    message.isOptimistic -> "Sending…"
+                    isSeen -> "Seen"
+                    else -> "Sent"
+                }
+
+                Row(
+                    modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "· edited",
+                        text = timeLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         color = colors.textMuted,
                     )
-                }
-                if (statusText != null) {
-                    Text(
-                        text = "· $statusText",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = if (isSeen) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (isSeen) colors.statusSeen else colors.statusSent,
-                    )
+                    if (message.edited) {
+                        Text(
+                            text = "· edited",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = colors.textMuted,
+                        )
+                    }
+                    if (statusText != null) {
+                        Text(
+                            text = "· $statusText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = if (isSeen) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isSeen) colors.statusSeen else colors.statusSent,
+                        )
+                    }
                 }
             }
         }
@@ -394,6 +513,7 @@ private fun EncryptedAsyncMedia(
 @Composable
 private fun ReplyQuoteBlock(
     reply: ReplySnapshot,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -402,6 +522,7 @@ private fun ReplyQuoteBlock(
             .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(6.dp))
             .background(colors.quoteBg)
+            .clickable(onClick = onClick)
             .padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

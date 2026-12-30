@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,24 +88,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.ui.components.ComposerBar
 import com.purrs.app.ui.components.DaySeparator
+import com.purrs.app.ui.components.ExpandableMoodBar
 import com.purrs.app.ui.components.FlatChipButton
+import com.purrs.app.ui.components.GamesSheet
 import com.purrs.app.ui.components.GifStudioDialog
 import com.purrs.app.ui.components.ImageLightbox
 import com.purrs.app.ui.components.MessageRow
+import com.purrs.app.ui.components.PinnedMessagesBar
 import com.purrs.app.ui.components.PurrParticleOverlay
 import com.purrs.app.ui.components.SettingsDialog
 import com.purrs.app.ui.components.StickerEmojiSheet
 import com.purrs.app.ui.components.StickerStudioDialog
 import com.purrs.app.ui.components.UpdateBanner
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import com.purrs.app.ui.viewmodel.LightboxMedia
 import com.purrs.app.ui.viewmodel.PurrsUiState
 import com.purrs.app.update.UpdateState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -163,6 +172,9 @@ fun ChatScreen(
     onCancelEdit: () -> Unit,
     onUnsendMessage: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
+    onTogglePinMessage: (ChatMessage) -> Unit,
+    onUnpinNote: (String) -> Unit,
+    onUpdateMood: (String) -> Unit,
     onSendPurr: () -> Unit,
     onLaunchGame: (String) -> Unit,
     onPlayTttCell: (ChatMessage, Int) -> Unit,
@@ -171,6 +183,7 @@ fun ChatScreen(
     onResetRps: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
+    onSaveLightboxImage: (LightboxMedia) -> Unit,
     onRetryLoad: () -> Unit,
     onReconnectAndSync: () -> Unit,
     onCheckForUpdates: () -> Unit,
@@ -189,9 +202,11 @@ fun ChatScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var showEmojiSheet by remember { mutableStateOf(false) }
-    var emojiSheetInitialTab by remember { mutableStateOf(0) }
+    var showGamesSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var highlightJob by remember { mutableStateOf<Job?>(null) }
 
     val performPanicExit: () -> Unit = {
         onPanicExit()
@@ -271,15 +286,54 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val showJumpBottom by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 3 }
+        derivedStateOf { listState.firstVisibleItemIndex > 2 }
+    }
+    var scrolledUpUnreadCount by remember { mutableIntStateOf(0) }
+    var lastObservedLatestId by remember { mutableStateOf<String?>(null) }
+
+    val jumpToMessage: (String?) -> Unit = { targetId ->
+        if (targetId.isNullOrEmpty()) {
+            onShowToast("Original message not found")
+        } else {
+            val targetIdx = reversedItems.indexOfFirst { entry ->
+                entry is ChatListItem.MessageEntry && entry.message.id == targetId
+            }
+            if (targetIdx == -1) {
+                onShowToast("Original message not found")
+            } else {
+                highlightJob?.cancel()
+                highlightJob = coroutineScope.launch {
+                    listState.animateScrollToItem(targetIdx)
+                    highlightedMessageId = targetId
+                    delay(1400L)
+                    if (highlightedMessageId == targetId) {
+                        highlightedMessageId = null
+                    }
+                }
+            }
+        }
     }
 
-    // Auto-scroll smoothly when new message arrives near bottom or user sends optimistic message
-    val latestMsgId = state.messages.lastOrNull()?.id
-    val latestIsMine = state.messages.lastOrNull()?.sender == state.activeSender
+    LaunchedEffect(showJumpBottom) {
+        if (!showJumpBottom) {
+            scrolledUpUnreadCount = 0
+        }
+    }
+
+    // Auto-scroll smoothly when new message arrives near bottom, or increment unread badge when scrolled up
+    val latestMsg = state.messages.lastOrNull()
+    val latestMsgId = latestMsg?.id
+    val latestIsMine = latestMsg?.sender == state.activeSender
     LaunchedEffect(latestMsgId) {
-        if (latestMsgId != null && (latestIsMine || listState.firstVisibleItemIndex <= 2)) {
-            listState.animateScrollToItem(0)
+        if (latestMsgId != null) {
+            val prevId = lastObservedLatestId
+            lastObservedLatestId = latestMsgId
+            if (latestIsMine || listState.firstVisibleItemIndex <= 2) {
+                scrolledUpUnreadCount = 0
+                listState.animateScrollToItem(0)
+            } else if (prevId != null && prevId != latestMsgId) {
+                scrolledUpUnreadCount += 1
+            }
         }
     }
 
@@ -297,13 +351,25 @@ fun ChatScreen(
                 otherOnline = state.otherOnline,
                 otherPresenceLastSeen = state.otherPresenceLastSeen,
                 onStatusDotClick = onReconnectAndSync,
-                onGamesClick = {
-                    emojiSheetInitialTab = 2
-                    showEmojiSheet = true
-                },
+                onGamesClick = { showGamesSheet = true },
                 onPurrClick = onSendPurr,
                 onSettingsClick = { showSettings = true },
                 onPanicExit = performPanicExit,
+            )
+
+            // Slim 1-line collapsible pinned message bar (up to 10 pins)
+            PinnedMessagesBar(
+                pinnedItems = state.pinnedItems,
+                onSelectPin = { pin -> jumpToMessage(pin.messageId) },
+                onUnpin = { pin -> onUnpinNote(pin.id) },
+            )
+
+            // Slim expandable mood bar showing both users' current moods
+            ExpandableMoodBar(
+                activeSender = state.activeSender,
+                myMood = state.myMood,
+                otherMood = state.otherMood,
+                onSelectMood = onUpdateMood,
             )
 
             // Non-intrusive update banner if an update is available and dialog was dismissed
@@ -393,6 +459,7 @@ fun ChatScreen(
                                         isGroupedWithPrev = entry.isGroupedWithPrev,
                                         showMeta = entry.showMeta,
                                         isSeen = isSeen,
+                                        isHighlighted = highlightedMessageId == msg.id,
                                         compactMode = state.preferences.compactMode,
                                         voicePlayback = voicePlayback,
                                         onLongPress = {
@@ -404,6 +471,8 @@ fun ChatScreen(
                                                 onToggleReaction(msg.id, "love")
                                             }
                                         },
+                                        onSwipeReply = { onReplyTo(msg) },
+                                        onJumpToMessage = { id -> jumpToMessage(id) },
                                         onImageClick = { onOpenLightbox(msg) },
                                         onToggleVoice = { onToggleVoicePlayback(msg) },
                                         onSeekVoice = { frac -> onSeekVoicePlayback(msg, frac) },
@@ -419,10 +488,12 @@ fun ChatScreen(
                 }
             }
 
-            // Jump to latest button
+            // Jump to latest button with unread count badge
             JumpToLatestButton(
                 visible = showJumpBottom,
+                unreadCount = scrolledUpUnreadCount,
                 onClick = {
+                    scrolledUpUnreadCount = 0
                     coroutineScope.launch { listState.animateScrollToItem(0) }
                 },
             )
@@ -458,7 +529,6 @@ fun ChatScreen(
             onOpenStickerStudio = onOpenStickerStudio,
             onOpenGifStudio = onOpenGifStudio,
             onOpenEmojiStickerSheet = {
-                emojiSheetInitialTab = 0
                 showEmojiSheet = true
             },
             onStartVoiceRecord = launchVoiceRecord,
@@ -471,26 +541,37 @@ fun ChatScreen(
         PurrParticleOverlay(purrNonce = state.purrShakeNonce)
     }
 
-    // Emoji, Sticker & Games Picker Bottom Sheet
+    // Emoji & Stickers Bottom Sheet (Games kept exclusively in top header gamepad button)
     if (showEmojiSheet) {
         StickerEmojiSheet(
             savedStickers = state.savedStickers,
-            initialTab = emojiSheetInitialTab,
             onDismiss = { showEmojiSheet = false },
             onSelectEmoji = onAppendEmoji,
             onSelectEmojiSticker = onSendEmojiSticker,
             onSelectSavedSticker = onSendSavedSticker,
             onDeleteSavedSticker = onDeleteSavedSticker,
             onPickStickerFromGallery = launchImagePicker,
+        )
+    }
+
+    // Mini Games Bottom Sheet (opened from top header gamepad icon)
+    if (showGamesSheet) {
+        GamesSheet(
+            onDismiss = { showGamesSheet = false },
             onLaunchGame = onLaunchGame,
         )
     }
 
     // Long-press Message Actions & Quick Reactions Sheet
     actionTargetMessage?.let { target ->
+        val isPinned = state.pinnedItems.any { pin ->
+            pin.messageId == target.id ||
+                pin.text == "${PurrsConstants.senderInitial(target.sender)}: ${PurrsConstants.messagePreviewLabel(target)}"
+        }
         MessageActionSheet(
             message = target,
             activeSender = state.activeSender,
+            isPinned = isPinned,
             onDismiss = { actionTargetMessage = null },
             onReact = { key ->
                 actionTargetMessage = null
@@ -499,6 +580,10 @@ fun ChatScreen(
             onReply = {
                 actionTargetMessage = null
                 onReplyTo(target)
+            },
+            onTogglePin = {
+                actionTargetMessage = null
+                onTogglePinMessage(target)
             },
             onEdit = {
                 actionTargetMessage = null
@@ -535,9 +620,14 @@ fun ChatScreen(
         )
     }
 
-    // Full-screen Image/Sticker Lightbox
-    state.lightboxMedia?.let { media ->
-        ImageLightbox(media = media, onDismiss = onCloseLightbox)
+    // Full-screen Native Gallery Photo Viewer
+    if (state.lightboxItems.isNotEmpty()) {
+        ImageLightbox(
+            items = state.lightboxItems,
+            initialIndex = state.lightboxInitialIndex,
+            onDismiss = onCloseLightbox,
+            onSaveToGallery = onSaveLightboxImage,
+        )
     }
 
     // Sticker Cutout & Shapes Studio Dialog
@@ -574,6 +664,7 @@ fun ChatScreen(
 @Composable
 private fun BoxScope.JumpToLatestButton(
     visible: Boolean,
+    unreadCount: Int,
     onClick: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -585,21 +676,44 @@ private fun BoxScope.JumpToLatestButton(
             .align(Alignment.BottomEnd)
             .padding(14.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(BorderStroke(1.dp, colors.borderStrong), CircleShape)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowDownward,
-                contentDescription = "Jump to latest",
-                tint = colors.text,
-                modifier = Modifier.size(18.dp),
-            )
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 6.dp, end = 4.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .border(BorderStroke(1.dp, colors.borderStrong), CircleShape)
+                    .clickable(onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDownward,
+                    contentDescription = "Scroll to bottom",
+                    tint = colors.text,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+
+            if (unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.accentFg,
+                    )
+                }
+            }
         }
     }
 }
@@ -834,9 +948,11 @@ private fun TypingIndicatorRow() {
 private fun MessageActionSheet(
     message: ChatMessage,
     activeSender: String,
+    isPinned: Boolean,
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
     onReply: () -> Unit,
+    onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onUnsend: () -> Unit,
 ) {
@@ -893,6 +1009,15 @@ private fun MessageActionSheet(
                 tint = colors.text,
                 onClick = onReply,
             )
+
+            if (!message.isOptimistic) {
+                ActionMenuRow(
+                    icon = Icons.Rounded.PushPin,
+                    label = if (isPinned) "Unpin" else "Pin",
+                    tint = colors.text,
+                    onClick = onTogglePin,
+                )
+            }
 
             if (isMine && message.type == "text" && !message.isOptimistic) {
                 ActionMenuRow(

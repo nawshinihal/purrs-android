@@ -77,6 +77,16 @@ class PurrsApiClient(
                 }
             }
 
+            val decodedMoods = decodeMoodsMap(room.optJSONObject("moods"), encryptionKey)
+            val rawNotes = json.optJSONArray("notes")
+            val pinnedItems = ArrayList<PinnedItem>(rawNotes?.length() ?: 0)
+            if (rawNotes != null) {
+                for (i in 0 until rawNotes.length()) {
+                    val n = rawNotes.optJSONObject(i) ?: continue
+                    pinnedItems.add(decodePinnedNote(n, encryptionKey))
+                }
+            }
+
             RoomSnapshot(
                 roomId = room.optNonNullString("id") ?: "",
                 otherLastSeen = receipts?.optLong(other, 0L) ?: 0L,
@@ -84,6 +94,9 @@ class PurrsApiClient(
                 otherPresenceLastSeen = lastSeen?.optLong(other, 0L) ?: 0L,
                 messages = messages,
                 stickers = stickers,
+                myMood = decodedMoods[activeSender].orEmpty(),
+                otherMood = decodedMoods[other].orEmpty(),
+                pinnedItems = pinnedItems,
                 decryptErrorCount = decryptErrorCount,
                 lastDecryptError = lastDecryptError,
             )
@@ -176,6 +189,76 @@ class PurrsApiClient(
         httpClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 throw IOException("HTTP ${res.code}: Unable to delete sticker")
+            }
+        }
+    }
+
+    suspend fun updateMood(
+        codeHash: String,
+        sender: String,
+        ciphertext: String?,
+        iv: String?,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("sender", sender)
+            .put("ciphertext", ciphertext ?: JSONObject.NULL)
+            .put("iv", iv ?: JSONObject.NULL)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/rooms/mood")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                throw IOException("HTTP ${res.code}: Unable to update mood")
+            }
+        }
+    }
+
+    suspend fun createPinnedNote(
+        codeHash: String,
+        ciphertext: String,
+        iv: String,
+        by: String,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("ciphertext", ciphertext)
+            .put("iv", iv)
+            .put("by", by)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/notes")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Unable to pin message")
+            }
+            json.optJSONObject("note") ?: json
+        }
+    }
+
+    suspend fun deletePinnedNote(codeHash: String, noteId: String) = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/notes/$noteId")
+            .header("x-room-hash", codeHash)
+            .delete()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                throw IOException("HTTP ${res.code}: Unable to unpin message")
             }
         }
     }
@@ -304,5 +387,36 @@ class PurrsApiClient(
             label = raw.optNonNullString("label") ?: "sticker",
             createdAt = if (raw.isNull("created_at")) 0L else raw.optLong("created_at", 0L),
         )
+
+        fun decodeMoodsMap(moodsObj: JSONObject?, key: SecretKey): Map<String, String> {
+            if (moodsObj == null) return emptyMap()
+            val result = mutableMapOf<String, String>()
+            for (sender in listOf("me", "him")) {
+                val entry = moodsObj.optJSONObject(sender) ?: continue
+                val ct = entry.optNonNullString("ciphertext") ?: continue
+                val iv = entry.optNonNullString("iv") ?: continue
+                val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
+                if (plain.isNotEmpty() && plain != "[Unable to decrypt]") {
+                    result[sender] = plain
+                }
+            }
+            return result
+        }
+
+        fun decodePinnedNote(raw: JSONObject, key: SecretKey): PinnedItem {
+            val ct = raw.optNonNullString("ciphertext") ?: ""
+            val iv = raw.optNonNullString("iv") ?: ""
+            val text = if (ct.isNotEmpty() && iv.isNotEmpty()) {
+                PurrsCrypto.decryptStringParts(ct, iv, key)
+            } else {
+                ""
+            }
+            return PinnedItem(
+                id = raw.optNonNullString("id") ?: "",
+                text = text,
+                by = if (raw.optNonNullString("by") == "him") "him" else "me",
+                createdAt = if (raw.isNull("created_at")) System.currentTimeMillis() else raw.optLong("created_at", System.currentTimeMillis()),
+            )
+        }
     }
 }
