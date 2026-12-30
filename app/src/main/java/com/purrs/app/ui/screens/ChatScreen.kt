@@ -425,12 +425,16 @@ fun ChatScreen(
             activeSender = state.activeSender,
             serverRoomId = state.serverRoomId,
             roomHashPrefix = state.roomHashPrefix,
+            codeLength = state.codeLength,
             connectionStatus = state.connectionStatus,
+            lastSyncSummary = state.lastSyncSummary,
+            lastSyncError = state.lastSyncError,
             onDismiss = { showSettings = false },
             onSetDarkMode = onSetDarkMode,
             onSetAccent = onSetAccent,
             onSetCompactMode = onSetCompactMode,
             onReconnectAndSync = onReconnectAndSync,
+            onShowToast = onShowToast,
             onLogout = onLogout,
         )
     }

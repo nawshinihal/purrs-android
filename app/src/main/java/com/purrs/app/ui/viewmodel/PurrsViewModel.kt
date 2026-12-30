@@ -56,8 +56,11 @@ data class PurrsUiState(
     val activeSender: String = "me",
     val serverRoomId: String = "",
     val roomHashPrefix: String = "",
+    val codeLength: Int = 0,
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
+    val lastSyncSummary: String = "Not synced yet",
+    val lastSyncError: String? = null,
     val isLoadingRoom: Boolean = false,
     val roomError: String? = null,
     val otherOnline: Boolean = false,
@@ -267,11 +270,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 isUnlocking = false,
                 activeSender = session.activeSender,
                 serverRoomId = "",
-                roomHashPrefix = session.roomHash.take(8),
+                roomHashPrefix = session.roomHash.take(16),
+                codeLength = session.secretCode.length,
                 isLoadingRoom = true,
                 roomError = null,
                 isConnected = false,
                 connectionStatus = "Connecting…",
+                lastSyncSummary = "Opening room…",
+                lastSyncError = null,
                 otherOnline = false,
                 otherPresenceLastSeen = 0L,
                 otherReadTs = 0L,
@@ -302,6 +308,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isLoadingRoom = false,
                         roomError = null,
                         serverRoomId = snapshot.roomId,
+                        lastSyncSummary = "HTTP 200 · ${snapshot.messages.size} msgs",
+                        lastSyncError = if (snapshot.decryptErrorCount > 0) {
+                            "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
+                        } else {
+                            null
+                        },
                         otherReadTs = snapshot.otherLastSeen,
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = snapshot.otherPresenceLastSeen,
@@ -323,6 +335,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isLoadingRoom = false,
                         roomError = err,
                         connectionStatus = "Error",
+                        lastSyncSummary = "Open failed",
+                        lastSyncError = err,
                     )
                 }
                 showErrorToast(err)
@@ -377,6 +391,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
                     state.copy(
                         serverRoomId = snapshot.roomId.ifEmpty { state.serverRoomId },
+                        lastSyncSummary = "HTTP 200 · ${snapshot.messages.size} msgs",
+                        lastSyncError = if (snapshot.decryptErrorCount > 0) {
+                            "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
+                        } else {
+                            state.lastSyncError
+                        },
                         otherReadTs = maxOf(state.otherReadTs, snapshot.otherLastSeen),
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = maxOf(state.otherPresenceLastSeen, snapshot.otherPresenceLastSeen),
@@ -394,7 +414,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 markRoomAsSeen()
             } catch (t: Throwable) {
-                showErrorToast("Fetch failed: ${t.message ?: "Network error"}")
+                val err = "Fetch failed: ${t.message ?: "Network error"}"
+                _uiState.update { it.copy(lastSyncError = err) }
+                showErrorToast(err)
             }
         }
     }
@@ -1333,7 +1355,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showErrorToast(message: String) {
         toastJob?.cancel()
-        _uiState.update { it.copy(toastMessage = message, toastIsError = true) }
+        _uiState.update {
+            it.copy(
+                toastMessage = message,
+                toastIsError = true,
+                lastSyncError = message,
+            )
+        }
         toastJob = viewModelScope.launch {
             delay(3600L)
             _uiState.update { it.copy(toastMessage = null, toastIsError = false) }

@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,8 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.purrs.app.BuildConfig
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.UserPreferences
@@ -36,15 +43,20 @@ fun SettingsDialog(
     activeSender: String,
     serverRoomId: String,
     roomHashPrefix: String,
+    codeLength: Int,
     connectionStatus: String,
+    lastSyncSummary: String,
+    lastSyncError: String?,
     onDismiss: () -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
     onReconnectAndSync: () -> Unit,
+    onShowToast: (String) -> Unit,
     onLogout: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    val clipboard = LocalClipboardManager.current
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -53,6 +65,7 @@ fun SettingsDialog(
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.surface)
                 .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -138,35 +151,73 @@ fun SettingsDialog(
             HorizontalDivider(thickness = 1.dp, color = colors.border)
 
             Text(
-                text = "Connection",
+                text = "Connection & Diagnostics",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.textMuted,
             )
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.surfaceSubtle)
+                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                DiagnosticLine(label = "Server", value = BuildConfig.PURRS_BASE_URL)
+                DiagnosticLine(
+                    label = "Role",
+                    value = "${PurrsConstants.senderInitial(activeSender)} ($activeSender) · $connectionStatus",
+                )
+                DiagnosticLine(
+                    label = "room_id",
+                    value = serverRoomId.ifEmpty { "—" },
+                    mono = true,
+                )
+                DiagnosticLine(
+                    label = "codeHash",
+                    value = "${roomHashPrefix.ifEmpty { "—" }}… (code len=$codeLength)",
+                    mono = true,
+                )
+                DiagnosticLine(label = "Last sync", value = lastSyncSummary)
+                DiagnosticLine(
+                    label = "Last error",
+                    value = lastSyncError ?: "None",
+                    isError = lastSyncError != null,
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${PurrsConstants.senderInitial(activeSender)} · $connectionStatus",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.text,
-                    )
-                    Text(
-                        text = "Room ${serverRoomId.take(8).ifEmpty { "—" }} · Hash #$roomHashPrefix",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted,
-                    )
-                }
                 FlatChipButton(
-                    label = "Sync",
+                    label = "Copy Info",
                     primary = false,
+                    onClick = {
+                        val summary = buildString {
+                            appendLine("server=${BuildConfig.PURRS_BASE_URL}")
+                            appendLine("role=${PurrsConstants.senderInitial(activeSender)} ($activeSender)")
+                            appendLine("status=$connectionStatus")
+                            appendLine("room_id=${serverRoomId.ifEmpty { "none" }}")
+                            appendLine("codeHash=${roomHashPrefix}… (len=$codeLength)")
+                            appendLine("lastSync=$lastSyncSummary")
+                            append("lastError=${lastSyncError ?: "none"}")
+                        }
+                        clipboard.setText(AnnotatedString(summary))
+                        onShowToast("Diagnostics copied")
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                FlatChipButton(
+                    label = "Sync Now",
+                    primary = true,
                     onClick = {
                         onDismiss()
                         onReconnectAndSync()
                     },
+                    modifier = Modifier.weight(1f),
                 )
             }
 
@@ -199,6 +250,31 @@ fun SettingsDialog(
 
             Spacer(modifier = Modifier.height(2.dp))
         }
+    }
+}
+
+@Composable
+private fun DiagnosticLine(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    isError: Boolean = false,
+) {
+    val colors = PurrsThemeTokens.colors
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = colors.textMuted,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 11.5.sp,
+                fontFamily = if (mono) FontFamily.Monospace else FontFamily.SansSerif,
+            ),
+            color = if (isError) colors.error else colors.text,
+        )
     }
 }
 
