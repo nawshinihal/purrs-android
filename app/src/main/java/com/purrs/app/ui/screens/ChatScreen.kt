@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
@@ -55,6 +57,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pets
@@ -180,6 +183,7 @@ fun ChatScreen(
     onOpenGifStudio: () -> Unit,
     onCloseGifStudio: () -> Unit,
     onSendEncodedGifBytes: (ByteArray) -> Unit,
+    onSendDoodleBytes: (ByteArray) -> Unit,
     onResolveMediaFile: suspend (ChatMessage) -> File,
     onPrepareDocumentForViewing: suspend (ChatMessage) -> Pair<File, String>,
     onSaveVideoToGallery: (ChatMessage) -> Unit,
@@ -209,6 +213,8 @@ fun ChatScreen(
     onResetC4: (ChatMessage) -> Unit,
     onSubmitGmaAnswer: (ChatMessage, String) -> Unit,
     onNextGmaPrompt: (ChatMessage) -> Unit,
+    onQueensSolved: (ChatMessage, Long) -> Unit,
+    onNewQueensBoard: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onSaveLightboxImage: (LightboxMedia) -> Unit,
@@ -245,6 +251,8 @@ fun ChatScreen(
     }
 
     var showEmojiSheet by remember { mutableStateOf(false) }
+    var emojiSheetInitialTab by remember { mutableIntStateOf(0) }
+    var doodleBaseBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showGamesSheet by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -415,6 +423,28 @@ fun ChatScreen(
             onShowErrorToast(err.message ?: "Unable to open camera")
         }
         Unit
+    }
+
+    val launchDrawOnTopDoodle: (ChatMessage) -> Unit = { msg ->
+        coroutineScope.launch {
+            try {
+                val bmp = withContext(Dispatchers.IO) {
+                    val file = onResolveMediaFile(msg)
+                    BitmapFactory.decodeFile(file.absolutePath)
+                }
+                if (bmp != null) {
+                    doodleBaseBitmap = bmp
+                    emojiSheetInitialTab = 2
+                    showEmojiSheet = true
+                } else {
+                    onShowErrorToast("Unable to open doodle for editing")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                onShowErrorToast(t.message ?: "Unable to load doodle")
+            }
+        }
     }
 
     val openDocumentMessage: (ChatMessage) -> Unit = { msg ->
@@ -672,6 +702,7 @@ fun ChatScreen(
                                         onSwipeReply = { onReplyTo(msg) },
                                         onJumpToMessage = { id -> jumpToMessage(id) },
                                         onImageClick = { onOpenLightbox(msg) },
+                                        onDrawOnTopDoodle = { launchDrawOnTopDoodle(msg) },
                                         onOpenVideoFullscreen = { fullscreenVideoMessage = msg },
                                         onOpenDocument = { openDocumentMessage(msg) },
                                         openingDocumentId = openingDocumentId,
@@ -686,6 +717,8 @@ fun ChatScreen(
                                         onResetC4 = { onResetC4(msg) },
                                         onSubmitGmaAnswer = { answer -> onSubmitGmaAnswer(msg, answer) },
                                         onNextGmaPrompt = { onNextGmaPrompt(msg) },
+                                        onQueensSolved = { ms -> onQueensSolved(msg, ms) },
+                                        onNewQueensBoard = { onNewQueensBoard(msg) },
                                     )
                                 }
                             }
@@ -741,6 +774,8 @@ fun ChatScreen(
             onOpenStickerStudio = onOpenStickerStudio,
             onOpenGifStudio = onOpenGifStudio,
             onOpenEmojiStickerSheet = {
+                doodleBaseBitmap = null
+                emojiSheetInitialTab = 0
                 showEmojiSheet = true
             },
             onStartVoiceRecord = launchVoiceRecord,
@@ -814,16 +849,26 @@ fun ChatScreen(
         )
     }
 
-    // Emoji & Stickers Bottom Sheet (Games kept exclusively in top header gamepad button)
+    // Emoji, Stickers & Doodle Bottom Sheet (Games kept exclusively in top header gamepad button)
     if (showEmojiSheet) {
         StickerEmojiSheet(
             savedStickers = state.savedStickers,
-            onDismiss = { showEmojiSheet = false },
+            initialTab = emojiSheetInitialTab,
+            doodleBaseBitmap = doodleBaseBitmap,
+            onClearDoodleBase = { doodleBaseBitmap = null },
+            onDismiss = {
+                showEmojiSheet = false
+                doodleBaseBitmap = null
+            },
             onSelectEmoji = onAppendEmoji,
             onSelectEmojiSticker = onSendEmojiSticker,
             onSelectSavedSticker = onSendSavedSticker,
             onDeleteSavedSticker = onDeleteSavedSticker,
             onPickStickerFromGallery = launchImagePicker,
+            onSendDoodleBytes = { bytes ->
+                doodleBaseBitmap = null
+                onSendDoodleBytes(bytes)
+            },
         )
     }
 
@@ -861,6 +906,10 @@ fun ChatScreen(
             onEdit = {
                 actionTargetMessage = null
                 onEditMessage(target)
+            },
+            onDrawOnTop = {
+                actionTargetMessage = null
+                launchDrawOnTopDoodle(target)
             },
             onUnsend = {
                 actionTargetMessage = null
@@ -1270,6 +1319,7 @@ private fun MessageActionSheet(
     onReply: () -> Unit,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
+    onDrawOnTop: () -> Unit = {},
     onUnsend: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -1341,6 +1391,15 @@ private fun MessageActionSheet(
                     label = "Edit",
                     tint = colors.text,
                     onClick = onEdit,
+                )
+            }
+
+            if (message.type == "doodle" && !message.isOptimistic) {
+                ActionMenuRow(
+                    icon = Icons.Rounded.Brush,
+                    label = "Draw on top",
+                    tint = colors.text,
+                    onClick = onDrawOnTop,
                 )
             }
 

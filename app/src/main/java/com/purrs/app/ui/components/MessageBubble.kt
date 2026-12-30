@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -92,6 +93,7 @@ fun MessageRow(
     onSwipeReply: () -> Unit,
     onJumpToMessage: (String) -> Unit,
     onImageClick: () -> Unit,
+    onDrawOnTopDoodle: () -> Unit = {},
     onOpenVideoFullscreen: () -> Unit,
     onOpenDocument: () -> Unit,
     openingDocumentId: String? = null,
@@ -106,6 +108,8 @@ fun MessageRow(
     onResetC4: () -> Unit,
     onSubmitGmaAnswer: (String) -> Unit,
     onNextGmaPrompt: () -> Unit,
+    onQueensSolved: (Long) -> Unit,
+    onNewQueensBoard: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val haptic = LocalHapticFeedback.current
@@ -140,6 +144,7 @@ fun MessageRow(
     val isEmojiSticker = message.type == "sticker" && message.mediaKey == null && message.localMediaPath == null
     val isImageSticker = message.type == "sticker" && (message.mediaKey != null || message.localMediaPath != null)
     val isPhoto = message.type == "image" || message.type == "gif-mood"
+    val isDoodle = message.type == "doodle"
     val isVoice = message.type == "voice"
     val isVideo = message.type == "video"
     val isDocument = message.type == "file"
@@ -230,7 +235,7 @@ fun MessageRow(
                     .alpha(if (message.isOptimistic) 0.78f else 1f)
                     .combinedClickable(
                         onClick = {
-                            if (isPhoto || isImageSticker) onImageClick()
+                            if (isPhoto || isImageSticker || isDoodle) onImageClick()
                         },
                         onDoubleClick = onDoubleTap,
                         onLongClick = onLongPress,
@@ -302,6 +307,59 @@ fun MessageRow(
                                     .heightIn(min = 100.dp, max = 280.dp)
                                     .clip(RoundedCornerShape(12.dp)),
                             )
+                        }
+                    }
+
+                    isDoodle -> {
+                        Column(
+                            modifier = Modifier
+                                .clip(bubbleShape)
+                                .background(if (isOutgoing) colors.bubbleOut else colors.bubbleIn)
+                                .border(BorderStroke(1.dp, colors.border), bubbleShape)
+                                .padding(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            message.replyTo?.let { reply ->
+                                ReplyQuoteBlock(
+                                    reply = reply,
+                                    nicknames = nicknames,
+                                    onClick = { onJumpToMessage(reply.id) },
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                )
+                            }
+                            EncryptedAsyncMedia(
+                                message = message,
+                                contentDescription = "Doodle",
+                                contentScale = ContentScale.Fit,
+                                imageModifier = Modifier
+                                    .widthIn(min = 160.dp, max = 252.dp)
+                                    .heightIn(min = 110.dp, max = 220.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                            if (!message.isOptimistic) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onDrawOnTopDoodle)
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Brush,
+                                        contentDescription = "Draw on top",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Draw on top",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.textMuted,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -417,6 +475,8 @@ fun MessageRow(
                                 onResetC4 = onResetC4,
                                 onSubmitGmaAnswer = onSubmitGmaAnswer,
                                 onNextGmaPrompt = onNextGmaPrompt,
+                                onQueensSolved = onQueensSolved,
+                                onNewQueensBoard = onNewQueensBoard,
                             )
                         }
                     }

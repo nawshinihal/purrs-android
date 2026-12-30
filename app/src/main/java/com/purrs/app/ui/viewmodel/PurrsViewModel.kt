@@ -26,6 +26,7 @@ import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsApiClient
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.PurrsSocketEvent
+import com.purrs.app.data.QueensEngine
 import com.purrs.app.data.ReplySnapshot
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
@@ -1875,6 +1876,26 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sendDoodleBytes(bytes: ByteArray) {
+        try {
+            val session = activeSession ?: return
+            if (bytes.isEmpty()) return
+            if (!socketClient.isReadyForRoom) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room yet — reconnecting…")
+                return
+            }
+            sendBinaryMediaOptimistically(
+                type = "doodle",
+                plainBytes = bytes,
+                mimeType = "image/png",
+                extension = "png",
+            )
+        } catch (t: Throwable) {
+            showErrorToast(t.message ?: "Unable to send doodle")
+        }
+    }
+
     fun sendPendingPhoto() {
         sendPendingImage(asSticker = false, saveToStickers = false)
     }
@@ -2597,13 +2618,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val normalizedGame = when (gameType) {
-            "rps", "c4", "gma", "ttt" -> gameType
+            "rps", "c4", "gma", "queens", "ttt" -> gameType
             else -> "ttt"
         }
         val label = when (normalizedGame) {
             "rps" -> "Rock Paper Scissors"
             "c4" -> "Connect Four"
             "gma" -> "Guess My Answer"
+            "queens" -> "Queens"
             else -> "Tic-Tac-Toe"
         }
         val replySnapshot = _uiState.value.replyTarget
@@ -2614,6 +2636,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             if (prompts.isNotEmpty()) (0 until prompts.size).random() else 0
         } else {
             0
+        }
+
+        val initialQueensSeed = if (normalizedGame == "queens") {
+            System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits
+        } else {
+            1001L
         }
 
         val initialJson = when (normalizedGame) {
@@ -2627,6 +2655,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 .put("promptIdx", initialPromptIdx)
                 .put("round", 1)
                 .put("answers", JSONObject())
+            "queens" -> JSONObject()
+                .put("seed", initialQueensSeed)
+                .put("round", 1)
+                .put("times", JSONObject())
             else -> JSONObject()
                 .put("board", "_________")
                 .put("turn", session.activeSender)
@@ -2646,6 +2678,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 gmaPromptIdx = initialPromptIdx,
                 gmaRound = 1,
                 gmaAnswers = emptyMap(),
+                rawStateJson = initialJson.toString(),
+            )
+            "queens" -> GameStateData(
+                queensSeed = initialQueensSeed,
+                queensRound = 1,
+                queensTimes = emptyMap(),
                 rawStateJson = initialJson.toString(),
             )
             else -> GameStateData(
@@ -2942,6 +2980,51 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun recordQueensSolved(message: ChatMessage, elapsedMs: Long) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState ?: return
+            val safeMs = elapsedMs.coerceAtLeast(1000L)
+
+            val baseJson = runCatching {
+                st.rawStateJson?.let { JSONObject(it) }
+            }.getOrNull() ?: JSONObject()
+                .put("seed", st.queensSeed)
+                .put("round", st.queensRound)
+
+            val timesObj = baseJson.optJSONObject("times") ?: JSONObject()
+            timesObj.put(session.activeSender, safeMs)
+            baseJson.put("times", timesObj)
+
+            socketClient.emitGameUpdate(message.id, baseJson)
+
+            val formatted = QueensEngine.formatSolveTime(safeMs)
+            sendTextCaptionAfterMedia(session, "♛ Solved Queens #${st.queensRound} in $formatted!")
+        } catch (_: Throwable) {
+            showErrorToast("Unable to save Queens score")
+        }
+    }
+
+    fun newQueensBoard(message: ChatMessage) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState
+            val nextSeed = System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits
+            val nextRound = (st?.queensRound ?: 1) + 1
+            val nextState = JSONObject()
+                .put("seed", nextSeed)
+                .put("round", nextRound)
+                .put("times", JSONObject())
+
+            if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to start new board")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to start new Queens board")
+        }
+    }
+
     // ---------- Messenger-Style Nicknames (Strictly No Self-Edit) ----------
 
     fun updateNickname(
@@ -3153,10 +3236,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Gallery Full-Screen Photo Viewer & Save ----------
 
     fun openLightbox(message: ChatMessage) {
-        val isPhoto = message.type == "image" || message.type == "gif-mood"
+        val isPhoto = message.type == "image" || message.type == "gif-mood" || message.type == "doodle"
         if (isPhoto) {
             val allPhotos = _uiState.value.messages
-                .filter { (it.type == "image" || it.type == "gif-mood") && (it.mediaKey != null || it.localMediaPath != null) }
+                .filter {
+                    (it.type == "image" || it.type == "gif-mood" || it.type == "doodle") &&
+                        (it.mediaKey != null || it.localMediaPath != null)
+                }
             val items = allPhotos.map { m ->
                 LightboxMedia(
                     messageId = m.id,

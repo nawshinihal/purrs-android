@@ -28,7 +28,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,12 +42,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.GameStateData
 import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.QueensEngine
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun GameBubbleContent(
@@ -59,6 +66,8 @@ fun GameBubbleContent(
     onResetC4: () -> Unit,
     onSubmitGmaAnswer: (String) -> Unit,
     onNextGmaPrompt: () -> Unit,
+    onQueensSolved: (Long) -> Unit,
+    onNewQueensBoard: () -> Unit,
 ) {
     val state = message.gameState ?: GameStateData()
     when (message.game) {
@@ -85,6 +94,15 @@ fun GameBubbleContent(
             enabled = !message.isOptimistic,
             onLockAnswer = onSubmitGmaAnswer,
             onNextPrompt = onNextGmaPrompt,
+        )
+        "queens" -> QueensGameCard(
+            messageId = message.id,
+            state = state,
+            activeSender = activeSender,
+            nicknames = nicknames,
+            enabled = !message.isOptimistic,
+            onSolved = onQueensSolved,
+            onNewBoard = onNewQueensBoard,
         )
         else -> TttGameCard(
             state = state,
@@ -602,5 +620,333 @@ private fun GmaRevealLine(name: String, answer: String) {
             style = MaterialTheme.typography.bodySmall,
             color = colors.text,
         )
+    }
+}
+
+private data class QueensSnapshot(
+    val crowns: Set<Int>,
+    val manualX: Set<Int>,
+)
+
+/**
+ * Queens — 6x6 colored-region logic puzzle with shared seed race, Easy Mode auto-X,
+ * conflict highlighting, Undo, Clear, live timer, and New Board.
+ * Lazy-composed only when a "queens" game message is rendered.
+ */
+@Composable
+private fun QueensGameCard(
+    messageId: String,
+    state: GameStateData,
+    activeSender: String,
+    nicknames: Map<String, String>,
+    enabled: Boolean,
+    onSolved: (Long) -> Unit,
+    onNewBoard: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val board = remember(state.queensSeed) {
+        try {
+            QueensEngine.generateBoard(state.queensSeed)
+        } catch (_: Throwable) {
+            QueensEngine.fallbackBoard(state.queensSeed)
+        }
+    }
+    val n = board.size
+
+    var crowns by remember(messageId, state.queensSeed, state.queensRound) { mutableStateOf(emptySet<Int>()) }
+    var manualX by remember(messageId, state.queensSeed, state.queensRound) { mutableStateOf(emptySet<Int>()) }
+    val undoStack = remember(messageId, state.queensSeed, state.queensRound) {
+        mutableStateListOf<QueensSnapshot>()
+    }
+    var easyMode by remember(messageId) { mutableStateOf(true) }
+    var startedAtMs by remember(messageId, state.queensSeed, state.queensRound) { mutableLongStateOf(0L) }
+    var elapsedMs by remember(messageId, state.queensSeed, state.queensRound) { mutableLongStateOf(0L) }
+    var solvedLocally by remember(messageId, state.queensSeed, state.queensRound) { mutableStateOf(false) }
+
+    val myRecordedTime = state.queensTimes[activeSender]
+    val isFinished = solvedLocally || (myRecordedTime != null && myRecordedTime > 0L)
+
+    // Tick timer once player makes first move until solved
+    LaunchedEffect(startedAtMs, isFinished) {
+        if (startedAtMs <= 0L || isFinished) return@LaunchedEffect
+        while (isActive && !isFinished) {
+            elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+            delay(250L)
+        }
+    }
+
+    val autoExcluded = remember(board, crowns, easyMode) {
+        if (easyMode) {
+            try {
+                QueensEngine.computeAutoExcluded(board, crowns)
+            } catch (_: Throwable) {
+                emptySet()
+            }
+        } else {
+            emptySet()
+        }
+    }
+    val conflicts = remember(board, crowns) {
+        try {
+            QueensEngine.computeConflicts(board, crowns)
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    // Soft/muted colored-region palette tailored to Light and Dark mode
+    val regionColors = remember(colors.isDark) {
+        if (colors.isDark) {
+            listOf(
+                Color(0xFF2B3B33), // muted sage
+                Color(0xFF3E2D33), // dusty rose
+                Color(0xFF3C3526), // warm ochre
+                Color(0xFF293544), // slate blue
+                Color(0xFF342E44), // soft lavender
+                Color(0xFF3F3128), // warm clay
+                Color(0xFF293B3D), // muted teal
+            )
+        } else {
+            listOf(
+                Color(0xFFDCEAE0), // soft sage
+                Color(0xFFF3DFE4), // dusty rose
+                Color(0xFFF4EAD2), // soft sand/amber
+                Color(0xFFDCE6F2), // muted slate blue
+                Color(0xFFE7E1F4), // soft lavender
+                Color(0xFFF2E2D5), // warm peach/clay
+                Color(0xFFD9ECEC), // soft mist teal
+            )
+        }
+    }
+
+    fun pushUndo() {
+        if (undoStack.size >= 60) undoStack.removeAt(0)
+        undoStack.add(QueensSnapshot(crowns = crowns, manualX = manualX))
+    }
+
+    fun handleTapCell(idx: Int) {
+        try {
+            if (!enabled || isFinished) return
+            if (startedAtMs == 0L) {
+                startedAtMs = System.currentTimeMillis()
+            }
+            pushUndo()
+
+            val isCrown = idx in crowns
+            val isManualX = idx in manualX
+            val isAutoX = idx in autoExcluded
+
+            // Tap cycle: Empty -> X (manual) -> Crown -> Empty
+            // If Easy Mode auto-X is shown on a cell: tapping cycles Auto-X -> Crown -> Empty
+            when {
+                isCrown -> {
+                    crowns = crowns - idx
+                }
+
+                isManualX -> {
+                    manualX = manualX - idx
+                    crowns = crowns + idx
+                }
+
+                isAutoX -> {
+                    crowns = crowns + idx
+                }
+
+                else -> {
+                    manualX = manualX + idx
+                }
+            }
+
+            if (QueensEngine.isSolved(board, crowns)) {
+                val finalMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1000L)
+                elapsedMs = finalMs
+                solvedLocally = true
+                onSolved(finalMs)
+            }
+        } catch (_: Throwable) {
+            // Keep UI stable if board interaction fails unexpectedly
+        }
+    }
+
+    val displayTimeMs = myRecordedTime ?: elapsedMs
+
+    Column(
+        modifier = Modifier.widthIn(min = 240.dp, max = 264.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Queens #${state.queensRound}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
+            )
+            Text(
+                text = if (isFinished) {
+                    "Solved · ${QueensEngine.formatSolveTime(displayTimeMs)}"
+                } else {
+                    QueensEngine.formatSolveTime(displayTimeMs)
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum",
+                    fontWeight = if (isFinished) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (isFinished) colors.accent else colors.textMuted,
+            )
+        }
+
+        // Easy Mode toggle + Undo + Clear bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val easyShape = RoundedCornerShape(6.dp)
+            Box(
+                modifier = Modifier
+                    .clip(easyShape)
+                    .background(if (easyMode) colors.iconActiveBg else colors.surface)
+                    .border(
+                        width = 1.dp,
+                        color = if (easyMode) colors.accent else colors.border,
+                        shape = easyShape,
+                    )
+                    .clickable(enabled = !isFinished) { easyMode = !easyMode }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = if (easyMode) "Auto-X: On" else "Auto-X: Off",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (easyMode) colors.accent else colors.textMuted,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Undo",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (undoStack.isNotEmpty() && !isFinished) colors.text else colors.textMuted.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .clickable(enabled = undoStack.isNotEmpty() && !isFinished) {
+                            if (undoStack.isNotEmpty()) {
+                                val prev = undoStack.removeAt(undoStack.lastIndex)
+                                crowns = prev.crowns
+                                manualX = prev.manualX
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+                Text(
+                    text = "Clear",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = if ((crowns.isNotEmpty() || manualX.isNotEmpty()) && !isFinished) colors.text else colors.textMuted.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .clickable(enabled = (crowns.isNotEmpty() || manualX.isNotEmpty()) && !isFinished) {
+                            pushUndo()
+                            crowns = emptySet()
+                            manualX = emptySet()
+                        }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        // 6x6 colored-region grid
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp)),
+        ) {
+            for (r in 0 until n) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    for (c in 0 until n) {
+                        val idx = r * n + c
+                        val regId = board.regions.getOrElse(idx) { 0 }.coerceAtLeast(0)
+                        val bgColor = regionColors[regId % regionColors.size]
+                        val isCrown = idx in crowns
+                        val isConflict = idx in conflicts
+                        val isManualX = idx in manualX
+                        val isAutoX = idx in autoExcluded
+
+                        val cellBg = if (isConflict) {
+                            colors.error.copy(alpha = if (colors.isDark) 0.42f else 0.28f)
+                        } else {
+                            bgColor
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                                .background(cellBg)
+                                .border(
+                                    width = if (isConflict) 1.5.dp else 0.5.dp,
+                                    color = if (isConflict) colors.error else colors.borderStrong.copy(alpha = 0.55f),
+                                )
+                                .clickable(enabled = enabled && !isFinished) {
+                                    handleTapCell(idx)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                isCrown -> Text(
+                                    text = "♛",
+                                    fontSize = 18.sp,
+                                    color = if (isConflict) colors.error else colors.text,
+                                    textAlign = TextAlign.Center,
+                                )
+
+                                isManualX -> Text(
+                                    text = "×",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.text.copy(alpha = 0.78f),
+                                )
+
+                                isAutoX -> Text(
+                                    text = "×",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    color = colors.textMuted.copy(alpha = 0.45f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Conflict hint or race scoreboard
+        if (conflicts.isNotEmpty()) {
+            Text(
+                text = "Conflict: crowns cannot share a row, column, color, or touch.",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = colors.error,
+            )
+        } else if (state.queensTimes.isNotEmpty()) {
+            val boardLine = state.queensTimes.entries
+                .sortedBy { it.value }
+                .joinToString(" · ") { (who, ms) ->
+                    "${PurrsConstants.displayName(who, nicknames)}: ${QueensEngine.formatSolveTime(ms)}"
+                }
+            Text(
+                text = boardLine,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = colors.textMuted,
+            )
+        }
+
+        if (enabled) {
+            FlatChipButton(
+                label = "New Board",
+                primary = false,
+                onClick = onNewBoard,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

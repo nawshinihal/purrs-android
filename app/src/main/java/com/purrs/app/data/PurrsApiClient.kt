@@ -664,6 +664,35 @@ class PurrsApiClient(
                 }
             }
 
+            if (gameType == "queens") {
+                return try {
+                    val seed = if (rawState.isNull("seed")) 1001L else rawState.optLong("seed", 1001L)
+                    val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    val timesObj = rawState.optJSONObject("times")
+                    val times = mutableMapOf<String, Long>()
+                    if (timesObj != null) {
+                        val it = timesObj.keys()
+                        while (it.hasNext()) {
+                            try {
+                                val sender = it.next()
+                                val ms = timesObj.optLong(sender, 0L)
+                                if (ms > 0L) times[sender] = ms
+                            } catch (_: Throwable) {
+                                // Skip malformed entry safely
+                            }
+                        }
+                    }
+                    GameStateData(
+                        queensSeed = seed,
+                        queensRound = round,
+                        queensTimes = times,
+                        rawStateJson = rawState.toString(),
+                    )
+                } catch (_: Throwable) {
+                    GameStateData()
+                }
+            }
+
             val boardRaw = rawState.optNonNullString("board")
             val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
             val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"

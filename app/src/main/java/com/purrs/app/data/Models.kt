@@ -23,6 +23,10 @@ data class GameStateData(
     val gmaPromptIdx: Int = 0,
     val gmaRound: Int = 1,
     val gmaAnswers: Map<String, String> = emptyMap(),
+    // Queens shared puzzle race
+    val queensSeed: Long = 1001L,
+    val queensRound: Int = 1,
+    val queensTimes: Map<String, Long> = emptyMap(), // sender -> solveTimeMs
     val rawStateJson: String? = null,
 )
 
@@ -311,6 +315,7 @@ object PurrsConstants {
 
     fun messagePreviewLabel(msg: ChatMessage): String = when (msg.type) {
         "image" -> if (msg.mimeType == "image/gif") "[GIF]" else "[Image]"
+        "doodle" -> "[Doodle]"
         "gif-mood" -> "[GIF]"
         "sticker" -> "[Sticker]"
         "voice" -> "[Voice note]"
@@ -320,6 +325,7 @@ object PurrsConstants {
             "rps" -> "[Rock Paper Scissors]"
             "c4" -> "[Connect Four]"
             "gma" -> "[Guess My Answer]"
+            "queens" -> "[Queens]"
             else -> "[Tic-Tac-Toe]"
         }
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)
