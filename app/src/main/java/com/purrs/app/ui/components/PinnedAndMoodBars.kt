@@ -182,12 +182,23 @@ fun ExpandableMoodBar(
     activeSender: String,
     myMood: String,
     otherMood: String,
+    allMoods: Map<String, String> = emptyMap(),
+    isGroupRoom: Boolean = false,
     onSelectMood: (String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     var expanded by remember { mutableStateOf(false) }
     val myInitial = PurrsConstants.senderInitial(activeSender)
-    val otherInitial = PurrsConstants.senderInitial(PurrsConstants.otherSender(activeSender))
+    val otherSenderKey = PurrsConstants.otherSender(activeSender)
+    val otherInitial = if (otherSenderKey.isNotEmpty()) {
+        PurrsConstants.senderInitial(otherSenderKey)
+    } else {
+        val firstOther = allMoods.keys.firstOrNull { it != activeSender }
+        if (firstOther != null) PurrsConstants.senderInitial(firstOther) else "Partner"
+    }
+    val otherMemberMoods = remember(allMoods, activeSender) {
+        allMoods.entries.filter { it.key != activeSender && it.value.isNotBlank() }
+    }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(160),
@@ -241,10 +252,22 @@ fun ExpandableMoodBar(
                     color = colors.textMuted,
                 )
 
+                val othersMoodSummary = if (isGroupRoom) {
+                    if (otherMemberMoods.isEmpty()) {
+                        "No moods yet"
+                    } else {
+                        otherMemberMoods.joinToString(" · ") { (k, v) ->
+                            "${PurrsConstants.senderInitial(k)}: $v"
+                        }
+                    }
+                } else {
+                    if (otherMood.isNotEmpty()) "$otherInitial: $otherMood" else "$otherInitial: —"
+                }
+
                 Text(
-                    text = if (otherMood.isNotEmpty()) "$otherInitial: $otherMood" else "$otherInitial: —",
+                    text = othersMoodSummary,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = if (otherMood.isNotEmpty()) colors.text else colors.textMuted,
+                    color = if (otherMood.isNotEmpty() || otherMemberMoods.isNotEmpty()) colors.text else colors.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

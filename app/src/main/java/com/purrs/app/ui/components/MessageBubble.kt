@@ -83,6 +83,7 @@ fun MessageRow(
     showMeta: Boolean,
     isSeen: Boolean,
     isHighlighted: Boolean,
+    showSenderName: Boolean = false,
     compactMode: Boolean,
     voicePlayback: VoicePlaybackState,
     onLongPress: () -> Unit,
@@ -202,6 +203,16 @@ fun MessageRow(
                 .offset { IntOffset(animatedOffsetX.roundToInt(), 0) },
             horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
         ) {
+            if (showSenderName && !isOutgoing && !isGroupedWithPrev) {
+                Text(
+                    text = PurrsConstants.senderInitial(message.sender),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.accent,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .widthIn(max = 292.dp)

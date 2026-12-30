@@ -59,6 +59,7 @@ fun ComposerBar(
     isProcessingImage: Boolean,
     isRecordingVoice: Boolean,
     recordingElapsedSec: Int,
+    isComfortMode: Boolean = false,
     onDraftChanged: (String) -> Unit,
     onSendText: () -> Unit,
     onClearReply: () -> Unit,
@@ -137,21 +138,25 @@ fun ComposerBar(
                 onSend = onSendVoiceRecord,
             )
         } else {
+            val actionBtnSize = if (isComfortMode) 44.dp else 38.dp
+            val actionIconSize = if (isComfortMode) 24.dp else 21.dp
+            val inputMinHeight = if (isComfortMode) 46.dp else 40.dp
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = if (isComfortMode) 10.dp else 8.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp, max = 120.dp)
+                        .heightIn(min = inputMinHeight, max = 130.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(colors.bg)
                         .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 12.dp, vertical = if (isComfortMode) 11.dp else 9.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (draftText.isEmpty()) {
@@ -174,39 +179,39 @@ fun ComposerBar(
                 // Voice note mic button
                 IconButton(
                     onClick = onStartVoiceRecord,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(actionBtnSize),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Mic,
                         contentDescription = "Record voice note",
                         tint = colors.textMuted,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(actionIconSize),
                     )
                 }
 
                 // Image / Sticker photo picker
                 IconButton(
                     onClick = onPickImage,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(actionBtnSize),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Image,
                         contentDescription = "Pick image or sticker",
                         tint = colors.textMuted,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(actionIconSize),
                     )
                 }
 
                 // Emoji & Stickers drawer
                 IconButton(
                     onClick = onOpenEmojiStickerSheet,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(actionBtnSize),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SentimentSatisfiedAlt,
                         contentDescription = "Emojis and stickers",
                         tint = colors.textMuted,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(actionIconSize),
                     )
                 }
 
@@ -214,7 +219,7 @@ fun ComposerBar(
                 val canSend = !isProcessingImage && (draftText.isNotBlank() || pendingImageUri != null)
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(actionBtnSize)
                         .clip(CircleShape)
                         .background(if (canSend) colors.accent else colors.border)
                         .clickable(enabled = canSend) {
@@ -230,7 +235,7 @@ fun ComposerBar(
                         imageVector = Icons.Rounded.ArrowUpward,
                         contentDescription = "Send",
                         tint = if (canSend) colors.accentFg else colors.textMuted,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(if (isComfortMode) 22.dp else 19.dp),
                     )
                 }
             }

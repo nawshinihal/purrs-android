@@ -88,9 +88,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.ui.components.ComposerBar
@@ -188,9 +190,13 @@ fun ChatScreen(
     onReconnectAndSync: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
+    onSelectExperienceMode: (ExperienceMode) -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
+    onSetLargeText: (Boolean) -> Unit,
+    onSwitchRoom: (SavedRoom) -> Unit,
+    onJoinAnotherRoom: () -> Unit,
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
     onShowToast: (String) -> Unit,
@@ -350,6 +356,10 @@ fun ChatScreen(
                 isConnected = state.isConnected,
                 otherOnline = state.otherOnline,
                 otherPresenceLastSeen = state.otherPresenceLastSeen,
+                isGroupRoom = state.isGroupRoom,
+                onlineMembers = state.onlineMembers,
+                knownMemberCount = state.knownMembers.size,
+                isComfortMode = state.preferences.isComfortMode,
                 onStatusDotClick = onReconnectAndSync,
                 onGamesClick = { showGamesSheet = true },
                 onPurrClick = onSendPurr,
@@ -364,11 +374,13 @@ fun ChatScreen(
                 onUnpin = { pin -> onUnpinNote(pin.id) },
             )
 
-            // Slim expandable mood bar showing both users' current moods
+            // Slim expandable mood bar showing both users' (or group members') current moods
             ExpandableMoodBar(
                 activeSender = state.activeSender,
                 myMood = state.myMood,
                 otherMood = state.otherMood,
+                allMoods = state.allMoods,
+                isGroupRoom = state.isGroupRoom,
                 onSelectMood = onUpdateMood,
             )
 
@@ -460,6 +472,7 @@ fun ChatScreen(
                                         showMeta = entry.showMeta,
                                         isSeen = isSeen,
                                         isHighlighted = highlightedMessageId == msg.id,
+                                        showSenderName = state.isGroupRoom,
                                         compactMode = state.preferences.compactMode,
                                         voicePlayback = voicePlayback,
                                         onLongPress = {
@@ -507,7 +520,10 @@ fun ChatScreen(
 
         // Real-time typing indicator
         AnimatedVisibility(visible = state.otherIsTyping) {
-            TypingIndicatorRow()
+            TypingIndicatorRow(
+                typingMembers = state.typingMembers,
+                isGroupRoom = state.isGroupRoom,
+            )
         }
 
         // Bottom composer bar
@@ -519,6 +535,7 @@ fun ChatScreen(
             isProcessingImage = state.isProcessingImage,
             isRecordingVoice = state.isRecordingVoice,
             recordingElapsedSec = state.recordingElapsedSec,
+            isComfortMode = state.preferences.isComfortMode,
             onDraftChanged = onDraftChanged,
             onSendText = onSendText,
             onClearReply = onClearReply,
@@ -596,11 +613,13 @@ fun ChatScreen(
         )
     }
 
-    // Appearance & Security Settings Dialog
+    // Appearance, Mode, Rooms & Security Settings Dialog
     if (showSettings) {
         SettingsDialog(
             preferences = state.preferences,
             activeSender = state.activeSender,
+            activeRoomHash = state.activeRoomHash,
+            savedRooms = state.savedRooms,
             serverRoomId = state.serverRoomId,
             roomHashPrefix = state.roomHashPrefix,
             codeLength = state.codeLength,
@@ -609,9 +628,13 @@ fun ChatScreen(
             lastSyncError = state.lastSyncError,
             updateState = state.updateState,
             onDismiss = { showSettings = false },
+            onSelectExperienceMode = onSelectExperienceMode,
             onSetDarkMode = onSetDarkMode,
             onSetAccent = onSetAccent,
             onSetCompactMode = onSetCompactMode,
+            onSetLargeText = onSetLargeText,
+            onSwitchRoom = onSwitchRoom,
+            onJoinAnotherRoom = onJoinAnotherRoom,
             onReconnectAndSync = onReconnectAndSync,
             onCheckForUpdates = onCheckForUpdates,
             onShowToast = onShowToast,
@@ -755,6 +778,10 @@ private fun ChatHeader(
     isConnected: Boolean,
     otherOnline: Boolean,
     otherPresenceLastSeen: Long,
+    isGroupRoom: Boolean,
+    onlineMembers: List<String>,
+    knownMemberCount: Int,
+    isComfortMode: Boolean,
     onStatusDotClick: () -> Unit,
     onGamesClick: () -> Unit,
     onPurrClick: () -> Unit,
@@ -762,12 +789,32 @@ private fun ChatHeader(
     onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val otherInitial = PurrsConstants.senderInitial(PurrsConstants.otherSender(activeSender))
-    val presenceText = if (otherOnline) {
-        "$otherInitial online"
-    } else {
-        formatRelativeLastSeen(otherPresenceLastSeen, otherInitial)
+    val otherOnlineMembers = remember(onlineMembers, activeSender) {
+        onlineMembers.filter { it != activeSender }.map { PurrsConstants.senderInitial(it) }
     }
+    val hasOtherOnline = if (isGroupRoom) otherOnlineMembers.isNotEmpty() else otherOnline
+    val presenceText = if (isGroupRoom) {
+        when {
+            otherOnlineMembers.isEmpty() -> "$knownMemberCount members"
+            otherOnlineMembers.size <= 2 -> "${otherOnlineMembers.joinToString(", ")} online"
+            else -> "${otherOnlineMembers.take(2).joinToString(", ")} +${otherOnlineMembers.size - 2} online"
+        }
+    } else {
+        val otherKey = PurrsConstants.otherSender(activeSender)
+        val otherInitial = if (otherKey.isNotEmpty()) {
+            PurrsConstants.senderInitial(otherKey)
+        } else {
+            otherOnlineMembers.firstOrNull() ?: "Online"
+        }
+        if (otherOnline) {
+            if (otherInitial == "Online") "Online" else "$otherInitial online"
+        } else {
+            formatRelativeLastSeen(otherPresenceLastSeen, if (otherInitial == "Online") "Last seen" else otherInitial)
+        }
+    }
+    val headerHeight = if (isComfortMode) 60.dp else 54.dp
+    val headerIconBtnSize = if (isComfortMode) 42.dp else 34.dp
+    val headerIconSize = if (isComfortMode) 22.dp else 18.dp
 
     Column(
         modifier = Modifier
@@ -778,7 +825,7 @@ private fun ChatHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(headerHeight)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -786,23 +833,31 @@ private fun ChatHeader(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 var lastPurrsTapAt by remember { mutableLongStateOf(0L) }
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastPurrsTapAt < 500L) {
-                                lastPurrsTapAt = 0L
-                                onPanicExit()
+                        .then(
+                            if (isComfortMode) {
+                                // Double-tap panic exit intentionally disabled in Comfort mode
+                                Modifier
                             } else {
-                                lastPurrsTapAt = now
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastPurrsTapAt < 500L) {
+                                        lastPurrsTapAt = 0L
+                                        onPanicExit()
+                                    } else {
+                                        lastPurrsTapAt = now
+                                    }
+                                }
                             }
-                        }
+                        )
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -826,30 +881,31 @@ private fun ChatHeader(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (otherOnline) colors.statusOnline else colors.statusOffline),
+                            .background(if (hasOtherOnline) colors.statusOnline else colors.statusOffline),
                     )
                     Text(
                         text = presenceText,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textMuted,
+                        maxLines = 1,
                     )
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(if (isComfortMode) 32.dp else 26.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onStatusDotClick),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(if (isComfortMode) 10.dp else 8.dp)
                             .clip(CircleShape)
                             .background(if (isConnected) colors.statusOnline else colors.statusOffline),
                     )
@@ -857,37 +913,37 @@ private fun ChatHeader(
 
                 IconButton(
                     onClick = onGamesClick,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(headerIconBtnSize),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SportsEsports,
                         contentDescription = "Mini games",
                         tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(headerIconSize),
                     )
                 }
 
                 IconButton(
                     onClick = onPurrClick,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(headerIconBtnSize),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Pets,
                         contentDescription = "Send a purr",
                         tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(headerIconSize),
                     )
                 }
 
                 IconButton(
                     onClick = onSettingsClick,
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(headerIconBtnSize),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
                         tint = colors.textMuted,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(headerIconSize),
                     )
                 }
             }
@@ -897,8 +953,20 @@ private fun ChatHeader(
 }
 
 @Composable
-private fun TypingIndicatorRow() {
+private fun TypingIndicatorRow(
+    typingMembers: Set<String>,
+    isGroupRoom: Boolean,
+) {
     val colors = PurrsThemeTokens.colors
+    val typingLabel = remember(typingMembers, isGroupRoom) {
+        if (!isGroupRoom || typingMembers.isEmpty()) {
+            "Typing"
+        } else {
+            val names = typingMembers.map { PurrsConstants.senderInitial(it) }
+            if (names.size == 1) "${names[0]} is typing"
+            else "${names.take(2).joinToString(", ")} are typing"
+        }
+    }
     val infiniteTransition = rememberInfiniteTransition(label = "typing")
     val dot1 by infiniteTransition.animateFloat(
         initialValue = 0.25f,
@@ -927,7 +995,7 @@ private fun TypingIndicatorRow() {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(
-            text = "Typing",
+            text = typingLabel,
             style = MaterialTheme.typography.labelSmall,
             color = colors.textMuted,
         )

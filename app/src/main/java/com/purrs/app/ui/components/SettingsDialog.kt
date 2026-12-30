@@ -28,12 +28,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.purrs.app.BuildConfig
+import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.update.UpdateState
@@ -42,6 +46,8 @@ import com.purrs.app.update.UpdateState
 fun SettingsDialog(
     preferences: UserPreferences,
     activeSender: String,
+    activeRoomHash: String,
+    savedRooms: List<SavedRoom>,
     serverRoomId: String,
     roomHashPrefix: String,
     codeLength: Int,
@@ -50,9 +56,13 @@ fun SettingsDialog(
     lastSyncError: String?,
     updateState: UpdateState,
     onDismiss: () -> Unit,
+    onSelectExperienceMode: (ExperienceMode) -> Unit,
     onSetDarkMode: (Boolean) -> Unit,
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
+    onSetLargeText: (Boolean) -> Unit,
+    onSwitchRoom: (SavedRoom) -> Unit,
+    onJoinAnotherRoom: () -> Unit,
     onReconnectAndSync: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onShowToast: (String) -> Unit,
@@ -74,10 +84,52 @@ fun SettingsDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Appearance",
+                text = "Experience & Appearance",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.textMuted,
             )
+
+            // Experience Mode toggle: Classic (Young) | Comfort (Old)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = "Mode", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlatChipButton(
+                        label = "Classic",
+                        primary = !preferences.isComfortMode,
+                        onClick = { onSelectExperienceMode(ExperienceMode.CLASSIC) },
+                    )
+                    FlatChipButton(
+                        label = "Comfort",
+                        primary = preferences.isComfortMode,
+                        onClick = { onSelectExperienceMode(ExperienceMode.COMFORT) },
+                    )
+                }
+            }
+
+            // Text Size toggle: Normal | Large (especially helpful in Comfort mode: 16.5sp vs 18.5sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = "Text Size", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlatChipButton(
+                        label = "Normal",
+                        primary = !preferences.largeText,
+                        onClick = { onSetLargeText(false) },
+                    )
+                    FlatChipButton(
+                        label = "Large",
+                        primary = preferences.largeText,
+                        onClick = { onSetLargeText(true) },
+                    )
+                }
+            }
 
             // Light / Dark toggle
             Row(
@@ -151,6 +203,73 @@ fun SettingsDialog(
                     )
                 }
             }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+            // Discreet Device-Local Room Switcher (never reveals rooms not unlocked on this device)
+            Text(
+                text = "Rooms (This Device)",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textMuted,
+            )
+
+            if (savedRooms.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    savedRooms.forEach { room ->
+                        val isActive = room.roomHash == activeRoomHash
+                        val roomLabel = if (room.isLegacyRoom) {
+                            "Room 1 · ${PurrsConstants.senderInitial(room.sender)}"
+                        } else {
+                            "Room #${room.roomHash.take(6)} · ${PurrsConstants.senderInitial(room.sender)}"
+                        }
+                        val shape = RoundedCornerShape(8.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(if (isActive) colors.iconActiveBg else colors.surfaceSubtle)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isActive) colors.accent else colors.border,
+                                    shape = shape,
+                                )
+                                .clickable(enabled = !isActive) {
+                                    onDismiss()
+                                    onSwitchRoom(room)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = roomLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (isActive) "Active" else "Switch",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isActive) colors.accent else colors.textMuted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            FlatChipButton(
+                label = "+ Join Another Room",
+                primary = false,
+                onClick = {
+                    onDismiss()
+                    onJoinAnotherRoom()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             HorizontalDivider(thickness = 1.dp, color = colors.border)
 
@@ -287,24 +406,32 @@ fun SettingsDialog(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.error.copy(alpha = 0.10f))
-                    .border(BorderStroke(1.dp, colors.error), RoundedCornerShape(8.dp))
-                    .clickable {
-                        onDismiss()
-                        onPanicExit()
-                    }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+            if (preferences.isComfortMode) {
                 Text(
-                    text = "Panic Exit (Wipe & Close)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.error,
+                    text = "Double-tap \"Purrs\" panic exit is disabled in Comfort mode to prevent accidental lockouts.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.error.copy(alpha = 0.10f))
+                        .border(BorderStroke(1.dp, colors.error), RoundedCornerShape(8.dp))
+                        .clickable {
+                            onDismiss()
+                            onPanicExit()
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Panic Exit (Wipe & Close)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.error,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(2.dp))

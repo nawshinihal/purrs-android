@@ -13,10 +13,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.PurrsAccent
 
 /**
- * Exact minimalist Purrs color tokens extracted from styles.css.
+ * Exact minimalist Purrs color tokens extracted from styles.css,
+ * plus warm soft Comfort Light palette for Comfort (Old) mode.
  * Flat surfaces, hairline borders, no gradients or heavy shadows.
  */
 @Immutable
@@ -82,6 +84,45 @@ private fun lightPurrsColors(accent: PurrsAccent): PurrsColors {
     )
 }
 
+/**
+ * Comfort (Old) mode warm soft light palette:
+ * Gentle cream/off-white background, crisp high-contrast dark text, soft warm bubbles.
+ */
+private fun comfortLightPurrsColors(accent: PurrsAccent): PurrsColors {
+    val (bubbleOut, accentColor, iconActive) = when (accent) {
+        PurrsAccent.SLATE -> Triple(Color(0xFFECE6DA), Color(0xFF38352F), Color(0xFFF1ECE1))
+        PurrsAccent.SAGE -> Triple(Color(0xFFE0ECE3), Color(0xFF3F614A), Color(0xFFE6F0E8))
+        PurrsAccent.ROSE -> Triple(Color(0xFFF2E2E6), Color(0xFF774B55), Color(0xFFF4E6E9))
+        PurrsAccent.LAVENDER -> Triple(Color(0xFFE9E4F4), Color(0xFF594F73), Color(0xFFECE7F5))
+    }
+    return PurrsColors(
+        bg = Color(0xFFFAF7F0),
+        surface = Color(0xFFFFFFFF),
+        surfaceSubtle = Color(0xFFF6F2E9),
+        border = Color(0xFFE1DACD),
+        borderStrong = Color(0xFFC8BFB0),
+        text = Color(0xFF1C1B18),
+        textMuted = Color(0xFF5E5A52),
+        placeholder = Color(0xFF8F897F),
+        bubbleOut = bubbleOut,
+        bubbleIn = Color(0xFFFFFFFF),
+        accent = accentColor,
+        accentFg = Color(0xFFFFFFFF),
+        iconActiveBg = iconActive,
+        quoteBg = Color(0x0E1C1B18),
+        quoteBorder = Color(0xFF9F988B),
+        quoteSender = Color(0xFF4F4B44),
+        statusSent = Color(0xFF777268),
+        statusSeen = Color(0xFF4E4A42),
+        statusOffline = Color(0xFFA8A297),
+        statusOnline = Color(0xFF1FA650),
+        toastBg = Color(0xFF2B2925),
+        toastFg = Color(0xFFFAF7F0),
+        error = Color(0xFF9E3B33),
+        isDark = false,
+    )
+}
+
 private fun darkPurrsColors(accent: PurrsAccent): PurrsColors {
     val (bubbleOut, accentColor, iconActive) = when (accent) {
         PurrsAccent.SLATE -> Triple(Color(0xFF2D2B27), Color(0xFFD8D4CB), Color(0xFF2A2926))
@@ -119,53 +160,102 @@ private fun darkPurrsColors(accent: PurrsAccent): PurrsColors {
 
 val LocalPurrsColors = staticCompositionLocalOf { lightPurrsColors(PurrsAccent.SLATE) }
 
-private val PurrsTypography = Typography(
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 17.sp,
-        lineHeight = 22.sp,
-        letterSpacing = (-0.1).sp,
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.5.sp,
-        lineHeight = 22.sp,
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.5.sp,
-        lineHeight = 20.sp,
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-    ),
-)
+private fun buildPurrsTypography(
+    experienceMode: ExperienceMode,
+    largeText: Boolean,
+): Typography {
+    val isComfort = experienceMode == ExperienceMode.COMFORT
+    val (titleSize, titleLine) = when {
+        isComfort && largeText -> 21.sp to 27.sp
+        isComfort -> 19.sp to 25.sp
+        largeText -> 19.sp to 25.sp
+        else -> 17.sp to 22.sp
+    }
+    val (bodyLargeSize, bodyLargeLine) = when {
+        isComfort && largeText -> 18.5.sp to 26.sp
+        isComfort -> 16.5.sp to 23.5.sp
+        largeText -> 17.5.sp to 25.sp
+        else -> 15.5.sp to 22.sp
+    }
+    val (bodyMediumSize, bodyMediumLine) = when {
+        isComfort && largeText -> 17.5.sp to 24.sp
+        isComfort -> 16.sp to 22.sp
+        largeText -> 16.sp to 22.sp
+        else -> 14.5.sp to 20.sp
+    }
+    val (bodySmallSize, bodySmallLine) = when {
+        isComfort && largeText -> 15.sp to 20.sp
+        isComfort -> 13.5.sp to 18.5.sp
+        largeText -> 13.5.sp to 18.5.sp
+        else -> 12.sp to 16.sp
+    }
+    val (labelMediumSize, labelMediumLine) = when {
+        isComfort && largeText -> 14.5.sp to 19.sp
+        isComfort -> 13.5.sp to 18.sp
+        largeText -> 13.5.sp to 18.sp
+        else -> 12.sp to 16.sp
+    }
+    val (labelSmallSize, labelSmallLine) = when {
+        isComfort && largeText -> 13.sp to 17.sp
+        isComfort -> 12.sp to 15.5.sp
+        largeText -> 12.sp to 15.5.sp
+        else -> 11.sp to 14.sp
+    }
+
+    return Typography(
+        titleMedium = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = titleSize,
+            lineHeight = titleLine,
+            letterSpacing = (-0.1).sp,
+        ),
+        bodyLarge = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Normal,
+            fontSize = bodyLargeSize,
+            lineHeight = bodyLargeLine,
+        ),
+        bodyMedium = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Normal,
+            fontSize = bodyMediumSize,
+            lineHeight = bodyMediumLine,
+        ),
+        bodySmall = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Normal,
+            fontSize = bodySmallSize,
+            lineHeight = bodySmallLine,
+        ),
+        labelMedium = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Medium,
+            fontSize = labelMediumSize,
+            lineHeight = labelMediumLine,
+        ),
+        labelSmall = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Medium,
+            fontSize = labelSmallSize,
+            lineHeight = labelSmallLine,
+        ),
+    )
+}
 
 @Composable
 fun PurrsTheme(
     darkMode: Boolean = false,
     accent: PurrsAccent = PurrsAccent.SLATE,
+    experienceMode: ExperienceMode = ExperienceMode.CLASSIC,
+    largeText: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val colors = if (darkMode) darkPurrsColors(accent) else lightPurrsColors(accent)
+    val colors = when {
+        darkMode -> darkPurrsColors(accent)
+        experienceMode == ExperienceMode.COMFORT -> comfortLightPurrsColors(accent)
+        else -> lightPurrsColors(accent)
+    }
 
     val m3Scheme = if (darkMode) {
         darkColorScheme(
@@ -197,10 +287,12 @@ fun PurrsTheme(
         )
     }
 
+    val typography = buildPurrsTypography(experienceMode = experienceMode, largeText = largeText)
+
     CompositionLocalProvider(LocalPurrsColors provides colors) {
         MaterialTheme(
             colorScheme = m3Scheme,
-            typography = PurrsTypography,
+            typography = typography,
             content = content,
         )
     }

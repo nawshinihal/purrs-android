@@ -26,6 +26,7 @@ sealed interface PurrsSocketEvent {
     data class JoinedRoom(
         val roomId: String,
         val online: Map<String, Boolean>,
+        val onlineMembers: List<String>,
         val lastSeen: Map<String, Long>,
     ) : PurrsSocketEvent
     data class JoinFailed(
@@ -36,6 +37,7 @@ sealed interface PurrsSocketEvent {
     data class ProtocolError(val message: String) : PurrsSocketEvent
     data class PresenceUpdate(
         val online: Map<String, Boolean>,
+        val onlineMembers: List<String>,
         val lastSeen: Map<String, Long>,
     ) : PurrsSocketEvent
     data class Typing(val sender: String, val isTyping: Boolean) : PurrsSocketEvent
@@ -144,9 +146,11 @@ class PurrsSocketClient(
 
         s.on("presence_update") { args ->
             val obj = args.firstJsonObject() ?: return@on
+            val onlineMap = parseOnlineMap(obj.optJSONObject("online"))
             _events.tryEmit(
                 PurrsSocketEvent.PresenceUpdate(
-                    online = parseOnlineMap(obj.optJSONObject("online")),
+                    online = onlineMap,
+                    onlineMembers = parseOnlineMembers(obj, onlineMap),
                     lastSeen = parseLastSeenMap(obj.optJSONObject("last_seen")),
                 )
             )
@@ -288,7 +292,9 @@ class PurrsSocketClient(
         joinAttemptCount = attempt
         val payload = JSONObject()
             .put("codeHash", hash)
+            .put("roomId", hash)
             .put("sender", activeSender)
+            .put("memberName", activeSender)
 
         var handled = false
         val timeoutFuture = scheduler.schedule({
@@ -328,10 +334,12 @@ class PurrsSocketClient(
             isRoomJoined = true
             joinAttemptCount = 0
             cancelJoinTimers()
+            val onlineMap = parseOnlineMap(res.optJSONObject("online"))
             _events.tryEmit(
                 PurrsSocketEvent.JoinedRoom(
                     roomId = res.optString("room_id", ""),
-                    online = parseOnlineMap(res.optJSONObject("online")),
+                    online = onlineMap,
+                    onlineMembers = parseOnlineMembers(res, onlineMap),
                     lastSeen = parseLastSeenMap(res.optJSONObject("last_seen")),
                 )
             )
@@ -560,6 +568,19 @@ class PurrsSocketClient(
             result[k] = obj.optBoolean(k, false)
         }
         return result
+    }
+
+    private fun parseOnlineMembers(obj: JSONObject, onlineMap: Map<String, Boolean>): List<String> {
+        val arr = obj.optJSONArray("online_members")
+        if (arr != null) {
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val name = arr.optString(i, "").trim()
+                if (name.isNotEmpty() && !list.contains(name)) list.add(name)
+            }
+            return list
+        }
+        return onlineMap.filterValues { it }.keys.toList()
     }
 
     private fun parseLastSeenMap(obj: JSONObject?): Map<String, Long> {

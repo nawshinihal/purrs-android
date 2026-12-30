@@ -15,6 +15,7 @@ import com.purrs.app.PurrsApplication
 import com.purrs.app.crypto.PurrsCrypto
 import com.purrs.app.data.ActiveSession
 import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.GameStateData
 import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
@@ -22,6 +23,7 @@ import com.purrs.app.data.PurrsApiClient
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.PurrsSocketEvent
 import com.purrs.app.data.ReplySnapshot
+import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.media.ImageProcessor
@@ -46,7 +48,7 @@ import java.io.File
 import java.util.UUID
 import javax.crypto.SecretKey
 
-enum class GateStep { CODE, INITIAL }
+enum class GateStep { MODE_CHOICE, CODE, INITIAL, DISPLAY_NAME }
 
 data class LightboxMedia(
     val messageId: String = "",
@@ -62,15 +64,19 @@ data class PurrsUiState(
     val gateStep: GateStep = GateStep.CODE,
     val secretCodeInput: String = "",
     val initialInput: String = "",
-    val stayLoggedIn: Boolean = false,
+    val displayNameInput: String = "",
+    val stayLoggedIn: Boolean = true,
+    val isJoiningAnotherRoom: Boolean = false,
     val isUnlocking: Boolean = false,
     val gateError: String? = null,
     val gateShakeNonce: Int = 0,
     // Chat state
     val activeSender: String = "me",
+    val activeRoomHash: String = "",
     val serverRoomId: String = "",
     val roomHashPrefix: String = "",
     val codeLength: Int = 0,
+    val savedRooms: List<SavedRoom> = emptyList(),
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
     val lastSyncSummary: String = "Not synced yet",
@@ -81,10 +87,14 @@ data class PurrsUiState(
     val otherPresenceLastSeen: Long = 0L,
     val otherReadTs: Long = 0L,
     val otherIsTyping: Boolean = false,
+    val typingMembers: Set<String> = emptySet(),
+    val onlineMembers: List<String> = emptyList(),
+    val memberLastSeen: Map<String, Long> = emptyMap(),
     val messages: List<ChatMessage> = emptyList(),
     val savedStickers: List<SavedSticker> = emptyList(),
     val myMood: String = "",
     val otherMood: String = "",
+    val allMoods: Map<String, String> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
     // Composer & overlays
     val draftText: String = "",
@@ -104,7 +114,21 @@ data class PurrsUiState(
     val preferences: UserPreferences = UserPreferences(),
     val updateState: UpdateState = UpdateState.Idle,
     val showUpdateDialog: Boolean = false,
-)
+) {
+    val knownMembers: Set<String>
+        get() {
+            val set = LinkedHashSet<String>()
+            if (activeSender.isNotEmpty()) set.add(activeSender)
+            messages.forEach { if (it.sender.isNotEmpty()) set.add(it.sender) }
+            onlineMembers.forEach { if (it.isNotEmpty()) set.add(it) }
+            allMoods.keys.forEach { if (it.isNotEmpty()) set.add(it) }
+            memberLastSeen.keys.forEach { if (it.isNotEmpty()) set.add(it) }
+            return set
+        }
+
+    val isGroupRoom: Boolean
+        get() = knownMembers.size >= 3
+}
 
 class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as PurrsApplication
@@ -120,8 +144,20 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     val voicePlayback: StateFlow<VoicePlaybackState> = voicePlayer.state
 
+    private val initialPrefs = sessionStore.loadPreferences()
+    private val initialSavedRooms = sessionStore.loadSavedRooms()
+    private val initialGateStep = if (initialPrefs.experienceMode == null && sessionStore.loadSession() == null) {
+        GateStep.MODE_CHOICE
+    } else {
+        GateStep.CODE
+    }
+
     private val _uiState = MutableStateFlow(
-        PurrsUiState(preferences = sessionStore.loadPreferences())
+        PurrsUiState(
+            gateStep = initialGateStep,
+            preferences = initialPrefs,
+            savedRooms = initialSavedRooms,
+        )
     )
     val uiState: StateFlow<PurrsUiState> = _uiState.asStateFlow()
 
@@ -175,7 +211,31 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Gate Actions ----------
+    // ---------- Gate, Mode Selection & Multi-Room Switching ----------
+
+    fun selectExperienceMode(mode: ExperienceMode) {
+        val current = _uiState.value.preferences
+        val updated = if (mode == ExperienceMode.COMFORT) {
+            current.copy(
+                experienceMode = ExperienceMode.COMFORT,
+                darkMode = false,
+                compactMode = false,
+            )
+        } else {
+            current.copy(experienceMode = ExperienceMode.CLASSIC)
+        }
+        sessionStore.savePreferences(updated)
+        _uiState.update { state ->
+            state.copy(
+                preferences = updated,
+                gateStep = if (!state.isAuthenticated && state.gateStep == GateStep.MODE_CHOICE) {
+                    GateStep.CODE
+                } else {
+                    state.gateStep
+                },
+            )
+        }
+    }
 
     fun onSecretCodeChanged(value: String) {
         _uiState.update { it.copy(secretCodeInput = value, gateError = null) }
@@ -195,6 +255,36 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     val k = PurrsCrypto.deriveEncryptionKey(code, h)
                     h to k
                 }
+
+                // If this room was already unlocked on this device, jump straight back in with saved identity
+                val existingSaved = sessionStore.loadSavedRooms().firstOrNull { it.roomHash == hash }
+                if (existingSaved != null) {
+                    sessionStore.saveSession(code, existingSaved.sender, hash)
+                    val session = ActiveSession(
+                        secretCode = code,
+                        roomHash = hash,
+                        encryptionKey = key,
+                        activeSender = existingSaved.sender,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isUnlocking = false,
+                            secretCodeInput = "",
+                            isJoiningAnotherRoom = false,
+                            savedRooms = sessionStore.loadSavedRooms(),
+                        )
+                    }
+                    enterRoom(session)
+                    return@launch
+                }
+
+                // Probe whether this secret code corresponds to legacy Room 1 (me/him history)
+                // so Room 1 keeps its exact T/H flow, while any new room asks for a Display Name.
+                val isLegacyRoom1 = runCatching {
+                    val probe = apiClient.openRoom(hash, key, "me")
+                    probe.messages.any { PurrsConstants.isLegacyTwoUserSender(it.sender) }
+                }.getOrDefault(false)
+
                 pendingCode = code
                 pendingHash = hash
                 pendingKey = key
@@ -203,7 +293,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isUnlocking = false,
                         secretCodeInput = "",
                         initialInput = "",
-                        gateStep = GateStep.INITIAL,
+                        displayNameInput = "",
+                        stayLoggedIn = true,
+                        gateStep = if (isLegacyRoom1) GateStep.INITIAL else GateStep.DISPLAY_NAME,
                         gateError = null,
                     )
                 }
@@ -225,6 +317,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(initialInput = filtered, gateError = null) }
     }
 
+    fun onDisplayNameChanged(value: String) {
+        _uiState.update { it.copy(displayNameInput = value.take(32), gateError = null) }
+    }
+
+    fun switchToClassicInitialStep() {
+        _uiState.update { it.copy(gateStep = GateStep.INITIAL, gateError = null) }
+    }
+
+    fun switchToDisplayNameStep() {
+        _uiState.update { it.copy(gateStep = GateStep.DISPLAY_NAME, gateError = null) }
+    }
+
     fun onStayLoggedInChanged(checked: Boolean) {
         _uiState.update { it.copy(stayLoggedIn = checked) }
     }
@@ -237,6 +341,22 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 gateStep = GateStep.CODE,
                 initialInput = "",
+                displayNameInput = "",
+                gateError = null,
+            )
+        }
+    }
+
+    fun backToModeChoiceStep() {
+        pendingCode = null
+        pendingHash = null
+        pendingKey = null
+        _uiState.update {
+            it.copy(
+                gateStep = GateStep.MODE_CHOICE,
+                secretCodeInput = "",
+                initialInput = "",
+                displayNameInput = "",
                 gateError = null,
             )
         }
@@ -258,7 +378,33 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
+        finalizeRoomEntry(sender)
+    }
 
+    fun submitDisplayName() {
+        val cleanName = _uiState.value.displayNameInput.trim()
+        if (cleanName.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    gateShakeNonce = it.gateShakeNonce + 1,
+                    gateError = "Please enter your name (e.g. Mom, Dad, Nawshin)",
+                )
+            }
+            return
+        }
+        if (cleanName.length > 32 || !cleanName.matches(Regex("^[\\p{L}\\p{N}_ .-]{1,32}$"))) {
+            _uiState.update {
+                it.copy(
+                    gateShakeNonce = it.gateShakeNonce + 1,
+                    gateError = "Use letters, numbers, or spaces only",
+                )
+            }
+            return
+        }
+        finalizeRoomEntry(cleanName)
+    }
+
+    private fun finalizeRoomEntry(sender: String) {
         val code = pendingCode
         val hash = pendingHash
         val key = pendingKey
@@ -268,8 +414,17 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (_uiState.value.stayLoggedIn) {
-            sessionStore.saveSession(code, sender)
+            sessionStore.saveSession(code, sender, hash)
         } else {
+            sessionStore.rememberRoom(
+                SavedRoom(
+                    secretCode = code,
+                    roomHash = hash,
+                    sender = sender,
+                    isLegacyRoom = PurrsConstants.isLegacyTwoUserSender(sender),
+                    lastUsedAt = System.currentTimeMillis(),
+                )
+            )
             sessionStore.clearSession()
         }
 
@@ -283,7 +438,75 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             encryptionKey = key,
             activeSender = sender,
         )
+        _uiState.update {
+            it.copy(
+                isJoiningAnotherRoom = false,
+                savedRooms = sessionStore.loadSavedRooms(),
+            )
+        }
         enterRoom(session)
+    }
+
+    fun switchToSavedRoom(room: SavedRoom) {
+        if (activeSession?.roomHash == room.roomHash && _uiState.value.isAuthenticated) {
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val key = withContext(Dispatchers.Default) {
+                    PurrsCrypto.deriveEncryptionKey(room.secretCode, room.roomHash)
+                }
+                sessionStore.saveSession(room.secretCode, room.sender, room.roomHash)
+                val session = ActiveSession(
+                    secretCode = room.secretCode,
+                    roomHash = room.roomHash,
+                    encryptionKey = key,
+                    activeSender = room.sender,
+                )
+                _uiState.update {
+                    it.copy(
+                        isJoiningAnotherRoom = false,
+                        savedRooms = sessionStore.loadSavedRooms(),
+                    )
+                }
+                enterRoom(session)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to switch room")
+            }
+        }
+    }
+
+    fun openJoinAnotherRoom() {
+        pendingCode = null
+        pendingHash = null
+        pendingKey = null
+        _uiState.update {
+            it.copy(
+                isAuthenticated = false,
+                isJoiningAnotherRoom = true,
+                gateStep = GateStep.CODE,
+                secretCodeInput = "",
+                initialInput = "",
+                displayNameInput = "",
+                gateError = null,
+            )
+        }
+    }
+
+    fun cancelJoinAnotherRoom() {
+        if (activeSession == null) return
+        pendingCode = null
+        pendingHash = null
+        pendingKey = null
+        _uiState.update {
+            it.copy(
+                isAuthenticated = true,
+                isJoiningAnotherRoom = false,
+                gateError = null,
+            )
+        }
     }
 
     // ---------- Room Lifecycle & Sync ----------
@@ -301,11 +524,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isAuthenticated = true,
+                isJoiningAnotherRoom = false,
                 isUnlocking = false,
                 activeSender = session.activeSender,
+                activeRoomHash = session.roomHash,
                 serverRoomId = "",
                 roomHashPrefix = session.roomHash.take(16),
                 codeLength = session.secretCode.length,
+                savedRooms = sessionStore.loadSavedRooms(),
                 isLoadingRoom = true,
                 roomError = null,
                 isConnected = false,
@@ -316,10 +542,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 otherPresenceLastSeen = 0L,
                 otherReadTs = 0L,
                 otherIsTyping = false,
+                typingMembers = emptySet(),
+                onlineMembers = emptyList(),
+                memberLastSeen = emptyMap(),
                 messages = emptyList(),
                 savedStickers = emptyList(),
                 myMood = "",
                 otherMood = "",
+                allMoods = emptyMap(),
                 pinnedItems = emptyList(),
                 draftText = "",
                 replyTarget = null,
@@ -359,10 +589,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherReadTs = snapshot.otherLastSeen,
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = snapshot.otherPresenceLastSeen,
+                        onlineMembers = snapshot.onlineMembers,
+                        memberLastSeen = snapshot.memberLastSeen,
                         messages = sortedMessages,
                         savedStickers = snapshot.stickers,
                         myMood = snapshot.myMood,
                         otherMood = snapshot.otherMood,
+                        allMoods = snapshot.allMoods,
                         pinnedItems = linkedPins,
                     )
                 }
@@ -450,10 +683,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherReadTs = maxOf(state.otherReadTs, snapshot.otherLastSeen),
                         otherOnline = snapshot.otherOnline,
                         otherPresenceLastSeen = maxOf(state.otherPresenceLastSeen, snapshot.otherPresenceLastSeen),
+                        onlineMembers = snapshot.onlineMembers,
+                        memberLastSeen = snapshot.memberLastSeen,
                         messages = merged,
                         savedStickers = snapshot.stickers,
                         myMood = snapshot.myMood,
                         otherMood = snapshot.otherMood,
+                        allMoods = snapshot.allMoods,
                         pinnedItems = linkedPins,
                     )
                 }
@@ -487,6 +723,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         socketClient.disconnect()
         clearUnreadNotifications()
         mediaRepository.clearCache()
+        val prevRoomHash = activeSession?.roomHash
+        if (prevRoomHash != null) {
+            sessionStore.removeSavedRoom(prevRoomHash)
+        }
         sessionStore.clearSession()
         activeSession = null
         hasCompletedInitialJoin = false
@@ -497,7 +737,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update {
             PurrsUiState(
+                gateStep = if (it.preferences.experienceMode == null) GateStep.MODE_CHOICE else GateStep.CODE,
                 preferences = it.preferences,
+                savedRooms = sessionStore.loadSavedRooms(),
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )
@@ -588,6 +830,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     isConnected = false,
                                     connectionStatus = "Reconnecting…",
                                     otherIsTyping = false,
+                                    typingMembers = emptySet(),
                                 )
                             }
                         }
@@ -631,13 +874,26 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             }
 
                             _uiState.update { state ->
+                                val otherOnlineNow = if (other.isNotEmpty()) {
+                                    event.online[other] ?: state.otherOnline
+                                } else {
+                                    event.onlineMembers.any { it != session.activeSender }
+                                }
+                                val otherLastSeenNow = if (other.isNotEmpty()) {
+                                    event.lastSeen[other] ?: state.otherPresenceLastSeen
+                                } else {
+                                    event.lastSeen.filterKeys { it != session.activeSender }.values.maxOrNull()
+                                        ?: state.otherPresenceLastSeen
+                                }
                                 state.copy(
                                     serverRoomId = event.roomId.ifEmpty { state.serverRoomId },
                                     isConnected = true,
                                     connectionStatus = "Connected",
                                     lastSyncError = if (hasRoomMismatch) state.lastSyncError else null,
-                                    otherOnline = event.online[other] ?: state.otherOnline,
-                                    otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
+                                    otherOnline = otherOnlineNow,
+                                    otherPresenceLastSeen = otherLastSeenNow,
+                                    onlineMembers = event.onlineMembers,
+                                    memberLastSeen = state.memberLastSeen + event.lastSeen,
                                 )
                             }
                             if (hasRoomMismatch) {
@@ -651,21 +907,44 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
                         is PurrsSocketEvent.PresenceUpdate -> {
                             _uiState.update { state ->
+                                val otherOnlineNow = if (other.isNotEmpty()) {
+                                    event.online[other] ?: state.otherOnline
+                                } else {
+                                    event.onlineMembers.any { it != session.activeSender }
+                                }
+                                val otherLastSeenNow = if (other.isNotEmpty()) {
+                                    event.lastSeen[other] ?: state.otherPresenceLastSeen
+                                } else {
+                                    event.lastSeen.filterKeys { it != session.activeSender }.values.maxOrNull()
+                                        ?: state.otherPresenceLastSeen
+                                }
                                 state.copy(
-                                    otherOnline = event.online[other] ?: state.otherOnline,
-                                    otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
+                                    otherOnline = otherOnlineNow,
+                                    otherPresenceLastSeen = otherLastSeenNow,
+                                    onlineMembers = event.onlineMembers,
+                                    memberLastSeen = state.memberLastSeen + event.lastSeen,
                                 )
                             }
                         }
 
                         is PurrsSocketEvent.Typing -> {
-                            if (event.sender == other) {
-                                _uiState.update { it.copy(otherIsTyping = event.isTyping) }
+                            if (event.sender.isNotEmpty() && event.sender != session.activeSender) {
+                                _uiState.update { state ->
+                                    val nextTyping = if (event.isTyping) {
+                                        state.typingMembers + event.sender
+                                    } else {
+                                        state.typingMembers - event.sender
+                                    }
+                                    state.copy(
+                                        typingMembers = nextTyping,
+                                        otherIsTyping = nextTyping.isNotEmpty(),
+                                    )
+                                }
                             }
                         }
 
                         is PurrsSocketEvent.Seen -> {
-                            if (event.sender == other && event.ts > 0L) {
+                            if (event.sender != session.activeSender && event.ts > 0L) {
                                 _uiState.update { state ->
                                     state.copy(otherReadTs = maxOf(state.otherReadTs, event.ts))
                                 }
@@ -784,10 +1063,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                 PurrsApiClient.decodeMoodsMap(event.moods, session.encryptionKey)
                             }
                             if (activeSession?.roomHash != session.roomHash) return@collect
+                            val otherMoodVal = if (other.isNotEmpty()) {
+                                decodedMoods[other].orEmpty()
+                            } else {
+                                decodedMoods.entries.firstOrNull { it.key != session.activeSender }?.value.orEmpty()
+                            }
                             _uiState.update { state ->
                                 state.copy(
                                     myMood = decodedMoods[session.activeSender].orEmpty(),
-                                    otherMood = decodedMoods[other].orEmpty(),
+                                    otherMood = otherMoodVal,
+                                    allMoods = decodedMoods,
                                 )
                             }
                         }
@@ -873,7 +1158,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             }
             updated.sortBy { it.ts }
 
-            val nextOtherLastSeen = if (decoded.sender == other) {
+            val nextOtherLastSeen = if (decoded.sender != session.activeSender) {
                 maxOf(state.otherPresenceLastSeen, decoded.ts)
             } else {
                 state.otherPresenceLastSeen
@@ -2223,6 +2508,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCompactMode(compact: Boolean) {
         val next = _uiState.value.preferences.copy(compactMode = compact)
+        sessionStore.savePreferences(next)
+        _uiState.update { it.copy(preferences = next) }
+    }
+
+    fun setLargeText(large: Boolean) {
+        val next = _uiState.value.preferences.copy(largeText = large)
         sessionStore.savePreferences(next)
         _uiState.update { it.copy(preferences = next) }
     }

@@ -45,16 +45,25 @@ class MainActivity : ComponentActivity() {
             PurrsTheme(
                 darkMode = state.preferences.darkMode,
                 accent = state.preferences.accent,
+                experienceMode = state.preferences.effectiveMode,
+                largeText = state.preferences.largeText,
             ) {
                 if (!state.isAuthenticated) {
                     GateScreen(
                         state = state,
+                        onSelectExperienceMode = viewModel::selectExperienceMode,
                         onSecretCodeChanged = viewModel::onSecretCodeChanged,
                         onSubmitSecretCode = viewModel::submitSecretCode,
                         onInitialChanged = viewModel::onInitialChanged,
+                        onDisplayNameChanged = viewModel::onDisplayNameChanged,
                         onStayLoggedInChanged = viewModel::onStayLoggedInChanged,
                         onSubmitInitial = viewModel::submitInitial,
+                        onSubmitDisplayName = viewModel::submitDisplayName,
+                        onSwitchToClassicInitial = viewModel::switchToClassicInitialStep,
+                        onSwitchToDisplayName = viewModel::switchToDisplayNameStep,
                         onBackToCode = viewModel::backToCodeStep,
+                        onBackToModeChoice = viewModel::backToModeChoiceStep,
+                        onCancelJoinAnotherRoom = viewModel::cancelJoinAnotherRoom,
                     )
                 } else {
                     ChatScreen(
@@ -103,9 +112,13 @@ class MainActivity : ComponentActivity() {
                         onReconnectAndSync = viewModel::reconnectAndSync,
                         onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                         onOpenUpdateDialog = viewModel::openUpdateDialog,
+                        onSelectExperienceMode = viewModel::selectExperienceMode,
                         onSetDarkMode = viewModel::setDarkMode,
                         onSetAccent = viewModel::setAccent,
                         onSetCompactMode = viewModel::setCompactMode,
+                        onSetLargeText = viewModel::setLargeText,
+                        onSwitchRoom = viewModel::switchToSavedRoom,
+                        onJoinAnotherRoom = viewModel::openJoinAnotherRoom,
                         onLogout = viewModel::logout,
                         onPanicExit = viewModel::panicExit,
                         onShowToast = viewModel::showToast,

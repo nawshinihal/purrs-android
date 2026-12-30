@@ -51,6 +51,60 @@ class PurrsApiClient(
             val receipts = room.optJSONObject("receipts")
             val online = room.optJSONObject("online")
             val lastSeen = room.optJSONObject("last_seen")
+            val onlineMembersArr = room.optJSONArray("online_members")
+
+            val memberLastSeen = mutableMapOf<String, Long>()
+            if (lastSeen != null) {
+                val it = lastSeen.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val v = lastSeen.optLong(k, 0L)
+                    if (v > 0L) memberLastSeen[k] = v
+                }
+            }
+
+            val onlineMembers = mutableListOf<String>()
+            if (onlineMembersArr != null) {
+                for (i in 0 until onlineMembersArr.length()) {
+                    val name = onlineMembersArr.optString(i, "").trim()
+                    if (name.isNotEmpty() && !onlineMembers.contains(name)) {
+                        onlineMembers.add(name)
+                    }
+                }
+            } else if (online != null) {
+                val it = online.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    if (online.optBoolean(k, false) && !onlineMembers.contains(k)) {
+                        onlineMembers.add(k)
+                    }
+                }
+            }
+
+            var otherLastSeen = if (other.isNotEmpty()) receipts?.optLong(other, 0L) ?: 0L else 0L
+            if (otherLastSeen == 0L && receipts != null) {
+                val it = receipts.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    if (k != activeSender) {
+                        otherLastSeen = maxOf(otherLastSeen, receipts.optLong(k, 0L))
+                    }
+                }
+            }
+
+            val otherOnline = if (other.isNotEmpty()) {
+                online?.optBoolean(other, false) ?: false
+            } else {
+                onlineMembers.any { it != activeSender }
+            }
+
+            var otherPresenceLastSeen = if (other.isNotEmpty()) lastSeen?.optLong(other, 0L) ?: 0L else 0L
+            if (otherPresenceLastSeen == 0L) {
+                otherPresenceLastSeen = memberLastSeen
+                    .filterKeys { it != activeSender }
+                    .values
+                    .maxOrNull() ?: 0L
+            }
 
             val rawMessages = json.optJSONArray("messages")
             val messages = ArrayList<ChatMessage>(rawMessages?.length() ?: 0)
@@ -87,15 +141,24 @@ class PurrsApiClient(
                 }
             }
 
+            val otherMoodValue = if (other.isNotEmpty()) {
+                decodedMoods[other].orEmpty()
+            } else {
+                decodedMoods.entries.firstOrNull { it.key != activeSender }?.value.orEmpty()
+            }
+
             RoomSnapshot(
                 roomId = room.optNonNullString("id") ?: "",
-                otherLastSeen = receipts?.optLong(other, 0L) ?: 0L,
-                otherOnline = online?.optBoolean(other, false) ?: false,
-                otherPresenceLastSeen = lastSeen?.optLong(other, 0L) ?: 0L,
+                otherLastSeen = otherLastSeen,
+                otherOnline = otherOnline,
+                otherPresenceLastSeen = otherPresenceLastSeen,
                 messages = messages,
                 stickers = stickers,
                 myMood = decodedMoods[activeSender].orEmpty(),
-                otherMood = decodedMoods[other].orEmpty(),
+                otherMood = otherMoodValue,
+                allMoods = decodedMoods,
+                onlineMembers = onlineMembers,
+                memberLastSeen = memberLastSeen,
                 pinnedItems = pinnedItems,
                 decryptErrorCount = decryptErrorCount,
                 lastDecryptError = lastDecryptError,
@@ -325,7 +388,7 @@ class PurrsApiClient(
 
             return ChatMessage(
                 id = raw.optNonNullString("id") ?: "",
-                sender = if (raw.optNonNullString("sender") == "him") "him" else "me",
+                sender = raw.optNonNullString("sender") ?: "me",
                 type = msgType,
                 text = text,
                 replyTo = replyTo,
@@ -391,7 +454,9 @@ class PurrsApiClient(
         fun decodeMoodsMap(moodsObj: JSONObject?, key: SecretKey): Map<String, String> {
             if (moodsObj == null) return emptyMap()
             val result = mutableMapOf<String, String>()
-            for (sender in listOf("me", "him")) {
+            val it = moodsObj.keys()
+            while (it.hasNext()) {
+                val sender = it.next()
                 val entry = moodsObj.optJSONObject(sender) ?: continue
                 val ct = entry.optNonNullString("ciphertext") ?: continue
                 val iv = entry.optNonNullString("iv") ?: continue
@@ -414,7 +479,7 @@ class PurrsApiClient(
             return PinnedItem(
                 id = raw.optNonNullString("id") ?: "",
                 text = text,
-                by = if (raw.optNonNullString("by") == "him") "him" else "me",
+                by = raw.optNonNullString("by") ?: "me",
                 createdAt = if (raw.isNull("created_at")) System.currentTimeMillis() else raw.optLong("created_at", System.currentTimeMillis()),
             )
         }

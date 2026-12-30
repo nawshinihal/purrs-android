@@ -57,6 +57,19 @@ data class PinnedItem(
     val messageId: String? = null,
 )
 
+enum class ExperienceMode(val key: String, val label: String) {
+    CLASSIC("classic", "Classic"),
+    COMFORT("comfort", "Comfort"),
+}
+
+data class SavedRoom(
+    val secretCode: String,
+    val roomHash: String,
+    val sender: String,
+    val isLegacyRoom: Boolean = false,
+    val lastUsedAt: Long = System.currentTimeMillis(),
+)
+
 data class RoomSnapshot(
     val roomId: String,
     val otherLastSeen: Long,
@@ -66,6 +79,9 @@ data class RoomSnapshot(
     val stickers: List<SavedSticker>,
     val myMood: String = "",
     val otherMood: String = "",
+    val allMoods: Map<String, String> = emptyMap(),
+    val onlineMembers: List<String> = emptyList(),
+    val memberLastSeen: Map<String, Long> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
     val decryptErrorCount: Int = 0,
     val lastDecryptError: String? = null,
@@ -190,9 +206,19 @@ object PurrsConstants {
         }
     }
 
-    fun otherSender(activeSender: String): String = if (activeSender == "me") "him" else "me"
+    fun otherSender(activeSender: String): String = when (activeSender) {
+        "me" -> "him"
+        "him" -> "me"
+        else -> ""
+    }
 
-    fun senderInitial(sender: String): String = if (sender == "me") "T" else "H"
+    fun isLegacyTwoUserSender(sender: String): Boolean = sender == "me" || sender == "him"
+
+    fun senderInitial(sender: String): String = when (sender) {
+        "me" -> "T"
+        "him" -> "H"
+        else -> sender.trim().ifEmpty { "?" }
+    }
 
     fun messagePreviewLabel(msg: ChatMessage): String = when (msg.type) {
         "image" -> if (msg.mimeType == "image/gif") "[GIF]" else "[Image]"
