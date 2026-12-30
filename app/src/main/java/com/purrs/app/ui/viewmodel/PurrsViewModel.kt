@@ -1556,6 +1556,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         // Handle editing an existing text message (only apply after server ACK)
         val editMsg = state.editTarget
         if (editMsg != null) {
+            if (trimmed == editMsg.text) {
+                _uiState.update { it.copy(draftText = "", editTarget = null) }
+                return
+            }
             _uiState.update { it.copy(draftText = "", editTarget = null) }
             viewModelScope.launch {
                 try {
@@ -1575,6 +1579,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 )
                             }
+                            showToast("Message edited")
                         },
                         onFailure = { err ->
                             _uiState.update { s -> s.copy(editTarget = editMsg, draftText = trimmed) }
@@ -2502,6 +2507,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 replyTarget = null,
+                pendingImageUri = null,
                 editTarget = message,
                 draftText = message.text,
             )

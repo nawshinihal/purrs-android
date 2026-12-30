@@ -116,7 +116,7 @@ import com.purrs.app.ui.components.ImageLightbox
 import com.purrs.app.ui.components.MessageRow
 import com.purrs.app.ui.components.PinnedMessagesBar
 import com.purrs.app.ui.components.PurrParticleOverlay
-import com.purrs.app.ui.components.SettingsDialog
+import com.purrs.app.ui.components.SettingsDrawer
 import com.purrs.app.ui.components.StickerEmojiSheet
 import com.purrs.app.ui.components.StickerStudioDialog
 import com.purrs.app.ui.components.UpdateBanner
@@ -732,6 +732,53 @@ fun ChatScreen(
 
         // Floating 🐾 / 💕 purr overlay matching Purrs web
         PurrParticleOverlay(purrNonce = state.purrShakeNonce)
+
+        // Plain Messenger-style right-to-left slide-out Settings drawer
+        SettingsDrawer(
+            visible = showSettings,
+            preferences = state.preferences,
+            messages = state.messages,
+            deviceUserId = state.deviceUserId,
+            activeSender = state.activeSender,
+            activeRoomHash = state.activeRoomHash,
+            activeSecretCode = state.activeSecretCode,
+            savedRooms = state.savedRooms,
+            isCurrentRoomGroup = state.isCurrentRoomGroup,
+            currentGroupName = state.currentGroupName,
+            currentGroupCreatorId = state.currentGroupCreatorId,
+            isCurrentUserGroupCreator = state.isCurrentUserGroupCreator,
+            currentGroupMembers = state.currentGroupMembers,
+            serverRoomId = state.serverRoomId,
+            roomHashPrefix = state.roomHashPrefix,
+            codeLength = state.codeLength,
+            connectionStatus = state.connectionStatus,
+            lastSyncSummary = state.lastSyncSummary,
+            lastSyncError = state.lastSyncError,
+            updateState = state.updateState,
+            resolveMediaFile = onResolveMediaFile,
+            onJumpToMessage = { id -> jumpToMessage(id) },
+            onOpenImage = onOpenLightbox,
+            onOpenVideo = { msg -> fullscreenVideoMessage = msg },
+            onOpenDocument = { msg -> openDocumentMessage(msg) },
+            onDismiss = { showSettings = false },
+            onSelectExperienceMode = onSelectExperienceMode,
+            onSetDarkMode = onSetDarkMode,
+            onSetAccent = onSetAccent,
+            onSetCompactMode = onSetCompactMode,
+            onSetLargeText = onSetLargeText,
+            onSwitchRoom = onSwitchRoom,
+            onJoinAnotherRoom = onJoinAnotherRoom,
+            onCreateGroup = onCreateGroup,
+            onJoinGroup = onJoinGroup,
+            onRemoveGroupMember = onRemoveGroupMember,
+            onDeleteGroup = onDeleteGroup,
+            onExitGroup = onExitGroup,
+            onReconnectAndSync = onReconnectAndSync,
+            onCheckForUpdates = onCheckForUpdates,
+            onShowToast = onShowToast,
+            onLogout = onLogout,
+            onPanicExit = performPanicExit,
+        )
     }
 
     // WhatsApp-style paperclip attachment sheet (Gallery, Camera, Document, Video)
@@ -797,54 +844,6 @@ fun ChatScreen(
                 actionTargetMessage = null
                 onUnsendMessage(target.id)
             },
-        )
-    }
-
-    // Appearance, Mode, Rooms, Search & Media, Diagnostics & Security Settings Dialog
-    if (showSettings) {
-        SettingsDialog(
-            preferences = state.preferences,
-            messages = state.messages,
-            deviceUserId = state.deviceUserId,
-            activeSender = state.activeSender,
-            activeRoomHash = state.activeRoomHash,
-            activeSecretCode = state.activeSecretCode,
-            savedRooms = state.savedRooms,
-            isCurrentRoomGroup = state.isCurrentRoomGroup,
-            currentGroupName = state.currentGroupName,
-            currentGroupCreatorId = state.currentGroupCreatorId,
-            isCurrentUserGroupCreator = state.isCurrentUserGroupCreator,
-            currentGroupMembers = state.currentGroupMembers,
-            serverRoomId = state.serverRoomId,
-            roomHashPrefix = state.roomHashPrefix,
-            codeLength = state.codeLength,
-            connectionStatus = state.connectionStatus,
-            lastSyncSummary = state.lastSyncSummary,
-            lastSyncError = state.lastSyncError,
-            updateState = state.updateState,
-            resolveMediaFile = onResolveMediaFile,
-            onJumpToMessage = { id -> jumpToMessage(id) },
-            onOpenImage = onOpenLightbox,
-            onOpenVideo = { msg -> fullscreenVideoMessage = msg },
-            onOpenDocument = { msg -> openDocumentMessage(msg) },
-            onDismiss = { showSettings = false },
-            onSelectExperienceMode = onSelectExperienceMode,
-            onSetDarkMode = onSetDarkMode,
-            onSetAccent = onSetAccent,
-            onSetCompactMode = onSetCompactMode,
-            onSetLargeText = onSetLargeText,
-            onSwitchRoom = onSwitchRoom,
-            onJoinAnotherRoom = onJoinAnotherRoom,
-            onCreateGroup = onCreateGroup,
-            onJoinGroup = onJoinGroup,
-            onRemoveGroupMember = onRemoveGroupMember,
-            onDeleteGroup = onDeleteGroup,
-            onExitGroup = onExitGroup,
-            onReconnectAndSync = onReconnectAndSync,
-            onCheckForUpdates = onCheckForUpdates,
-            onShowToast = onShowToast,
-            onLogout = onLogout,
-            onPanicExit = performPanicExit,
         )
     }
 

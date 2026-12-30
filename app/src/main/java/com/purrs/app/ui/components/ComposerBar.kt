@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
@@ -88,8 +89,9 @@ fun ComposerBar(
 
         // Reply or Edit preview strip
         if (editTarget != null) {
+            val preview = editTarget.text.replace(Regex("\\s+"), " ").trim()
             ContextStrip(
-                label = "Editing message…",
+                label = if (preview.isNotEmpty()) "Editing: \"$preview\"" else "Editing message…",
                 onClose = onCancelEdit,
             )
         } else if (replyTarget != null) {
@@ -216,16 +218,17 @@ fun ComposerBar(
                     )
                 }
 
-                // Send button: enabled whenever text OR a staged photo/sticker is ready
+                // Send / Save Edit button: enabled whenever text OR a staged photo/sticker is ready
+                val isEditing = editTarget != null
                 val canSend = !isProcessingImage && processingAttachmentLabel == null &&
-                    (draftText.isNotBlank() || pendingImageUri != null)
+                    (draftText.isNotBlank() || (!isEditing && pendingImageUri != null))
                 Box(
                     modifier = Modifier
                         .size(actionBtnSize)
                         .clip(CircleShape)
                         .background(if (canSend) colors.accent else colors.border)
                         .clickable(enabled = canSend) {
-                            if (pendingImageUri != null) {
+                            if (!isEditing && pendingImageUri != null) {
                                 onSendPendingPhoto()
                             } else {
                                 onSendText()
@@ -234,8 +237,8 @@ fun ComposerBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowUpward,
-                        contentDescription = "Send",
+                        imageVector = if (isEditing) Icons.Rounded.Check else Icons.Rounded.ArrowUpward,
+                        contentDescription = if (isEditing) "Save edit" else "Send",
                         tint = if (canSend) colors.accentFg else colors.textMuted,
                         modifier = Modifier.size(if (isComfortMode) 22.dp else 19.dp),
                     )
