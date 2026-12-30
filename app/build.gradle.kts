@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val minVersionCode = 25
+val minVersionCode = 26
 val ciRunNumber = (System.getenv("APP_VERSION_CODE") ?: System.getenv("GITHUB_RUN_NUMBER"))
     ?.toIntOrNull()
     ?: minVersionCode

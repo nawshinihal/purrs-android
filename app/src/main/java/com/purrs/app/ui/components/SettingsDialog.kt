@@ -2,21 +2,23 @@ package com.purrs.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,9 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
@@ -52,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -64,7 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.purrs.app.BuildConfig
@@ -86,16 +93,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class SettingsTab(val label: String) {
-    ROOMS("Rooms"),
-    SEARCH_MEDIA("Search & Media"),
-    APPEARANCE("Appearance"),
-    DIAGNOSTICS("Diagnostics & Update"),
-}
-
-private enum class SearchMediaSection(val label: String) {
-    SEARCH("Search Messages"),
-    MEMORIES("Media & Memories"),
+private enum class SettingsSubView {
+    MAIN,
+    SEARCH,
+    MEDIA,
 }
 
 private enum class MediaFilter(val label: String) {
@@ -154,10 +155,15 @@ fun SettingsDialog(
     val colors = PurrsThemeTokens.colors
     val clipboard = LocalClipboardManager.current
 
-    var activeTab by remember { mutableStateOf(SettingsTab.ROOMS) }
-    var searchMediaSection by remember { mutableStateOf(SearchMediaSection.SEARCH) }
+    var subView by remember { mutableStateOf(SettingsSubView.MAIN) }
     var searchQuery by remember { mutableStateOf("") }
     var mediaFilter by remember { mutableStateOf(MediaFilter.ALL) }
+
+    // Collapsible accordion sections — all collapsed by default
+    var roomsExpanded by remember { mutableStateOf(false) }
+    var appearanceExpanded by remember { mutableStateOf(false) }
+    var diagnosticsExpanded by remember { mutableStateOf(false) }
+    var securityExpanded by remember { mutableStateOf(false) }
 
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showJoinGroupDialog by remember { mutableStateOf(false) }
@@ -170,144 +176,265 @@ fun SettingsDialog(
         if (PurrsConstants.isLegacyTwoUserSender(activeSender)) "" else activeSender
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    val sharedVisualMedia = remember(messages) {
+        messages.asReversed().filter { msg ->
+            !msg.isOptimistic && (msg.mediaKey != null || msg.localMediaPath != null) && (
+                msg.type == "image" ||
+                    msg.type == "gif-mood" ||
+                    msg.type == "video" ||
+                    msg.type == "sticker"
+                )
+        }
+    }
+    val sharedDocs = remember(messages) {
+        messages.asReversed().filter { msg ->
+            !msg.isOptimistic && msg.type == "file" && (msg.mediaKey != null || msg.localMediaPath != null)
+        }
+    }
+    val totalMediaCount = sharedVisualMedia.size + sharedDocs.size
+
+    Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 640.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .fillMaxWidth()
+                .heightIn(max = 620.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(colors.surface)
-                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(16.dp)),
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // ---------- Modal Header ----------
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.text,
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close settings",
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
-
-            // ---------- Tab Bar (Rooms | Search & Media | Appearance | Diagnostics & Update) ----------
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SettingsTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    val shape = RoundedCornerShape(10.dp)
-                    Box(
-                        modifier = Modifier
-                            .clip(shape)
-                            .background(if (selected) colors.accent else colors.surfaceSubtle)
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) colors.accent else colors.border,
-                                shape = shape,
-                            )
-                            .clickable { activeTab = tab }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center,
+            when (subView) {
+                SettingsSubView.MAIN -> {
+                    // Flat modal header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) colors.accentFg else colors.textMuted,
-                            maxLines = 1,
+                            text = "Settings",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.text,
                         )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close settings",
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // 1. Search Messages — taps directly into search view
+                        SettingsNavigationRow(
+                            icon = Icons.Rounded.Search,
+                            title = "Search Messages",
+                            subtitle = "${messages.size} in room",
+                            onClick = { subView = SettingsSubView.SEARCH },
+                        )
+
+                        // 2. Media Gallery — taps directly into shared photos/videos/stickers grid
+                        SettingsNavigationRow(
+                            icon = Icons.Rounded.PhotoLibrary,
+                            title = "Media Gallery",
+                            subtitle = if (totalMediaCount == 0) "Empty" else "$totalMediaCount shared",
+                            onClick = { subView = SettingsSubView.MEDIA },
+                        )
+
+                        // 3. Rooms & Groups (collapsed by default)
+                        val roomsSummary = when {
+                            isCurrentRoomGroup -> currentGroupName.ifEmpty { "Group" }
+                            savedRooms.size > 1 -> "${savedRooms.size} rooms"
+                            else -> "1 room"
+                        }
+                        SettingsAccordionSection(
+                            title = "Rooms & Groups",
+                            summary = roomsSummary,
+                            expanded = roomsExpanded,
+                            onToggle = { roomsExpanded = !roomsExpanded },
+                        ) {
+                            RoomsSectionContent(
+                                deviceUserId = deviceUserId,
+                                activeSender = activeSender,
+                                activeRoomHash = activeRoomHash,
+                                activeSecretCode = activeSecretCode,
+                                savedRooms = savedRooms,
+                                isCurrentRoomGroup = isCurrentRoomGroup,
+                                currentGroupName = currentGroupName,
+                                currentGroupCreatorId = currentGroupCreatorId,
+                                isCurrentUserGroupCreator = isCurrentUserGroupCreator,
+                                currentGroupMembers = currentGroupMembers,
+                                revealGroupCode = revealGroupCode,
+                                onToggleRevealGroupCode = { revealGroupCode = !revealGroupCode },
+                                onCopyGroupCode = {
+                                    if (activeSecretCode.isNotEmpty()) {
+                                        clipboard.setText(AnnotatedString(activeSecretCode))
+                                        onShowToast("Group code copied")
+                                    }
+                                },
+                                onRequestRemoveMember = { confirmRemoveMember = it },
+                                onRequestExitGroup = { confirmExitGroup = true },
+                                onRequestDeleteGroup = { confirmDeleteGroup = true },
+                                onSwitchRoom = { room ->
+                                    onDismiss()
+                                    onSwitchRoom(room)
+                                },
+                                onOpenCreateGroup = { showCreateGroupDialog = true },
+                                onOpenJoinGroup = { showJoinGroupDialog = true },
+                                onJoinAnotherRoom = {
+                                    onDismiss()
+                                    onJoinAnotherRoom()
+                                },
+                            )
+                        }
+
+                        // 4. Appearance (collapsed by default)
+                        val appearanceSummary = buildString {
+                            append(if (preferences.darkMode) "Dark" else "Light")
+                            append(" · ")
+                            append(if (preferences.isComfortMode) "Comfort" else "Classic")
+                        }
+                        SettingsAccordionSection(
+                            title = "Appearance",
+                            summary = appearanceSummary,
+                            expanded = appearanceExpanded,
+                            onToggle = { appearanceExpanded = !appearanceExpanded },
+                        ) {
+                            AppearanceSectionContent(
+                                preferences = preferences,
+                                onSelectExperienceMode = onSelectExperienceMode,
+                                onSetLargeText = onSetLargeText,
+                                onSetDarkMode = onSetDarkMode,
+                                onSetAccent = onSetAccent,
+                                onSetCompactMode = onSetCompactMode,
+                            )
+                        }
+
+                        // 5. Diagnostics & App Update (collapsed by default)
+                        val hasUpdate = updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall
+                        val diagnosticsSummary = if (hasUpdate) "Update ready" else "v${BuildConfig.VERSION_NAME}"
+                        SettingsAccordionSection(
+                            title = "Diagnostics & App Update",
+                            summary = diagnosticsSummary,
+                            highlightSummary = hasUpdate,
+                            expanded = diagnosticsExpanded,
+                            onToggle = { diagnosticsExpanded = !diagnosticsExpanded },
+                        ) {
+                            DiagnosticsAndUpdateSectionContent(
+                                activeSender = activeSender,
+                                serverRoomId = serverRoomId,
+                                roomHashPrefix = roomHashPrefix,
+                                codeLength = codeLength,
+                                connectionStatus = connectionStatus,
+                                lastSyncSummary = lastSyncSummary,
+                                lastSyncError = lastSyncError,
+                                updateState = updateState,
+                                onCopyDiagnostics = {
+                                    val summary = buildString {
+                                        appendLine("server=${BuildConfig.PURRS_BASE_URL}")
+                                        appendLine("role=${PurrsConstants.senderInitial(activeSender)} ($activeSender)")
+                                        appendLine("status=$connectionStatus")
+                                        appendLine("room_id=${serverRoomId.ifEmpty { "none" }}")
+                                        appendLine("codeHash=${roomHashPrefix}… (len=$codeLength)")
+                                        appendLine("lastSync=$lastSyncSummary")
+                                        append("lastError=${lastSyncError ?: "none"}")
+                                    }
+                                    clipboard.setText(AnnotatedString(summary))
+                                    onShowToast("Diagnostics copied")
+                                },
+                                onReconnectAndSync = {
+                                    onDismiss()
+                                    onReconnectAndSync()
+                                },
+                                onCheckForUpdates = {
+                                    onDismiss()
+                                    onCheckForUpdates()
+                                },
+                            )
+                        }
+
+                        // 6. Security (collapsed by default)
+                        SettingsAccordionSection(
+                            title = "Security",
+                            summary = null,
+                            expanded = securityExpanded,
+                            onToggle = { securityExpanded = !securityExpanded },
+                        ) {
+                            SecuritySectionContent(
+                                preferences = preferences,
+                                onLogout = {
+                                    onDismiss()
+                                    onLogout()
+                                },
+                                onPanicExit = {
+                                    onDismiss()
+                                    onPanicExit()
+                                },
+                            )
+                        }
                     }
                 }
-            }
 
-            HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-            // ---------- Tab Body ----------
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (activeTab) {
-                    SettingsTab.ROOMS -> {
-                        RoomsTabContent(
-                            deviceUserId = deviceUserId,
-                            activeSender = activeSender,
-                            activeRoomHash = activeRoomHash,
-                            activeSecretCode = activeSecretCode,
-                            savedRooms = savedRooms,
-                            isCurrentRoomGroup = isCurrentRoomGroup,
-                            currentGroupName = currentGroupName,
-                            currentGroupCreatorId = currentGroupCreatorId,
-                            isCurrentUserGroupCreator = isCurrentUserGroupCreator,
-                            currentGroupMembers = currentGroupMembers,
-                            revealGroupCode = revealGroupCode,
-                            onToggleRevealGroupCode = { revealGroupCode = !revealGroupCode },
-                            onCopyGroupCode = {
-                                if (activeSecretCode.isNotEmpty()) {
-                                    clipboard.setText(AnnotatedString(activeSecretCode))
-                                    onShowToast("Group code copied")
-                                }
-                            },
-                            onRequestRemoveMember = { confirmRemoveMember = it },
-                            onRequestExitGroup = { confirmExitGroup = true },
-                            onRequestDeleteGroup = { confirmDeleteGroup = true },
-                            onSwitchRoom = { room ->
-                                onDismiss()
-                                onSwitchRoom(room)
-                            },
-                            onOpenCreateGroup = { showCreateGroupDialog = true },
-                            onOpenJoinGroup = { showJoinGroupDialog = true },
-                            onJoinAnotherRoom = {
-                                onDismiss()
-                                onJoinAnotherRoom()
-                            },
-                        )
-                    }
-
-                    SettingsTab.SEARCH_MEDIA -> {
-                        SearchAndMediaTabContent(
+                SettingsSubView.SEARCH -> {
+                    SettingsSubViewHeader(
+                        title = "Search Messages",
+                        onBack = { subView = SettingsSubView.MAIN },
+                        onClose = onDismiss,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.border)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SearchMessagesSubViewContent(
                             messages = messages,
-                            section = searchMediaSection,
-                            onSelectSection = { searchMediaSection = it },
                             searchQuery = searchQuery,
                             onSearchQueryChange = { searchQuery = it },
-                            mediaFilter = mediaFilter,
-                            onSelectMediaFilter = { mediaFilter = it },
-                            resolveMediaFile = resolveMediaFile,
-                            onSelectSearchResult = { msg ->
+                            onSelectResult = { msg ->
                                 onDismiss()
                                 onJumpToMessage(msg.id)
                             },
+                        )
+                    }
+                }
+
+                SettingsSubView.MEDIA -> {
+                    SettingsSubViewHeader(
+                        title = "Media Gallery",
+                        onBack = { subView = SettingsSubView.MAIN },
+                        onClose = onDismiss,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.border)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        MediaGallerySubViewContent(
+                            sharedVisualMedia = sharedVisualMedia,
+                            sharedDocs = sharedDocs,
+                            mediaFilter = mediaFilter,
+                            onSelectMediaFilter = { mediaFilter = it },
+                            resolveMediaFile = resolveMediaFile,
                             onOpenImage = { msg ->
                                 onDismiss()
                                 onOpenImage(msg)
@@ -319,60 +446,6 @@ fun SettingsDialog(
                             onOpenDocument = { msg ->
                                 onDismiss()
                                 onOpenDocument(msg)
-                            },
-                        )
-                    }
-
-                    SettingsTab.APPEARANCE -> {
-                        AppearanceTabContent(
-                            preferences = preferences,
-                            onSelectExperienceMode = onSelectExperienceMode,
-                            onSetLargeText = onSetLargeText,
-                            onSetDarkMode = onSetDarkMode,
-                            onSetAccent = onSetAccent,
-                            onSetCompactMode = onSetCompactMode,
-                        )
-                    }
-
-                    SettingsTab.DIAGNOSTICS -> {
-                        DiagnosticsAndUpdateTabContent(
-                            preferences = preferences,
-                            activeSender = activeSender,
-                            serverRoomId = serverRoomId,
-                            roomHashPrefix = roomHashPrefix,
-                            codeLength = codeLength,
-                            connectionStatus = connectionStatus,
-                            lastSyncSummary = lastSyncSummary,
-                            lastSyncError = lastSyncError,
-                            updateState = updateState,
-                            onCopyDiagnostics = {
-                                val summary = buildString {
-                                    appendLine("server=${BuildConfig.PURRS_BASE_URL}")
-                                    appendLine("role=${PurrsConstants.senderInitial(activeSender)} ($activeSender)")
-                                    appendLine("status=$connectionStatus")
-                                    appendLine("room_id=${serverRoomId.ifEmpty { "none" }}")
-                                    appendLine("codeHash=${roomHashPrefix}… (len=$codeLength)")
-                                    appendLine("lastSync=$lastSyncSummary")
-                                    append("lastError=${lastSyncError ?: "none"}")
-                                }
-                                clipboard.setText(AnnotatedString(summary))
-                                onShowToast("Diagnostics copied")
-                            },
-                            onReconnectAndSync = {
-                                onDismiss()
-                                onReconnectAndSync()
-                            },
-                            onCheckForUpdates = {
-                                onDismiss()
-                                onCheckForUpdates()
-                            },
-                            onLogout = {
-                                onDismiss()
-                                onLogout()
-                            },
-                            onPanicExit = {
-                                onDismiss()
-                                onPanicExit()
                             },
                         )
                     }
@@ -520,7 +593,180 @@ fun SettingsDialog(
 }
 
 @Composable
-private fun RoomsTabContent(
+private fun SettingsSubViewHeader(
+    title: String,
+    onBack: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back to settings",
+                    tint = colors.text,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.size(30.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close settings",
+                tint = colors.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsNavigationRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceSubtle)
+            .border(BorderStroke(1.dp, colors.border), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(19.dp),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = colors.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+            maxLines = 1,
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsAccordionSection(
+    title: String,
+    summary: String?,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    highlightSummary: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceSubtle)
+            .border(
+                width = 1.dp,
+                color = if (expanded) colors.borderStrong else colors.border,
+                shape = shape,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (!summary.isNullOrEmpty() && !expanded) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (highlightSummary) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (highlightSummary) colors.accent else colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                tint = colors.textMuted,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomsSectionContent(
     deviceUserId: String,
     activeSender: String,
     activeRoomHash: String,
@@ -551,9 +797,9 @@ private fun RoomsTabContent(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Group Info",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textMuted,
+                text = currentGroupName.ifEmpty { "Group Chat" },
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.text,
             )
             if (isCurrentUserGroupCreator) {
                 Box(
@@ -575,18 +821,12 @@ private fun RoomsTabContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(colors.surfaceSubtle)
-                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
-                .padding(12.dp),
+                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+                .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = currentGroupName.ifEmpty { "Group Chat" },
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.text,
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -752,12 +992,6 @@ private fun RoomsTabContent(
         HorizontalDivider(thickness = 1.dp, color = colors.border)
     }
 
-    Text(
-        text = "Rooms & Groups (This Device)",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.textMuted,
-    )
-
     if (savedRooms.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             savedRooms.forEach { room ->
@@ -830,276 +1064,476 @@ private fun RoomsTabContent(
 }
 
 @Composable
-private fun SearchAndMediaTabContent(
+private fun AppearanceSectionContent(
+    preferences: UserPreferences,
+    onSelectExperienceMode: (ExperienceMode) -> Unit,
+    onSetLargeText: (Boolean) -> Unit,
+    onSetDarkMode: (Boolean) -> Unit,
+    onSetAccent: (PurrsAccent) -> Unit,
+    onSetCompactMode: (Boolean) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = "Mode", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlatChipButton(
+                label = "Classic",
+                primary = !preferences.isComfortMode,
+                onClick = { onSelectExperienceMode(ExperienceMode.CLASSIC) },
+            )
+            FlatChipButton(
+                label = "Comfort",
+                primary = preferences.isComfortMode,
+                onClick = { onSelectExperienceMode(ExperienceMode.COMFORT) },
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = "Text Size", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlatChipButton(
+                label = "Normal",
+                primary = !preferences.largeText,
+                onClick = { onSetLargeText(false) },
+            )
+            FlatChipButton(
+                label = "Large",
+                primary = preferences.largeText,
+                onClick = { onSetLargeText(true) },
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = "Theme", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlatChipButton(
+                label = "Light",
+                primary = !preferences.darkMode,
+                onClick = { onSetDarkMode(false) },
+            )
+            FlatChipButton(
+                label = "Dark",
+                primary = preferences.darkMode,
+                onClick = { onSetDarkMode(true) },
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = "Accent", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AccentSwatch(
+                color = Color(0xFF3D3B37),
+                selected = preferences.accent == PurrsAccent.SLATE,
+                onClick = { onSetAccent(PurrsAccent.SLATE) },
+            )
+            AccentSwatch(
+                color = Color(0xFF4D6B57),
+                selected = preferences.accent == PurrsAccent.SAGE,
+                onClick = { onSetAccent(PurrsAccent.SAGE) },
+            )
+            AccentSwatch(
+                color = Color(0xFF7F545D),
+                selected = preferences.accent == PurrsAccent.ROSE,
+                onClick = { onSetAccent(PurrsAccent.ROSE) },
+            )
+            AccentSwatch(
+                color = Color(0xFF61577A),
+                selected = preferences.accent == PurrsAccent.LAVENDER,
+                onClick = { onSetAccent(PurrsAccent.LAVENDER) },
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = "Spacing", style = MaterialTheme.typography.bodyMedium, color = colors.text)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlatChipButton(
+                label = "Cozy",
+                primary = !preferences.compactMode,
+                onClick = { onSetCompactMode(false) },
+            )
+            FlatChipButton(
+                label = "Compact",
+                primary = preferences.compactMode,
+                onClick = { onSetCompactMode(true) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsAndUpdateSectionContent(
+    activeSender: String,
+    serverRoomId: String,
+    roomHashPrefix: String,
+    codeLength: Int,
+    connectionStatus: String,
+    lastSyncSummary: String,
+    lastSyncError: String?,
+    updateState: UpdateState,
+    onCopyDiagnostics: () -> Unit,
+    onReconnectAndSync: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+
+    // Current version + Check for Updates
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textMuted,
+        )
+        val updateLabel = when (updateState) {
+            is UpdateState.Checking -> "Checking…"
+            is UpdateState.Downloading -> "Downloading…"
+            is UpdateState.Available -> "Update v${updateState.info.versionName}"
+            is UpdateState.ReadyToInstall -> "Install v${updateState.info.versionName}"
+            else -> "Check for Updates"
+        }
+        FlatChipButton(
+            label = updateLabel,
+            primary = updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall,
+            onClick = onCheckForUpdates,
+        )
+    }
+
+    HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.surfaceSubtle)
+            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        DiagnosticLine(label = "Server", value = BuildConfig.PURRS_BASE_URL)
+        DiagnosticLine(
+            label = "Role",
+            value = "${PurrsConstants.senderInitial(activeSender)} ($activeSender) · $connectionStatus",
+        )
+        DiagnosticLine(
+            label = "room_id",
+            value = serverRoomId.ifEmpty { "—" },
+            mono = true,
+        )
+        DiagnosticLine(
+            label = "codeHash",
+            value = "${roomHashPrefix.ifEmpty { "—" }}… (code len=$codeLength)",
+            mono = true,
+        )
+        DiagnosticLine(label = "Last sync", value = lastSyncSummary)
+        DiagnosticLine(
+            label = "Last error",
+            value = lastSyncError ?: "None",
+            isError = lastSyncError != null,
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FlatChipButton(
+            label = "Copy Info",
+            primary = false,
+            onClick = onCopyDiagnostics,
+            modifier = Modifier.weight(1f),
+        )
+        FlatChipButton(
+            label = "Sync Now",
+            primary = true,
+            onClick = onReconnectAndSync,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SecuritySectionContent(
+    preferences: UserPreferences,
+    onLogout: () -> Unit,
+    onPanicExit: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .border(BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)), RoundedCornerShape(8.dp))
+            .clickable(onClick = onLogout)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "Log Out (Forget Room)",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.error,
+        )
+    }
+
+    if (preferences.isComfortMode) {
+        Text(
+            text = "Double-tap \"Purrs\" panic exit is disabled in Comfort mode to prevent accidental lockouts.",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.error.copy(alpha = 0.10f))
+                .border(BorderStroke(1.dp, colors.error), RoundedCornerShape(8.dp))
+                .clickable(onClick = onPanicExit)
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Panic Exit (Wipe & Close)",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.error,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchMessagesSubViewContent(
     messages: List<ChatMessage>,
-    section: SearchMediaSection,
-    onSelectSection: (SearchMediaSection) -> Unit,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    onSelectResult: (ChatMessage) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.bg)
+            .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = "Search",
+            tint = colors.textMuted,
+            modifier = Modifier.size(18.dp),
+        )
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (searchQuery.isEmpty()) {
+                Text(
+                    text = "Search messages, files, senders…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.placeholder,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (searchQuery.isNotEmpty()) {
+            IconButton(
+                onClick = { onSearchQueryChange("") },
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Clear search",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+
+    val trimmed = searchQuery.trim()
+    val matches = remember(messages, trimmed) {
+        if (trimmed.isEmpty()) {
+            emptyList()
+        } else {
+            val needle = trimmed.lowercase(Locale.getDefault())
+            messages.asReversed()
+                .filter { msg ->
+                    !msg.isOptimistic && (
+                        msg.text.contains(needle, ignoreCase = true) ||
+                            (msg.fileName?.contains(needle, ignoreCase = true) == true) ||
+                            (msg.replyTo?.text?.contains(needle, ignoreCase = true) == true) ||
+                            PurrsConstants.senderInitial(msg.sender).contains(needle, ignoreCase = true) ||
+                            PurrsConstants.messagePreviewLabel(msg).contains(needle, ignoreCase = true)
+                        )
+                }
+                .take(80)
+        }
+    }
+
+    if (trimmed.isEmpty()) {
+        EmptyStateCard("Type a keyword, filename, or sender to search ${messages.size} messages in this room.")
+    } else if (matches.isEmpty()) {
+        EmptyStateCard("No messages matching \"$trimmed\"")
+    } else {
+        Text(
+            text = if (matches.size == 1) "1 match" else "${matches.size} matches",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            matches.forEach { msg ->
+                SearchResultRow(
+                    message = msg,
+                    onClick = { onSelectResult(msg) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MediaGallerySubViewContent(
+    sharedVisualMedia: List<ChatMessage>,
+    sharedDocs: List<ChatMessage>,
     mediaFilter: MediaFilter,
     onSelectMediaFilter: (MediaFilter) -> Unit,
     resolveMediaFile: suspend (ChatMessage) -> File,
-    onSelectSearchResult: (ChatMessage) -> Unit,
     onOpenImage: (ChatMessage) -> Unit,
     onOpenVideo: (ChatMessage) -> Unit,
     onOpenDocument: (ChatMessage) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
 
-    val sharedVisualMedia = remember(messages) {
-        messages.asReversed().filter { msg ->
-            !msg.isOptimistic && (msg.mediaKey != null || msg.localMediaPath != null) && (
-                msg.type == "image" ||
-                    msg.type == "gif-mood" ||
-                    msg.type == "video" ||
-                    msg.type == "sticker"
-                )
-        }
-    }
-    val sharedDocs = remember(messages) {
-        messages.asReversed().filter { msg ->
-            !msg.isOptimistic && msg.type == "file" && (msg.mediaKey != null || msg.localMediaPath != null)
-        }
-    }
-    val totalMemoriesCount = sharedVisualMedia.size + sharedDocs.size
-
-    // Sub-switch: Search Messages | Media & Memories
-    Row(
+    // Wrapped flat filter row — never clips or requires horizontal scrolling
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        FlatChipButton(
-            label = SearchMediaSection.SEARCH.label,
-            primary = section == SearchMediaSection.SEARCH,
-            onClick = { onSelectSection(SearchMediaSection.SEARCH) },
-            modifier = Modifier.weight(1f),
-        )
-        FlatChipButton(
-            label = "Memories ($totalMemoriesCount)",
-            primary = section == SearchMediaSection.MEMORIES,
-            onClick = { onSelectSection(SearchMediaSection.MEMORIES) },
-            modifier = Modifier.weight(1f),
-        )
+        MediaFilter.entries.forEach { filter ->
+            val selected = mediaFilter == filter
+            val shape = RoundedCornerShape(8.dp)
+            Box(
+                modifier = Modifier
+                    .clip(shape)
+                    .background(if (selected) colors.iconActiveBg else colors.surfaceSubtle)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) colors.accent else colors.border,
+                        shape = shape,
+                    )
+                    .clickable { onSelectMediaFilter(filter) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = filter.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (selected) colors.accent else colors.textMuted,
+                )
+            }
+        }
     }
 
-    when (section) {
-        SearchMediaSection.SEARCH -> {
-            // Search input field
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.bg)
-                    .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search messages, files, senders…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.placeholder,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxWidth(),
+    if (mediaFilter == MediaFilter.DOCS) {
+        if (sharedDocs.isEmpty()) {
+            EmptyStateCard("No shared documents in this room yet.")
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sharedDocs.forEach { docMsg ->
+                    MemoryDocumentRow(
+                        message = docMsg,
+                        onClick = { onOpenDocument(docMsg) },
                     )
-                }
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier.size(24.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-
-            val trimmed = searchQuery.trim()
-            val matches = remember(messages, trimmed) {
-                if (trimmed.isEmpty()) {
-                    emptyList()
-                } else {
-                    val needle = trimmed.lowercase(Locale.getDefault())
-                    messages.asReversed()
-                        .filter { msg ->
-                            !msg.isOptimistic && (
-                                msg.text.contains(needle, ignoreCase = true) ||
-                                    (msg.fileName?.contains(needle, ignoreCase = true) == true) ||
-                                    (msg.replyTo?.text?.contains(needle, ignoreCase = true) == true) ||
-                                    PurrsConstants.senderInitial(msg.sender).contains(needle, ignoreCase = true) ||
-                                    PurrsConstants.messagePreviewLabel(msg).contains(needle, ignoreCase = true)
-                                )
-                        }
-                        .take(80)
-                }
-            }
-
-            if (trimmed.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceSubtle)
-                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Search across ${messages.size} messages in this room. Tap any match to jump straight to it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted,
-                    )
-                }
-            } else if (matches.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceSubtle)
-                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No messages matching \"$trimmed\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted,
-                    )
-                }
-            } else {
-                Text(
-                    text = if (matches.size == 1) "1 match" else "${matches.size} matches",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    matches.forEach { msg ->
-                        SearchResultRow(
-                            message = msg,
-                            onClick = { onSelectSearchResult(msg) },
-                        )
-                    }
                 }
             }
         }
-
-        SearchMediaSection.MEMORIES -> {
-            // Filter pills: All | Photos | Videos | Stickers | Docs
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                MediaFilter.entries.forEach { filter ->
-                    val selected = mediaFilter == filter
-                    val shape = RoundedCornerShape(8.dp)
-                    Box(
-                        modifier = Modifier
-                            .clip(shape)
-                            .background(if (selected) colors.iconActiveBg else colors.surfaceSubtle)
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) colors.accent else colors.border,
-                                shape = shape,
-                            )
-                            .clickable { onSelectMediaFilter(filter) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = filter.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (selected) colors.accent else colors.textMuted,
-                        )
-                    }
-                }
+    } else {
+        val filteredVisual = remember(sharedVisualMedia, mediaFilter) {
+            when (mediaFilter) {
+                MediaFilter.ALL -> sharedVisualMedia
+                MediaFilter.PHOTOS -> sharedVisualMedia.filter { it.type == "image" || it.type == "gif-mood" }
+                MediaFilter.VIDEOS -> sharedVisualMedia.filter { it.type == "video" }
+                MediaFilter.STICKERS -> sharedVisualMedia.filter { it.type == "sticker" }
+                MediaFilter.DOCS -> emptyList()
             }
+        }
 
-            if (mediaFilter == MediaFilter.DOCS) {
-                if (sharedDocs.isEmpty()) {
-                    EmptyMemoriesPlaceholder("No shared documents in this room yet.")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        sharedDocs.forEach { docMsg ->
-                            MemoryDocumentRow(
-                                message = docMsg,
-                                onClick = { onOpenDocument(docMsg) },
-                            )
-                        }
-                    }
+        if (filteredVisual.isEmpty()) {
+            EmptyStateCard(
+                when (mediaFilter) {
+                    MediaFilter.PHOTOS -> "No shared photos in this room yet."
+                    MediaFilter.VIDEOS -> "No shared videos in this room yet."
+                    MediaFilter.STICKERS -> "No shared stickers in this room yet."
+                    else -> "No shared photos, videos, or stickers yet."
                 }
-            } else {
-                val filteredVisual = remember(sharedVisualMedia, mediaFilter) {
-                    when (mediaFilter) {
-                        MediaFilter.ALL -> sharedVisualMedia
-                        MediaFilter.PHOTOS -> sharedVisualMedia.filter { it.type == "image" || it.type == "gif-mood" }
-                        MediaFilter.VIDEOS -> sharedVisualMedia.filter { it.type == "video" }
-                        MediaFilter.STICKERS -> sharedVisualMedia.filter { it.type == "sticker" }
-                        MediaFilter.DOCS -> emptyList()
-                    }
-                }
-
-                if (filteredVisual.isEmpty()) {
-                    EmptyMemoriesPlaceholder(
-                        when (mediaFilter) {
-                            MediaFilter.PHOTOS -> "No shared photos in this room yet."
-                            MediaFilter.VIDEOS -> "No shared videos in this room yet."
-                            MediaFilter.STICKERS -> "No shared stickers in this room yet."
-                            else -> "No shared photos, videos, or stickers yet."
-                        }
-                    )
-                } else {
-                    // 3-column square thumbnail grid with equal weights and aligned last row
-                    val rows = remember(filteredVisual) { filteredVisual.chunked(3) }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        rows.forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                rowItems.forEach { item ->
-                                    if (item.type == "video") {
-                                        MemoryVideoGridTile(
-                                            message = item,
-                                            resolveMediaFile = resolveMediaFile,
-                                            onClick = { onOpenVideo(item) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    } else {
-                                        MemoryImageGridTile(
-                                            message = item,
-                                            onClick = { onOpenImage(item) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                                repeat(3 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+            )
+        } else {
+            val rows = remember(filteredVisual) { filteredVisual.chunked(3) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        rowItems.forEach { item ->
+                            if (item.type == "video") {
+                                MemoryVideoGridTile(
+                                    message = item,
+                                    resolveMediaFile = resolveMediaFile,
+                                    onClick = { onOpenVideo(item) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                MemoryImageGridTile(
+                                    message = item,
+                                    onClick = { onOpenImage(item) },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
+                        }
+                        repeat(3 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -1276,7 +1710,7 @@ private fun MemoryVideoGridTile(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            // Leave dark placeholder with play badge
+            // Keep placeholder tile with play badge
         }
     }
 
@@ -1402,15 +1836,15 @@ private fun MemoryDocumentRow(
 }
 
 @Composable
-private fun EmptyMemoriesPlaceholder(message: String) {
+private fun EmptyStateCard(message: String) {
     val colors = PurrsThemeTokens.colors
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(colors.surfaceSubtle)
-            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
-            .padding(18.dp),
+            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+            .padding(14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1419,293 +1853,6 @@ private fun EmptyMemoriesPlaceholder(message: String) {
             color = colors.textMuted,
         )
     }
-}
-
-@Composable
-private fun AppearanceTabContent(
-    preferences: UserPreferences,
-    onSelectExperienceMode: (ExperienceMode) -> Unit,
-    onSetLargeText: (Boolean) -> Unit,
-    onSetDarkMode: (Boolean) -> Unit,
-    onSetAccent: (PurrsAccent) -> Unit,
-    onSetCompactMode: (Boolean) -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-
-    Text(
-        text = "Experience & Appearance",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.textMuted,
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = "Mode", style = MaterialTheme.typography.bodyMedium, color = colors.text)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlatChipButton(
-                label = "Classic",
-                primary = !preferences.isComfortMode,
-                onClick = { onSelectExperienceMode(ExperienceMode.CLASSIC) },
-            )
-            FlatChipButton(
-                label = "Comfort",
-                primary = preferences.isComfortMode,
-                onClick = { onSelectExperienceMode(ExperienceMode.COMFORT) },
-            )
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = "Text Size", style = MaterialTheme.typography.bodyMedium, color = colors.text)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlatChipButton(
-                label = "Normal",
-                primary = !preferences.largeText,
-                onClick = { onSetLargeText(false) },
-            )
-            FlatChipButton(
-                label = "Large",
-                primary = preferences.largeText,
-                onClick = { onSetLargeText(true) },
-            )
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = "Theme", style = MaterialTheme.typography.bodyMedium, color = colors.text)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlatChipButton(
-                label = "Light",
-                primary = !preferences.darkMode,
-                onClick = { onSetDarkMode(false) },
-            )
-            FlatChipButton(
-                label = "Dark",
-                primary = preferences.darkMode,
-                onClick = { onSetDarkMode(true) },
-            )
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = "Accent", style = MaterialTheme.typography.bodyMedium, color = colors.text)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AccentSwatch(
-                color = Color(0xFF3D3B37),
-                selected = preferences.accent == PurrsAccent.SLATE,
-                onClick = { onSetAccent(PurrsAccent.SLATE) },
-            )
-            AccentSwatch(
-                color = Color(0xFF4D6B57),
-                selected = preferences.accent == PurrsAccent.SAGE,
-                onClick = { onSetAccent(PurrsAccent.SAGE) },
-            )
-            AccentSwatch(
-                color = Color(0xFF7F545D),
-                selected = preferences.accent == PurrsAccent.ROSE,
-                onClick = { onSetAccent(PurrsAccent.ROSE) },
-            )
-            AccentSwatch(
-                color = Color(0xFF61577A),
-                selected = preferences.accent == PurrsAccent.LAVENDER,
-                onClick = { onSetAccent(PurrsAccent.LAVENDER) },
-            )
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = "Spacing", style = MaterialTheme.typography.bodyMedium, color = colors.text)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlatChipButton(
-                label = "Cozy",
-                primary = !preferences.compactMode,
-                onClick = { onSetCompactMode(false) },
-            )
-            FlatChipButton(
-                label = "Compact",
-                primary = preferences.compactMode,
-                onClick = { onSetCompactMode(true) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun DiagnosticsAndUpdateTabContent(
-    preferences: UserPreferences,
-    activeSender: String,
-    serverRoomId: String,
-    roomHashPrefix: String,
-    codeLength: Int,
-    connectionStatus: String,
-    lastSyncSummary: String,
-    lastSyncError: String?,
-    updateState: UpdateState,
-    onCopyDiagnostics: () -> Unit,
-    onReconnectAndSync: () -> Unit,
-    onCheckForUpdates: () -> Unit,
-    onLogout: () -> Unit,
-    onPanicExit: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-
-    Text(
-        text = "Connection & Diagnostics",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.textMuted,
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.surfaceSubtle)
-            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        DiagnosticLine(label = "Server", value = BuildConfig.PURRS_BASE_URL)
-        DiagnosticLine(
-            label = "Role",
-            value = "${PurrsConstants.senderInitial(activeSender)} ($activeSender) · $connectionStatus",
-        )
-        DiagnosticLine(
-            label = "room_id",
-            value = serverRoomId.ifEmpty { "—" },
-            mono = true,
-        )
-        DiagnosticLine(
-            label = "codeHash",
-            value = "${roomHashPrefix.ifEmpty { "—" }}… (code len=$codeLength)",
-            mono = true,
-        )
-        DiagnosticLine(label = "Last sync", value = lastSyncSummary)
-        DiagnosticLine(
-            label = "Last error",
-            value = lastSyncError ?: "None",
-            isError = lastSyncError != null,
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        FlatChipButton(
-            label = "Copy Info",
-            primary = false,
-            onClick = onCopyDiagnostics,
-            modifier = Modifier.weight(1f),
-        )
-        FlatChipButton(
-            label = "Sync Now",
-            primary = true,
-            onClick = onReconnectAndSync,
-            modifier = Modifier.weight(1f),
-        )
-    }
-
-    HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-    Text(
-        text = "App Update",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.textMuted,
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textMuted,
-        )
-        val updateLabel = when (updateState) {
-            is UpdateState.Checking -> "Checking…"
-            is UpdateState.Downloading -> "Downloading…"
-            is UpdateState.Available -> "Update v${updateState.info.versionName}"
-            is UpdateState.ReadyToInstall -> "Install v${updateState.info.versionName}"
-            else -> "Check for Updates"
-        }
-        FlatChipButton(
-            label = updateLabel,
-            primary = updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall,
-            onClick = onCheckForUpdates,
-        )
-    }
-
-    HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-    Text(
-        text = "Security",
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.textMuted,
-    )
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .border(BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)), RoundedCornerShape(8.dp))
-            .clickable(onClick = onLogout)
-            .padding(vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "Log Out (Forget Room)",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.error,
-        )
-    }
-
-    if (preferences.isComfortMode) {
-        Text(
-            text = "Double-tap \"Purrs\" panic exit is disabled in Comfort mode to prevent accidental lockouts.",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textMuted,
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.error.copy(alpha = 0.10f))
-                .border(BorderStroke(1.dp, colors.error), RoundedCornerShape(8.dp))
-                .clickable(onClick = onPanicExit)
-                .padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Panic Exit (Wipe & Close)",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.error,
-            )
-        }
-    }
-
-    Spacer(modifier = Modifier.height(2.dp))
 }
 
 @Composable

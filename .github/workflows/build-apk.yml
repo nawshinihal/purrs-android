@@ -33,7 +33,7 @@ jobs:
       - name: Compute App Version
         id: version
         run: |
-          MIN_CODE=25
+          MIN_CODE=26
           RUN_NUM="${{ github.run_number }}"
           if [ "$RUN_NUM" -gt "$MIN_CODE" ]; then
             CODE="$RUN_NUM"
