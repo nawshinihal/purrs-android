@@ -23,6 +23,7 @@ data class GameStateData(
     val gmaPromptIdx: Int = 0,
     val gmaRound: Int = 1,
     val gmaAnswers: Map<String, String> = emptyMap(),
+    val gmaUpdatedAt: Long = 0L,
     // Queens shared puzzle race
     val queensSeed: Long = 1001L,
     val queensRound: Int = 1,

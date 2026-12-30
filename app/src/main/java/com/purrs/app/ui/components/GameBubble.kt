@@ -11,13 +11,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -450,7 +453,7 @@ private fun ConnectFourGameCard(
 }
 
 /**
- * Guess My Answer — shared prompt card with encrypted simultaneous lock-in & reveal.
+ * Guess My Answer — shared poll-like prompt card with encrypted simultaneous lock-in & reveal.
  * Lazy-composed only when a "gma" game message is rendered.
  */
 @Composable
@@ -479,12 +482,11 @@ private fun GuessMyAnswerCard(
     } else {
         answers.keys.firstOrNull { it != activeSender } ?: ""
     }
-    val otherName = if (otherSenderKey.isNotEmpty()) {
-        PurrsConstants.displayName(otherSenderKey, nicknames)
-    } else {
-        "Other"
-    }
-    val revealed = !myAnswer.isNullOrBlank() && !otherAnswer.isNullOrBlank()
+    val myName = gmaFriendlyName(activeSender, nicknames, isSelf = true)
+    val otherName = gmaFriendlyName(otherSenderKey, nicknames, isSelf = false)
+    val hasMyAnswer = !myAnswer.isNullOrBlank()
+    val hasOtherAnswer = !otherAnswer.isNullOrBlank()
+    val revealed = hasMyAnswer && hasOtherAnswer
 
     var inputText by remember(state.gmaRound, state.gmaPromptIdx) { mutableStateOf("") }
 
@@ -497,7 +499,7 @@ private fun GuessMyAnswerCard(
     }
 
     Column(
-        modifier = Modifier.widthIn(min = 228.dp, max = 264.dp),
+        modifier = Modifier.widthIn(min = 236.dp, max = 272.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -525,34 +527,37 @@ private fun GuessMyAnswerCard(
 
         if (revealed) {
             val isMatch = myAnswer!!.trim().equals(otherAnswer!!.trim(), ignoreCase = true)
-            AnimatedVisibility(
-                visible = true,
-                enter = fadeIn(tween(200, easing = FastOutSlowInEasing)),
+            Text(
+                text = if (isMatch) "Match" else "No match",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (isMatch) colors.accent else colors.textMuted,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.surface)
+                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
+                GmaRevealColumn(
+                    name = myName,
+                    answer = myAnswer,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.surface)
-                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = if (isMatch) "Exact match!" else "Revealed",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isMatch) colors.accent else colors.textMuted,
-                    )
-                    GmaRevealLine(
-                        name = PurrsConstants.displayName(activeSender, nicknames),
-                        answer = myAnswer,
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = colors.border)
-                    GmaRevealLine(
-                        name = otherName,
-                        answer = otherAnswer,
-                    )
-                }
+                        .fillMaxHeight()
+                        .width(1.dp)
+                        .background(colors.border),
+                )
+                GmaRevealColumn(
+                    name = otherName,
+                    answer = otherAnswer,
+                    modifier = Modifier.weight(1f),
+                )
             }
 
             if (enabled) {
@@ -563,7 +568,19 @@ private fun GuessMyAnswerCard(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-        } else if (myAnswer.isNullOrBlank()) {
+        } else if (!hasMyAnswer) {
+            Text(
+                text = if (hasOtherAnswer) {
+                    "$otherName locked their answer — your turn"
+                } else {
+                    "Lock in your answer secretly"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (hasOtherAnswer) FontWeight.Medium else FontWeight.Normal,
+                ),
+                color = if (hasOtherAnswer) colors.accent else colors.textMuted,
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -576,7 +593,7 @@ private fun GuessMyAnswerCard(
                 Box(modifier = Modifier.weight(1f)) {
                     if (inputText.isEmpty()) {
                         Text(
-                            text = "Lock in your answer…",
+                            text = "Type your answer…",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.placeholder,
                         )
@@ -602,7 +619,7 @@ private fun GuessMyAnswerCard(
             )
         } else {
             Text(
-                text = "Locked in · Waiting for $otherName…",
+                text = "You locked your answer — waiting for $otherName",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textMuted,
             )
@@ -610,10 +627,34 @@ private fun GuessMyAnswerCard(
     }
 }
 
+private fun gmaFriendlyName(
+    senderKey: String,
+    nicknames: Map<String, String>,
+    isSelf: Boolean,
+): String {
+    return try {
+        val nick = nicknames[senderKey]?.trim()
+        if (!nick.isNullOrEmpty()) return nick
+        if (senderKey.isNotBlank() && !PurrsConstants.isLegacyTwoUserSender(senderKey)) {
+            return senderKey.trim()
+        }
+        if (isSelf) "You" else "Partner"
+    } catch (_: Throwable) {
+        if (isSelf) "You" else "Partner"
+    }
+}
+
 @Composable
-private fun GmaRevealLine(name: String, answer: String) {
+private fun GmaRevealColumn(
+    name: String,
+    answer: String,
+    modifier: Modifier = Modifier,
+) {
     val colors = PurrsThemeTokens.colors
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         Text(
             text = name,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),

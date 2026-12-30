@@ -521,15 +521,17 @@ fun ChatScreen(
         }
     }
 
-    // Auto-scroll smoothly when new message arrives near bottom, or increment unread badge when scrolled up
+    // Auto-scroll smoothly when new message or bumped Guess My Answer round arrives near bottom
     val latestMsg = state.messages.lastOrNull()
     val latestMsgId = latestMsg?.id
+    val latestMsgTs = latestMsg?.ts ?: 0L
     val latestIsMine = latestMsg?.sender == state.activeSender
-    LaunchedEffect(latestMsgId) {
+    val latestIsGma = latestMsg?.type == "game" && latestMsg.game == "gma"
+    LaunchedEffect(latestMsgId, latestMsgTs) {
         if (latestMsgId != null) {
             val prevId = lastObservedLatestId
             lastObservedLatestId = latestMsgId
-            if (latestIsMine || listState.firstVisibleItemIndex <= 2) {
+            if (latestIsMine || latestIsGma || listState.firstVisibleItemIndex <= 2) {
                 scrolledUpUnreadCount = 0
                 listState.animateScrollToItem(0)
             } else if (prevId != null && prevId != latestMsgId) {

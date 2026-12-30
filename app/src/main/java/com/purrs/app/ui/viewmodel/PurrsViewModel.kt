@@ -1240,11 +1240,26 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 } ?: return@collect
                                 _uiState.update { state ->
-                                    state.copy(
-                                        messages = state.messages.map { m ->
-                                            if (m.id == event.id) m.copy(gameState = nextGameState) else m
-                                        }
-                                    )
+                                    if (targetMsg.game == "gma") {
+                                        val bumpedTs = maxOf(
+                                            targetMsg.ts,
+                                            nextGameState.gmaUpdatedAt,
+                                            System.currentTimeMillis(),
+                                        )
+                                        val updatedMsg = targetMsg.copy(
+                                            gameState = nextGameState,
+                                            ts = bumpedTs,
+                                        )
+                                        state.copy(
+                                            messages = state.messages.filterNot { it.id == event.id } + updatedMsg,
+                                        )
+                                    } else {
+                                        state.copy(
+                                            messages = state.messages.map { m ->
+                                                if (m.id == event.id) m.copy(gameState = nextGameState) else m
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2580,6 +2595,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             "gma" -> JSONObject()
                 .put("promptIdx", initialPromptIdx)
                 .put("round", 1)
+                .put("updatedAt", System.currentTimeMillis())
                 .put("answers", JSONObject())
             "queens" -> JSONObject()
                 .put("seed", initialQueensSeed)
@@ -2604,6 +2620,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 gmaPromptIdx = initialPromptIdx,
                 gmaRound = 1,
                 gmaAnswers = emptyMap(),
+                gmaUpdatedAt = initialJson.optLong("updatedAt", System.currentTimeMillis()),
                 rawStateJson = initialJson.toString(),
             )
             "queens" -> GameStateData(
@@ -2875,6 +2892,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             .put("iv", enc.iv),
                     )
                     baseJson.put("answers", answersObj)
+                    baseJson.put("updatedAt", System.currentTimeMillis())
 
                     if (!socketClient.emitGameUpdate(message.id, baseJson)) {
                         showErrorToast("Not connected to room — unable to lock answer")
@@ -2904,6 +2922,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             val nextState = JSONObject()
                 .put("promptIdx", nextPromptIdx)
                 .put("round", nextRound)
+                .put("updatedAt", System.currentTimeMillis())
                 .put("answers", JSONObject())
 
             if (!socketClient.emitGameUpdate(message.id, nextState)) {

@@ -565,6 +565,13 @@ class PurrsApiClient(
                 null
             }
 
+            val rawTs = if (raw.isNull("ts")) System.currentTimeMillis() else raw.optLong("ts", System.currentTimeMillis())
+            val effectiveTs = if (msgType == "game" && gameType == "gma") {
+                maxOf(rawTs, parsedGameState?.gmaUpdatedAt ?: 0L)
+            } else {
+                rawTs
+            }
+
             return ChatMessage(
                 id = raw.optNonNullString("id") ?: "",
                 sender = raw.optNonNullString("sender") ?: "me",
@@ -580,7 +587,7 @@ class PurrsApiClient(
                 game = gameType,
                 gameState = parsedGameState,
                 reactions = reactions,
-                ts = if (raw.isNull("ts")) System.currentTimeMillis() else raw.optLong("ts", System.currentTimeMillis()),
+                ts = effectiveTs,
                 edited = edited,
                 isOptimistic = false,
                 decryptError = decryptError,
@@ -653,10 +660,12 @@ class PurrsApiClient(
                     }
                     val promptIdx = if (rawState.isNull("promptIdx")) 0 else rawState.optInt("promptIdx", 0).coerceAtLeast(0)
                     val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    val updatedAt = if (rawState.isNull("updatedAt")) 0L else rawState.optLong("updatedAt", 0L).coerceAtLeast(0L)
                     GameStateData(
                         gmaPromptIdx = promptIdx,
                         gmaRound = round,
                         gmaAnswers = decodedAnswers,
+                        gmaUpdatedAt = updatedAt,
                         rawStateJson = rawState.toString(),
                     )
                 } catch (_: Throwable) {
