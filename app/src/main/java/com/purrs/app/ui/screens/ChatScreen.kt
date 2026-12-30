@@ -544,18 +544,12 @@ fun ChatScreen(
                 .background(colors.bg)
                 .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
         ) {
-            // Flat minimalist header
-            val partnerKey = PurrsConstants.otherSender(state.activeSender)
-            val partnerNickname = if (!state.isCurrentRoomGroup && partnerKey.isNotEmpty()) {
-                state.nicknames[partnerKey]?.takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
+            // Flat minimalist header (keep "Purrs" title permanently regardless of nicknames)
             ChatHeader(
-                headerTitle = when {
-                    state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty() -> state.currentGroupName
-                    partnerNickname != null -> partnerNickname
-                    else -> "Purrs"
+                headerTitle = if (state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty()) {
+                    state.currentGroupName
+                } else {
+                    "Purrs"
                 },
                 activeSender = state.activeSender,
                 nicknames = state.nicknames,
