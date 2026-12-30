@@ -199,6 +199,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var unreadCount: Int = 0
     private val unreadMessageIds = LinkedHashSet<String>()
     private val pinnedNoteToMessageId = mutableMapOf<String, String>()
+    private data class PendingOutgoingText(
+        val tempId: String,
+        val roomHash: String,
+        val text: String,
+        val replyTo: ReplySnapshot?,
+    )
+    private val pendingTextQueue = ArrayDeque<PendingOutgoingText>()
+    private var isFlushingTextQueue: Boolean = false
     private var isTypingLocal: Boolean = false
     private var typingDebounceJob: Job? = null
     private var typingStopJob: Job? = null
@@ -206,6 +214,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var toastJob: Job? = null
     private var syncJob: Job? = null
     private var updateJob: Job? = null
+    private var pendingConnectErrorJob: Job? = null
 
     init {
         observeSocketEvents()
@@ -681,6 +690,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun enterRoom(session: ActiveSession) {
         syncJob?.cancel()
+        pendingConnectErrorJob?.cancel()
+        pendingTextQueue.clear()
+        isFlushingTextQueue = false
         socketClient.disconnect()
         voicePlayer.stop()
         voiceRecorder.cancel()
@@ -936,6 +948,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         activeSession = null
         hasCompletedInitialJoin = false
         pinnedNoteToMessageId.clear()
+        pendingConnectErrorJob?.cancel()
+        pendingTextQueue.clear()
+        isFlushingTextQueue = false
 
         _uiState.update {
             PurrsUiState(
@@ -969,6 +984,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         activeSession = null
         hasCompletedInitialJoin = false
         pinnedNoteToMessageId.clear()
+        pendingConnectErrorJob?.cancel()
+        pendingTextQueue.clear()
+        isFlushingTextQueue = false
 
         _uiState.value = PurrsUiState()
 
@@ -1014,6 +1032,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     when (event) {
                         PurrsSocketEvent.TransportConnected -> {
+                            pendingConnectErrorJob?.cancel()
                             // Do NOT turn dot green until join_room is ACKed ok:true
                             _uiState.update {
                                 it.copy(
@@ -1038,10 +1057,24 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             _uiState.update {
                                 it.copy(
                                     isConnected = false,
-                                    connectionStatus = "Connection error",
+                                    connectionStatus = "Reconnecting…",
                                 )
                             }
-                            showErrorToast("Socket error: ${event.message}")
+                            // Suppress split-second transient WebSocket errors on resume/reconnect;
+                            // only surface an error banner if still disconnected after a 3.5s grace window.
+                            pendingConnectErrorJob?.cancel()
+                            val errMsg = event.message
+                            val errRoomHash = session.roomHash
+                            pendingConnectErrorJob = viewModelScope.launch {
+                                delay(3500L)
+                                if (activeSession?.roomHash == errRoomHash &&
+                                    !socketClient.isReadyForRoom &&
+                                    !_uiState.value.isConnected
+                                ) {
+                                    _uiState.update { it.copy(connectionStatus = "Connection error") }
+                                    showErrorToast("Socket error: $errMsg")
+                                }
+                            }
                         }
 
                         is PurrsSocketEvent.JoinFailed -> {
@@ -1061,6 +1094,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         is PurrsSocketEvent.JoinedRoom -> {
+                            pendingConnectErrorJob?.cancel()
                             val isReconnect = hasCompletedInitialJoin
                             hasCompletedInitialJoin = true
                             val prevRoomId = _uiState.value.serverRoomId
@@ -1105,6 +1139,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             if (isReconnect) {
                                 syncRoomFromServer(showStatusOnSuccess = false)
                             }
+                            flushPendingTextQueue(session)
                             markRoomAsSeen()
                         }
 
@@ -1509,17 +1544,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        if (!socketClient.isReadyForRoom) {
-            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
-            showErrorToast("Not connected to room yet — reconnecting…")
-            return
-        }
-
-        setLocalTyping(false)
-
         // Handle editing an existing text message (only apply after server ACK)
         val editMsg = state.editTarget
         if (editMsg != null) {
+            if (!socketClient.isReadyForRoom) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Reconnecting — please tap save again in a moment")
+                return
+            }
+            setLocalTyping(false)
             if (trimmed == editMsg.text) {
                 _uiState.update { it.copy(draftText = "", editTarget = null) }
                 return
@@ -1560,7 +1593,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Optimistic UI: shows "Sending…" (NEVER "Sent") until server ACKs ok:true with saved message
+        setLocalTyping(false)
+
+        // Optimistic UI: shows "Sending…" (NEVER "Sent") until server ACKs ok:true with saved message.
+        // If reconnecting, queue the message instead of dropping it and flush automatically on JoinedRoom.
         val replySnapshot = state.replyTarget
         val tempId = "opt-${UUID.randomUUID()}"
         val optimisticMsg = ChatMessage(
@@ -1571,6 +1607,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             replyTo = replySnapshot,
             ts = System.currentTimeMillis(),
             isOptimistic = true,
+            sendFailed = false,
         )
 
         _uiState.update {
@@ -1581,32 +1618,145 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        val pendingItem = PendingOutgoingText(
+            tempId = tempId,
+            roomHash = session.roomHash,
+            text = trimmed,
+            replyTo = replySnapshot,
+        )
+
+        if (!socketClient.isReadyForRoom) {
+            enqueuePendingText(pendingItem)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+            return
+        }
+
+        viewModelScope.launch {
+            dispatchTextMessage(session, pendingItem)
+        }
+    }
+
+    fun retryFailedMessage(message: ChatMessage) {
+        val session = activeSession ?: return
+        if (!message.isOptimistic || message.type != "text") return
+
+        _uiState.update { s ->
+            s.copy(
+                messages = s.messages.map { m ->
+                    if (m.id == message.id) m.copy(sendFailed = false) else m
+                }
+            )
+        }
+
+        val pendingItem = PendingOutgoingText(
+            tempId = message.id,
+            roomHash = session.roomHash,
+            text = message.text,
+            replyTo = message.replyTo,
+        )
+
+        if (!socketClient.isReadyForRoom) {
+            enqueuePendingText(pendingItem)
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+            return
+        }
+
+        viewModelScope.launch {
+            dispatchTextMessage(session, pendingItem)
+        }
+    }
+
+    private fun enqueuePendingText(item: PendingOutgoingText) {
+        if (pendingTextQueue.none { it.tempId == item.tempId }) {
+            pendingTextQueue.addLast(item)
+        }
+    }
+
+    private fun markOptimisticSendFailed(tempId: String) {
+        _uiState.update { s ->
+            s.copy(
+                messages = s.messages.map { m ->
+                    if (m.id == tempId) m.copy(sendFailed = true) else m
+                }
+            )
+        }
+    }
+
+    private suspend fun dispatchTextMessage(session: ActiveSession, item: PendingOutgoingText): Boolean {
+        return try {
+            val enc = withContext(Dispatchers.Default) {
+                PurrsCrypto.encryptStringParts(
+                    PurrsCrypto.encodePlainPayload(item.text, item.replyTo),
+                    session.encryptionKey,
+                )
+            }
+            val result = socketClient.emitTextMessage("text", enc.ciphertext, enc.iv)
+            result.fold(
+                onSuccess = { serverMsgJson ->
+                    val decoded = withContext(Dispatchers.Default) {
+                        PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                    }
+                    reconcileServerMessage(decoded = decoded, preferredOptimisticId = item.tempId)
+                    true
+                },
+                onFailure = { err ->
+                    if (!socketClient.isReadyForRoom) {
+                        // Connection dropped mid-send — keep queued for automatic retry on reconnect
+                        enqueuePendingText(item)
+                        socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                    } else {
+                        markOptimisticSendFailed(item.tempId)
+                        showErrorToast(err.message ?: "Message failed to send — tap to retry")
+                    }
+                    false
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (!socketClient.isReadyForRoom) {
+                enqueuePendingText(item)
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+            } else {
+                markOptimisticSendFailed(item.tempId)
+                showErrorToast(t.message ?: "Unable to send message — tap to retry")
+            }
+            false
+        }
+    }
+
+    private fun flushPendingTextQueue(session: ActiveSession) {
+        if (isFlushingTextQueue || pendingTextQueue.isEmpty()) return
+        isFlushingTextQueue = true
         viewModelScope.launch {
             try {
-                val enc = withContext(Dispatchers.Default) {
-                    PurrsCrypto.encryptStringParts(
-                        PurrsCrypto.encodePlainPayload(trimmed, replySnapshot),
-                        session.encryptionKey,
-                    )
+                while (pendingTextQueue.isNotEmpty()) {
+                    if (activeSession?.roomHash != session.roomHash || !socketClient.isReadyForRoom) {
+                        break
+                    }
+                    val next = pendingTextQueue.removeFirst()
+                    if (next.roomHash != session.roomHash) continue
+                    // Skip if message was already reconciled by server sync
+                    val stillPending = _uiState.value.messages.any { it.id == next.tempId && it.isOptimistic }
+                    if (!stillPending) continue
+
+                    _uiState.update { s ->
+                        s.copy(
+                            messages = s.messages.map { m ->
+                                if (m.id == next.tempId) m.copy(sendFailed = false) else m
+                            }
+                        )
+                    }
+
+                    val ok = dispatchTextMessage(session, next)
+                    if (!ok && !socketClient.isReadyForRoom) {
+                        break
+                    }
                 }
-                val result = socketClient.emitTextMessage("text", enc.ciphertext, enc.iv)
-                result.fold(
-                    onSuccess = { serverMsgJson ->
-                        val decoded = withContext(Dispatchers.Default) {
-                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
-                        }
-                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
-                    },
-                    onFailure = { err ->
-                        rollbackOptimisticMessage(tempId, restoreDraft = trimmed, restoreReply = replySnapshot)
-                        showErrorToast(err.message ?: "Message failed to send")
-                    },
-                )
             } catch (e: CancellationException) {
                 throw e
-            } catch (t: Throwable) {
-                rollbackOptimisticMessage(tempId, restoreDraft = trimmed, restoreReply = replySnapshot)
-                showErrorToast(t.message ?: "Unable to send message")
+            } finally {
+                isFlushingTextQueue = false
             }
         }
     }

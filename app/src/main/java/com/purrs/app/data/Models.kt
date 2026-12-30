@@ -49,6 +49,7 @@ data class ChatMessage(
     val ts: Long = System.currentTimeMillis(),
     val edited: Boolean = false,
     val isOptimistic: Boolean = false,
+    val sendFailed: Boolean = false,
     val localMediaPath: String? = null,
     val decryptError: String? = null,
 )

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pets
@@ -90,8 +91,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -168,6 +171,7 @@ fun ChatScreen(
     voicePlayback: VoicePlaybackState,
     onDraftChanged: (String) -> Unit,
     onSendText: () -> Unit,
+    onRetryFailedMessage: (ChatMessage) -> Unit = {},
     onAppendEmoji: (String) -> Unit,
     onSendEmojiSticker: (String) -> Unit,
     onSendSavedSticker: (SavedSticker) -> Unit,
@@ -243,6 +247,7 @@ fun ChatScreen(
     val colors = PurrsThemeTokens.colors
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -701,6 +706,7 @@ fun ChatScreen(
                                         onJumpToMessage = { id -> jumpToMessage(id) },
                                         onImageClick = { onOpenLightbox(msg) },
                                         onDrawOnTopDoodle = { launchDrawOnTopDoodle(msg) },
+                                        onRetrySend = { onRetryFailedMessage(msg) },
                                         onOpenVideoFullscreen = { fullscreenVideoMessage = msg },
                                         onOpenDocument = { openDocumentMessage(msg) },
                                         openingDocumentId = openingDocumentId,
@@ -896,6 +902,15 @@ fun ChatScreen(
             onReply = {
                 actionTargetMessage = null
                 onReplyTo(target)
+            },
+            onCopy = if (target.text.isNotBlank()) {
+                {
+                    actionTargetMessage = null
+                    clipboard.setText(AnnotatedString(target.text))
+                    onShowToast("Copied")
+                }
+            } else {
+                null
             },
             onTogglePin = {
                 actionTargetMessage = null
@@ -1315,6 +1330,7 @@ private fun MessageActionSheet(
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
     onReply: () -> Unit,
+    onCopy: (() -> Unit)? = null,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onDrawOnTop: () -> Unit = {},
@@ -1373,6 +1389,15 @@ private fun MessageActionSheet(
                 tint = colors.text,
                 onClick = onReply,
             )
+
+            if (onCopy != null) {
+                ActionMenuRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = "Copy",
+                    tint = colors.text,
+                    onClick = onCopy,
+                )
+            }
 
             if (!message.isOptimistic) {
                 ActionMenuRow(

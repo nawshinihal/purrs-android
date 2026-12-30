@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                         voicePlayback = voicePlayback,
                         onDraftChanged = viewModel::onDraftTextChanged,
                         onSendText = viewModel::sendDraftMessage,
+                        onRetryFailedMessage = viewModel::retryFailedMessage,
                         onAppendEmoji = viewModel::appendEmojiToDraft,
                         onSendEmojiSticker = viewModel::sendEmojiSticker,
                         onSendSavedSticker = viewModel::sendSavedSticker,

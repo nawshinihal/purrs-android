@@ -94,6 +94,7 @@ fun MessageRow(
     onJumpToMessage: (String) -> Unit,
     onImageClick: () -> Unit,
     onDrawOnTopDoodle: () -> Unit = {},
+    onRetrySend: () -> Unit = {},
     onOpenVideoFullscreen: () -> Unit,
     onOpenDocument: () -> Unit,
     openingDocumentId: String? = null,
@@ -235,7 +236,11 @@ fun MessageRow(
                     .alpha(if (message.isOptimistic) 0.78f else 1f)
                     .combinedClickable(
                         onClick = {
-                            if (isPhoto || isImageSticker || isDoodle) onImageClick()
+                            if (message.sendFailed && isOutgoing) {
+                                onRetrySend()
+                            } else if (isPhoto || isImageSticker || isDoodle) {
+                                onImageClick()
+                            }
                         },
                         onDoubleClick = onDoubleTap,
                         onLongClick = onLongPress,
@@ -522,11 +527,12 @@ fun MessageRow(
                 )
             }
 
-            // Compact metadata (timestamp + edited + Sent/Seen/Sending…)
-            if (showMeta || message.isOptimistic) {
+            // Compact metadata (timestamp + edited + Sent/Seen/Sending…/Not sent)
+            if (showMeta || message.isOptimistic || message.sendFailed) {
                 val timeLabel = remember(message.ts) { formatMessageTime(message.ts) }
                 val statusText = when {
                     !isOutgoing -> null
+                    message.sendFailed -> "Not sent · Tap to retry"
                     message.isOptimistic -> "Sending…"
                     isSeen -> "Seen"
                     else -> "Sent"
@@ -554,9 +560,18 @@ fun MessageRow(
                             text = "· $statusText",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.5.sp,
-                                fontWeight = if (isSeen) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (isSeen || message.sendFailed) FontWeight.SemiBold else FontWeight.Normal,
                             ),
-                            color = if (isSeen) colors.statusSeen else colors.statusSent,
+                            color = when {
+                                message.sendFailed -> colors.error
+                                isSeen -> colors.statusSeen
+                                else -> colors.statusSent
+                            },
+                            modifier = if (message.sendFailed) {
+                                Modifier.clickable(onClick = onRetrySend)
+                            } else {
+                                Modifier
+                            },
                         )
                     }
                 }
