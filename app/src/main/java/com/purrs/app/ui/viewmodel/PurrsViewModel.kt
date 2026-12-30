@@ -24,6 +24,7 @@ import com.purrs.app.media.VoicePlayerManager
 import com.purrs.app.media.VoiceRecorderManager
 import com.purrs.app.update.InstallLaunchResult
 import com.purrs.app.update.UpdateState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -151,7 +152,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     activeSender = saved.sender,
                 )
                 enterRoom(session)
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 _uiState.update { it.copy(isUnlocking = false) }
             }
         }
@@ -189,6 +192,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         gateError = null,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -340,8 +345,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     showErrorToast(
                         "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
                     )
+                } else {
+                    clearErrorBanner()
                 }
                 socketClient.connect(session.roomHash, session.activeSender)
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 if (activeSession?.roomHash != session.roomHash) return@launch
                 val err = t.message ?: "Unable to connect to Purrs."
@@ -410,7 +419,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         lastSyncError = if (snapshot.decryptErrorCount > 0) {
                             "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
                         } else {
-                            state.lastSyncError
+                            null
                         },
                         otherReadTs = maxOf(state.otherReadTs, snapshot.otherLastSeen),
                         otherOnline = snapshot.otherOnline,
@@ -423,11 +432,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     showErrorToast(
                         "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
                     )
-                } else if (showStatusOnSuccess) {
-                    val roomTag = snapshot.roomId.take(8).ifEmpty { session.roomHash.take(8) }
-                    showToast("Synced room #$roomTag · ${snapshot.messages.size} msgs")
+                } else {
+                    clearErrorBanner()
+                    if (showStatusOnSuccess) {
+                        val roomTag = snapshot.roomId.take(8).ifEmpty { session.roomHash.take(8) }
+                        showToast("Synced room #$roomTag · ${snapshot.messages.size} msgs")
+                    }
                 }
                 markRoomAsSeen()
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 val err = "Fetch failed: ${t.message ?: "Network error"}"
                 _uiState.update { it.copy(lastSyncError = err) }
@@ -550,10 +564,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             _uiState.update {
                                 it.copy(
                                     isConnected = false,
-                                    connectionStatus = "Join failed",
+                                    connectionStatus = if (event.silent) "Joining room…" else "Join failed",
                                 )
                             }
-                            showErrorToast("Room join error: ${event.message}")
+                            if (!event.silent) {
+                                showErrorToast("Room join error: ${event.message}")
+                            }
                         }
 
                         is PurrsSocketEvent.ProtocolError -> {
@@ -564,17 +580,26 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             val isReconnect = hasCompletedInitialJoin
                             hasCompletedInitialJoin = true
                             val prevRoomId = _uiState.value.serverRoomId
-                            if (prevRoomId.isNotEmpty() && event.roomId.isNotEmpty() && prevRoomId != event.roomId) {
-                                showErrorToast("Room ID mismatch: REST=$prevRoomId vs WS=${event.roomId}")
+                            val hasRoomMismatch = prevRoomId.isNotEmpty() &&
+                                event.roomId.isNotEmpty() &&
+                                prevRoomId != event.roomId
+
+                            if (!hasRoomMismatch) {
+                                clearErrorBanner()
                             }
+
                             _uiState.update { state ->
                                 state.copy(
                                     serverRoomId = event.roomId.ifEmpty { state.serverRoomId },
                                     isConnected = true,
                                     connectionStatus = "Connected",
+                                    lastSyncError = if (hasRoomMismatch) state.lastSyncError else null,
                                     otherOnline = event.online[other] ?: state.otherOnline,
                                     otherPresenceLastSeen = event.lastSeen[other] ?: state.otherPresenceLastSeen,
                                 )
+                            }
+                            if (hasRoomMismatch) {
+                                showErrorToast("Room ID mismatch: REST=$prevRoomId vs WS=${event.roomId}")
                             }
                             if (isReconnect) {
                                 syncRoomFromServer(showStatusOnSuccess = false)
@@ -707,6 +732,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     showErrorToast("Socket handler error: ${t.message ?: t.javaClass.simpleName}")
                 }
@@ -851,6 +878,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                             showErrorToast(err.message ?: "Unable to save edit")
                         },
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (t: Throwable) {
                     _uiState.update { s -> s.copy(editTarget = editMsg, draftText = trimmed) }
                     showErrorToast(t.message ?: "Unable to save edit")
@@ -901,6 +930,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         showErrorToast(err.message ?: "Message failed to send")
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId, restoreDraft = trimmed, restoreReply = replySnapshot)
                 showErrorToast(t.message ?: "Unable to send message")
@@ -958,6 +989,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         showErrorToast(err.message ?: "Sticker failed to send")
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId)
                 showErrorToast(t.message ?: "Unable to send sticker")
@@ -989,6 +1022,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         else -> "webp"
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 showErrorToast(t.message ?: "Unable to send saved sticker")
             }
@@ -998,9 +1033,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSavedSticker(item: SavedSticker) {
         val session = activeSession ?: return
         viewModelScope.launch {
-            runCatching {
+            try {
                 apiClient.deleteCustomSticker(session.roomHash, item.id)
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
                 showErrorToast(err.message ?: "Unable to delete sticker")
             }
         }
@@ -1154,6 +1191,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         sendTextCaptionAfterMedia(session, optionalCaption)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -1196,6 +1235,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         showErrorToast(err.message ?: "Caption failed to send")
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId, restoreDraft = caption)
                 showErrorToast(t.message ?: "Unable to send caption")
@@ -1251,6 +1292,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 label = label,
             )
             showToast(if (label == "gif") "Saved GIF to Stickers" else "Saved to Stickers")
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             _uiState.update { state ->
                 state.copy(savedStickers = state.savedStickers.filterNot { it.id == tempId })
@@ -1351,6 +1394,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         showErrorToast(err.message ?: "Media message failed to send")
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId)
                 showErrorToast(t.message ?: "Unable to upload media")
@@ -1596,6 +1641,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         showErrorToast(err.message ?: "Unable to start game")
                     },
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 rollbackOptimisticMessage(tempId)
                 showErrorToast(t.message ?: "Unable to start game")
@@ -1676,6 +1723,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 if (!socketClient.emitGameUpdate(message.id, baseJson)) {
                     showErrorToast("Not connected to room — unable to lock pick")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 showErrorToast(t.message ?: "Unable to lock pick")
             }
@@ -1888,6 +1937,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun clearErrorBanner() {
+        if (_uiState.value.toastIsError) {
+            toastJob?.cancel()
+            toastJob = null
+            _uiState.update { it.copy(toastMessage = null, toastIsError = false) }
+        }
+    }
+
     fun showErrorToast(message: String) {
         toastJob?.cancel()
         _uiState.update {
@@ -1898,7 +1955,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         toastJob = viewModelScope.launch {
-            delay(3600L)
+            delay(4000L)
             _uiState.update { it.copy(toastMessage = null, toastIsError = false) }
         }
     }

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.purrs.app.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -51,7 +52,7 @@ class AppUpdater(
     suspend fun checkForUpdate(
         manifestUrl: String = BuildConfig.UPDATE_MANIFEST_URL,
     ): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val req = Request.Builder()
                 .url(manifestUrl)
                 .header("Cache-Control", "no-store")
@@ -59,7 +60,7 @@ class AppUpdater(
                 .get()
                 .build()
 
-            httpClient.newCall(req).execute().use { res ->
+            val info = httpClient.newCall(req).execute().use { res ->
                 val raw = res.body?.string().orEmpty()
                 if (!res.isSuccessful) {
                     throw IOException("HTTP ${res.code}: Unable to fetch update manifest")
@@ -82,6 +83,11 @@ class AppUpdater(
                     null
                 }
             }
+            Result.success(info)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -89,7 +95,7 @@ class AppUpdater(
         info: UpdateInfo,
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val dir = updatesDir
             // Remove stale cached APKs
             dir.listFiles()?.forEach { runCatching { it.delete() } }
@@ -103,7 +109,7 @@ class AppUpdater(
                 .get()
                 .build()
 
-            httpClient.newCall(req).execute().use { res ->
+            val file = httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     throw IOException("HTTP ${res.code}: APK download failed")
                 }
@@ -147,6 +153,11 @@ class AppUpdater(
                 onProgress(1f, downloaded, if (totalBytes > 0L) totalBytes else downloaded)
                 target
             }
+            Result.success(file)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

@@ -56,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.purrs.app.media.GifExpression
 import com.purrs.app.media.GifMakerEngine
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -85,6 +86,8 @@ fun GifStudioDialog(
         try {
             sourceBitmap = GifMakerEngine.loadSourceBitmap(context, uri, GifMakerEngine.EXPORT_MAX_DIM)
             isLoading = false
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             isLoading = false
             onError(t.message ?: "Could not load image for GIF Maker")
@@ -140,6 +143,8 @@ fun GifStudioDialog(
                 } else {
                     onSendGif(gifBytes)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 isEncoding = false
                 onError(t.message ?: "Unable to encode animated GIF")

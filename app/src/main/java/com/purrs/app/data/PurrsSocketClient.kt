@@ -3,6 +3,8 @@ package com.purrs.app.data
 import io.socket.client.Ack
 import io.socket.client.IO
 import io.socket.client.Socket
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -15,6 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlin.math.min
 
 sealed interface PurrsSocketEvent {
     data object TransportConnected : PurrsSocketEvent
@@ -25,7 +28,11 @@ sealed interface PurrsSocketEvent {
         val online: Map<String, Boolean>,
         val lastSeen: Map<String, Long>,
     ) : PurrsSocketEvent
-    data class JoinFailed(val message: String) : PurrsSocketEvent
+    data class JoinFailed(
+        val message: String,
+        val attempt: Int = 1,
+        val silent: Boolean = false,
+    ) : PurrsSocketEvent
     data class ProtocolError(val message: String) : PurrsSocketEvent
     data class PresenceUpdate(
         val online: Map<String, Boolean>,
@@ -66,6 +73,12 @@ class PurrsSocketClient(
     @Volatile
     private var joinRetryTask: ScheduledFuture<*>? = null
 
+    @Volatile
+    private var activeJoinTimeoutTask: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var joinAttemptCount: Int = 0
+
     private val _events = MutableSharedFlow<PurrsSocketEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<PurrsSocketEvent> = _events.asSharedFlow()
 
@@ -80,6 +93,7 @@ class PurrsSocketClient(
         activeCodeHash = codeHash
         activeSender = sender
         isRoomJoined = false
+        joinAttemptCount = 0
 
         val options = IO.Options().apply {
             path = "/socket.io"
@@ -100,13 +114,15 @@ class PurrsSocketClient(
 
         s.on(Socket.EVENT_CONNECT) {
             isRoomJoined = false
+            joinAttemptCount = 0
             _events.tryEmit(PurrsSocketEvent.TransportConnected)
-            emitJoinRoom(s)
+            emitJoinRoom(s, attempt = 1)
         }
 
         s.on(Socket.EVENT_DISCONNECT) { args ->
             isRoomJoined = false
-            cancelJoinRetry()
+            joinAttemptCount = 0
+            cancelJoinTimers()
             val reason = args.firstOrNull()?.toString() ?: "disconnected"
             _events.tryEmit(PurrsSocketEvent.Disconnected(reason))
         }
@@ -238,16 +254,17 @@ class PurrsSocketClient(
         if (!current.connected()) {
             isRoomJoined = false
             current.connect()
-        } else if (!isRoomJoined) {
-            emitJoinRoom(current)
+        } else if (!isRoomJoined && activeJoinTimeoutTask == null && joinRetryTask == null) {
+            emitJoinRoom(current, attempt = 1)
         }
     }
 
-    private fun emitJoinRoom(targetSocket: Socket) {
-        cancelJoinRetry()
+    private fun emitJoinRoom(targetSocket: Socket, attempt: Int) {
+        cancelJoinTimers()
         val hash = activeCodeHash ?: return
         if (socket !== targetSocket || !targetSocket.connected()) return
 
+        joinAttemptCount = attempt
         val payload = JSONObject()
             .put("codeHash", hash)
             .put("sender", activeSender)
@@ -256,27 +273,40 @@ class PurrsSocketClient(
         val timeoutFuture = scheduler.schedule({
             if (!handled && socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
                 handled = true
-                _events.tryEmit(PurrsSocketEvent.JoinFailed("Room join timed out — retrying…"))
-                scheduleJoinRetry(targetSocket)
+                activeJoinTimeoutTask = null
+                handleJoinFailure(
+                    targetSocket = targetSocket,
+                    attempt = attempt,
+                    reason = "Room join timed out — retrying…",
+                )
             }
         }, JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        activeJoinTimeoutTask = timeoutFuture
 
         targetSocket.emit("join_room", arrayOf<Any>(payload), Ack { args ->
             if (handled) return@Ack
             handled = true
             timeoutFuture.cancel(false)
+            if (activeJoinTimeoutTask === timeoutFuture) {
+                activeJoinTimeoutTask = null
+            }
 
             if (socket !== targetSocket) return@Ack
             val res = args.firstJsonObject()
             val err = res?.extractError()
             if (res == null || err != null || (res.has("ok") && !res.optBoolean("ok", false))) {
                 isRoomJoined = false
-                _events.tryEmit(PurrsSocketEvent.JoinFailed(err ?: "Unable to join room"))
-                scheduleJoinRetry(targetSocket)
+                handleJoinFailure(
+                    targetSocket = targetSocket,
+                    attempt = attempt,
+                    reason = err ?: "Unable to join room",
+                )
                 return@Ack
             }
 
             isRoomJoined = true
+            joinAttemptCount = 0
+            cancelJoinTimers()
             _events.tryEmit(
                 PurrsSocketEvent.JoinedRoom(
                     roomId = res.optString("room_id", ""),
@@ -287,18 +317,35 @@ class PurrsSocketClient(
         })
     }
 
-    private fun scheduleJoinRetry(targetSocket: Socket) {
-        cancelJoinRetry()
-        joinRetryTask = scheduler.schedule({
-            if (socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
-                emitJoinRoom(targetSocket)
-            }
-        }, 2500L, TimeUnit.MILLISECONDS)
+    private fun handleJoinFailure(targetSocket: Socket, attempt: Int, reason: String) {
+        val isSilent = attempt <= SILENT_JOIN_RETRY_ATTEMPTS
+        _events.tryEmit(
+            PurrsSocketEvent.JoinFailed(
+                message = reason,
+                attempt = attempt,
+                silent = isSilent,
+            )
+        )
+        scheduleJoinRetry(targetSocket, nextAttempt = attempt + 1)
     }
 
-    private fun cancelJoinRetry() {
+    private fun scheduleJoinRetry(targetSocket: Socket, nextAttempt: Int) {
+        cancelJoinTimers()
+        val shift = (nextAttempt - 2).coerceIn(0, 4)
+        val delayMs = min(JOIN_RETRY_MAX_DELAY_MS, JOIN_RETRY_BASE_DELAY_MS shl shift)
+        joinRetryTask = scheduler.schedule({
+            joinRetryTask = null
+            if (socket === targetSocket && targetSocket.connected() && !isRoomJoined) {
+                emitJoinRoom(targetSocket, attempt = nextAttempt)
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelJoinTimers() {
         joinRetryTask?.cancel(false)
         joinRetryTask = null
+        activeJoinTimeoutTask?.cancel(false)
+        activeJoinTimeoutTask = null
     }
 
     suspend fun emitTextMessage(
@@ -447,19 +494,19 @@ class PurrsSocketClient(
             } else {
                 Result.success(res)
             }
-        } catch (t: Throwable) {
-            val msg = if (t is kotlinx.coroutines.TimeoutCancellationException) {
-                "Server did not acknowledge message (timed out)."
-            } else {
-                t.message ?: "Socket emit failed."
-            }
-            Result.failure(IOException(msg))
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(IOException("Server did not acknowledge message (timed out)."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IOException(e.message ?: "Socket emit failed."))
         }
     }
 
     fun disconnect() {
-        cancelJoinRetry()
+        cancelJoinTimers()
         isRoomJoined = false
+        joinAttemptCount = 0
         socket?.let {
             it.off()
             it.disconnect()
@@ -506,7 +553,10 @@ class PurrsSocketClient(
     }
 
     companion object {
-        private const val JOIN_TIMEOUT_MS = 10_000L
-        private const val ACK_TIMEOUT_MS = 10_000L
+        private const val JOIN_TIMEOUT_MS = 15_000L
+        private const val ACK_TIMEOUT_MS = 15_000L
+        private const val SILENT_JOIN_RETRY_ATTEMPTS = 2
+        private const val JOIN_RETRY_BASE_DELAY_MS = 1_500L
+        private const val JOIN_RETRY_MAX_DELAY_MS = 15_000L
     }
 }

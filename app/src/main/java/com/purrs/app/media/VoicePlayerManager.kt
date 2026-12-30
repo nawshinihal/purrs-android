@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.MediaRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -145,6 +146,8 @@ class VoicePlayerManager(
                 player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
                 player.prepare()
                 player.play()
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 _state.value = VoicePlaybackState()
                 pendingSeekFraction = null

@@ -65,6 +65,7 @@ import com.purrs.app.media.StickerBrushTool
 import com.purrs.app.media.StickerMode
 import com.purrs.app.media.StickerStudioEngine
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -114,6 +115,8 @@ fun StickerStudioDialog(
             undoStack.clear()
             isCutting = false
             maskVersion += 1
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             isLoading = false
             isCutting = false
@@ -220,6 +223,8 @@ fun StickerStudioDialog(
                 } else {
                     onSendSticker(exported.bytes, exported.mimeType)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 isExporting = false
                 onError(t.message ?: "Unable to export sticker")
