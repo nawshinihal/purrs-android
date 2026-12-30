@@ -1,5 +1,7 @@
 package com.purrs.app.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -24,7 +26,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -126,7 +131,7 @@ fun MessageRow(
                             message = message,
                             contentDescription = "Sticker",
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier
+                            imageModifier = Modifier
                                 .size(152.dp)
                                 .clip(RoundedCornerShape(12.dp)),
                         )
@@ -151,10 +156,10 @@ fun MessageRow(
                         EncryptedAsyncMedia(
                             message = message,
                             contentDescription = "Photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .widthIn(min = 160.dp, max = 264.dp)
-                                .heightIn(min = 120.dp, max = 280.dp)
+                            contentScale = ContentScale.Fit,
+                            imageModifier = Modifier
+                                .widthIn(min = 140.dp, max = 260.dp)
+                                .heightIn(min = 100.dp, max = 280.dp)
                                 .clip(RoundedCornerShape(12.dp)),
                         )
                     }
@@ -274,13 +279,16 @@ private fun EncryptedAsyncMedia(
     message: ChatMessage,
     contentDescription: String,
     contentScale: ContentScale,
-    modifier: Modifier = Modifier,
+    imageModifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val colors = PurrsThemeTokens.colors
+    var loadError by remember(message.id, message.mediaKey, message.localMediaPath) {
+        mutableStateOf<String?>(null)
+    }
 
     val model: Any? = remember(message.localMediaPath, message.mediaKey, message.iv, message.mimeType) {
-        val local = message.localMediaPath?.let { File(it) }?.takeIf { it.exists() }
+        val local = message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
         when {
             local != null -> local
             message.mediaKey != null && message.iv.isNotEmpty() -> EncryptedMediaRequest(
@@ -293,18 +301,35 @@ private fun EncryptedAsyncMedia(
     }
 
     Box(
-        modifier = modifier.background(colors.surfaceSubtle),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceSubtle),
         contentAlignment = Alignment.Center,
     ) {
         if (model != null) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(model)
-                    .crossfade(120)
+                    .allowHardware(false)
+                    .bitmapConfig(Bitmap.Config.ARGB_8888)
+                    .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                    .crossfade(false)
                     .build(),
                 contentDescription = contentDescription,
                 contentScale = contentScale,
-                modifier = Modifier.matchParentSize(),
+                onSuccess = { loadError = null },
+                onError = { err ->
+                    loadError = err.result.throwable.message ?: "Unable to decode image"
+                },
+                modifier = imageModifier,
+            )
+        }
+        if (loadError != null && !message.isOptimistic) {
+            Text(
+                text = "Image error: $loadError",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.error,
+                modifier = Modifier.padding(10.dp),
             )
         }
         if (message.isOptimistic) {

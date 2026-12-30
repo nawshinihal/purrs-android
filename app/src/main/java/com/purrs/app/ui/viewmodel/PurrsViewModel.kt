@@ -946,15 +946,23 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        _uiState.update { it.copy(pendingImageUri = null, isProcessingImage = true) }
+        val optionalCaption = if (!saveToStickers) _uiState.value.draftText.trim() else ""
+        _uiState.update {
+            it.copy(
+                pendingImageUri = null,
+                draftText = if (!saveToStickers && optionalCaption.isNotEmpty()) "" else it.draftText,
+                isProcessingImage = true,
+            )
+        }
 
         viewModelScope.launch {
             try {
-                // Resize to max 512x512 WebP BEFORE encrypting & uploading to R2
+                // Resize to max 512x512 sRGB WebP BEFORE encrypting & uploading to R2
                 val processed = ImageProcessor.resizeToWebp(
                     context = app,
                     uri = uri,
                     maxDimension = PurrsConstants.MAX_IMAGE_DIM,
+                    preserveAlpha = asSticker || saveToStickers,
                 )
                 _uiState.update { it.copy(isProcessingImage = false) }
 
@@ -965,12 +973,57 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         type = if (asSticker) "sticker" else "image",
                         plainBytes = processed.bytes,
                         mimeType = processed.mimeType,
-                        extension = "webp",
+                        extension = if (processed.mimeType.contains("jpeg")) "jpg" else "webp",
                     )
+                    if (optionalCaption.isNotEmpty()) {
+                        sendTextCaptionAfterMedia(session, optionalCaption)
+                    }
                 }
             } catch (t: Throwable) {
-                _uiState.update { it.copy(isProcessingImage = false) }
+                _uiState.update {
+                    it.copy(
+                        isProcessingImage = false,
+                        draftText = if (optionalCaption.isNotEmpty() && it.draftText.isEmpty()) optionalCaption else it.draftText,
+                    )
+                }
                 showErrorToast(t.message ?: "Unable to process image")
+            }
+        }
+    }
+
+    private fun sendTextCaptionAfterMedia(session: ActiveSession, caption: String) {
+        val tempId = "opt-${UUID.randomUUID()}"
+        val optimisticMsg = ChatMessage(
+            id = tempId,
+            sender = session.activeSender,
+            type = "text",
+            text = caption,
+            ts = System.currentTimeMillis() + 1L,
+            isOptimistic = true,
+        )
+        _uiState.update { it.copy(messages = it.messages + optimisticMsg) }
+
+        viewModelScope.launch {
+            try {
+                val enc = withContext(Dispatchers.Default) {
+                    PurrsCrypto.encryptStringParts(caption, session.encryptionKey)
+                }
+                val result = socketClient.emitTextMessage("text", enc.ciphertext, enc.iv)
+                result.fold(
+                    onSuccess = { serverMsgJson ->
+                        val decoded = withContext(Dispatchers.Default) {
+                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
+                    },
+                    onFailure = { err ->
+                        rollbackOptimisticMessage(tempId, restoreDraft = caption)
+                        showErrorToast(err.message ?: "Caption failed to send")
+                    },
+                )
+            } catch (t: Throwable) {
+                rollbackOptimisticMessage(tempId, restoreDraft = caption)
+                showErrorToast(t.message ?: "Unable to send caption")
             }
         }
     }

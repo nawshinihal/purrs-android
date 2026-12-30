@@ -1,6 +1,7 @@
 package com.purrs.app
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -62,6 +63,8 @@ class PurrsApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
+            .allowHardware(false)
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
             .components {
                 add(EncryptedMediaKeyer())
                 add(EncryptedMediaFetcher.Factory(mediaRepository))

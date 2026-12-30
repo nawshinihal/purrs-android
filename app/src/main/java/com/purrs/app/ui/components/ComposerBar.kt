@@ -154,7 +154,7 @@ fun ComposerBar(
                 ) {
                     if (draftText.isEmpty()) {
                         Text(
-                            text = "Write a purr...",
+                            text = if (pendingImageUri != null) "Add a caption..." else "Write a purr...",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.placeholder,
                         )
@@ -208,14 +208,20 @@ fun ComposerBar(
                     )
                 }
 
-                // Send button
-                val canSend = draftText.isNotBlank()
+                // Send button: enabled whenever text OR a staged photo/sticker is ready
+                val canSend = !isProcessingImage && (draftText.isNotBlank() || pendingImageUri != null)
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(if (canSend) colors.accent else colors.border)
-                        .clickable(enabled = canSend, onClick = onSendText),
+                        .clickable(enabled = canSend) {
+                            if (pendingImageUri != null) {
+                                onSendPendingImage(false, false)
+                            } else {
+                                onSendText()
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

@@ -1,5 +1,7 @@
 package com.purrs.app.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -231,7 +233,10 @@ private fun SavedStickerTile(
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(model)
-                .crossfade(100)
+                .allowHardware(false)
+                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                .crossfade(false)
                 .build(),
             contentDescription = "Saved sticker",
             contentScale = ContentScale.Fit,

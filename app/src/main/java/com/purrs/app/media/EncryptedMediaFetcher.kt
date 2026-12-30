@@ -9,8 +9,8 @@ import coil.fetch.SourceResult
 import coil.key.Keyer
 import coil.request.Options
 import com.purrs.app.data.MediaRepository
-import okio.buffer
-import okio.source
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 
 /**
  * Coil model representing an AES-GCM encrypted image or sticker stored on Purrs R2.
@@ -41,8 +41,9 @@ class EncryptedMediaFetcher(
         )
         return SourceResult(
             source = ImageSource(
-                source = decryptedFile.source().buffer(),
-                context = options.context,
+                file = decryptedFile.toOkioPath(),
+                fileSystem = FileSystem.SYSTEM,
+                diskCacheKey = "${data.mediaKey}:${data.iv}",
             ),
             mimeType = data.mimeType,
             dataSource = if (wasCached) DataSource.DISK else DataSource.NETWORK,

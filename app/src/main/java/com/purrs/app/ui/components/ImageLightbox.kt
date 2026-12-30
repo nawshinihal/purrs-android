@@ -1,5 +1,7 @@
 package com.purrs.app.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -63,7 +65,10 @@ fun ImageLightbox(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(model)
-                        .crossfade(120)
+                        .allowHardware(false)
+                        .bitmapConfig(Bitmap.Config.ARGB_8888)
+                        .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                        .crossfade(false)
                         .build(),
                     contentDescription = "Full image preview",
                     contentScale = ContentScale.Fit,
