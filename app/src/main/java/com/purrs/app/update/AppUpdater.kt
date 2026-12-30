@@ -53,9 +53,14 @@ class AppUpdater(
         manifestUrl: String = BuildConfig.UPDATE_MANIFEST_URL,
     ): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         try {
+            val cleanUrl = manifestUrl.trim()
+            if (cleanUrl.isEmpty() || (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://"))) {
+                throw IOException("Update server URL is not configured.")
+            }
+
             val req = Request.Builder()
-                .url(manifestUrl)
-                .header("Cache-Control", "no-store")
+                .url(cleanUrl)
+                .header("Cache-Control", "no-cache")
                 .header("Accept", "application/json")
                 .get()
                 .build()
@@ -63,14 +68,14 @@ class AppUpdater(
             val info = httpClient.newCall(req).execute().use { res ->
                 val raw = res.body?.string().orEmpty()
                 if (!res.isSuccessful) {
-                    throw IOException("HTTP ${res.code}: Unable to fetch update manifest")
+                    throw IOException("HTTP ${res.code}: Unable to fetch latest.json")
                 }
                 val json = JSONObject(raw)
                 val remoteCode = json.optInt("versionCode", 0)
                 val remoteName = json.optString("versionName", "").ifEmpty { "1.0.$remoteCode" }
-                val apkUrl = json.optString("apkUrl", "")
+                val apkUrl = json.optString("apkUrl", "").trim()
                 if (remoteCode <= 0 || apkUrl.isEmpty()) {
-                    throw IOException("Invalid version.json manifest")
+                    throw IOException("Invalid latest.json manifest")
                 }
 
                 if (remoteCode > BuildConfig.VERSION_CODE) {

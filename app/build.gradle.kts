@@ -5,6 +5,13 @@ plugins {
 }
 
 val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+val r2PublicUrl = (System.getenv("R2_PUBLIC_URL")
+    ?: (findProperty("R2_PUBLIC_URL") as? String)
+    ?: "")
+    .trim()
+    .trimEnd('/')
+    .replace("\"", "")
+val updateManifestUrl = if (r2PublicUrl.isNotEmpty()) "$r2PublicUrl/latest.json" else ""
 
 android {
     namespace = "com.purrs.app"
@@ -18,11 +25,8 @@ android {
         versionName = "1.0.$ciRunNumber"
 
         buildConfigField("String", "PURRS_BASE_URL", "\"https://2chonk.up.railway.app\"")
-        buildConfigField(
-            "String",
-            "UPDATE_MANIFEST_URL",
-            "\"https://github.com/nawshinihal/purrs-android/releases/download/latest/version.json\""
-        )
+        buildConfigField("String", "R2_PUBLIC_URL", "\"$r2PublicUrl\"")
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateManifestUrl\"")
 
         vectorDrawables {
             useSupportLibrary = true
