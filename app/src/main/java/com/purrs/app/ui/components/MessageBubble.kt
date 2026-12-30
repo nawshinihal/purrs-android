@@ -1,7 +1,10 @@
 package com.purrs.app.ui.components
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -13,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,11 +55,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -515,14 +526,20 @@ fun MessageRow(
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
-                            Text(
+                            LinkifiedMessageText(
                                 text = message.text,
                                 style = if (compactMode) {
                                     MaterialTheme.typography.bodyMedium
                                 } else {
                                     MaterialTheme.typography.bodyLarge
                                 },
-                                color = colors.text,
+                                textColor = colors.text,
+                                linkColor = if (colors.isDark) Color(0xFF8AB8E6) else Color(0xFF2B5F8A),
+                                onNonLinkTap = {
+                                    if (message.sendFailed && isOutgoing) onRetrySend()
+                                },
+                                onDoubleTap = onDoubleTap,
+                                onLongPress = onLongPress,
                             )
                         }
                     }
@@ -783,4 +800,148 @@ fun DaySeparator(label: String) {
 private fun formatMessageTime(ts: Long): String {
     val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
     return fmt.format(Date(ts))
+}
+
+private const val URL_ANNOTATION_TAG = "URL"
+private val MESSAGE_URL_REGEX: Regex by lazy {
+    Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+}
+
+@Composable
+private fun LinkifiedMessageText(
+    text: String,
+    style: TextStyle,
+    textColor: Color,
+    linkColor: Color,
+    onNonLinkTap: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    val context = LocalContext.current
+    val (annotated, hasLinks) = remember(text, linkColor) {
+        buildLinkifiedMessage(text, linkColor)
+    }
+
+    if (!hasLinks) {
+        Text(
+            text = text,
+            style = style,
+            color = textColor,
+        )
+        return
+    }
+
+    var layoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+
+    Text(
+        text = annotated,
+        style = style.copy(color = textColor),
+        onTextLayout = { layoutResult = it },
+        modifier = Modifier.pointerInput(text, annotated, onNonLinkTap, onDoubleTap, onLongPress) {
+            detectTapGestures(
+                onTap = { pos ->
+                    val hitUrl = try {
+                        val layout = layoutResult
+                        if (layout != null && layout.lineCount > 0) {
+                            val line = layout.getLineForVerticalPosition(pos.y)
+                            val insideLine = pos.x >= layout.getLineLeft(line) && pos.x <= layout.getLineRight(line)
+                            if (insideLine) {
+                                val offset = layout.getOffsetForPosition(pos)
+                                annotated
+                                    .getStringAnnotations(tag = URL_ANNOTATION_TAG, start = offset, end = offset)
+                                    .firstOrNull()
+                                    ?.item
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (hitUrl != null) {
+                        openUrlSafely(context, hitUrl)
+                    } else {
+                        onNonLinkTap()
+                    }
+                },
+                onDoubleTap = { onDoubleTap() },
+                onLongPress = { onLongPress() },
+            )
+        },
+    )
+}
+
+private fun buildLinkifiedMessage(text: String, linkColor: Color): Pair<AnnotatedString, Boolean> {
+    return try {
+        val matches = MESSAGE_URL_REGEX.findAll(text).toList()
+        if (matches.isEmpty()) {
+            return AnnotatedString(text) to false
+        }
+        var foundAny = false
+        val annotated = buildAnnotatedString {
+            append(text)
+            for (match in matches) {
+                val raw = match.value
+                val cleaned = trimTrailingUrlPunctuation(raw)
+                val schemeEnd = cleaned.indexOf("://")
+                if (schemeEnd < 0 || cleaned.length <= schemeEnd + 3) continue
+                val start = match.range.first
+                val end = start + cleaned.length
+                if (start in 0 until end && end <= text.length) {
+                    addStyle(
+                        style = SpanStyle(
+                            color = linkColor,
+                            textDecoration = TextDecoration.Underline,
+                        ),
+                        start = start,
+                        end = end,
+                    )
+                    addStringAnnotation(
+                        tag = URL_ANNOTATION_TAG,
+                        annotation = cleaned,
+                        start = start,
+                        end = end,
+                    )
+                    foundAny = true
+                }
+            }
+        }
+        annotated to foundAny
+    } catch (_: Throwable) {
+        AnnotatedString(text) to false
+    }
+}
+
+private fun trimTrailingUrlPunctuation(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+        val ch = raw[end - 1]
+        val shouldTrim = when (ch) {
+            '.', ',', ';', ':', '!', '?', '…', '\'', '"', '”', '’', ']' -> true
+            ')' -> raw.substring(0, end).count { it == '(' } < raw.substring(0, end).count { it == ')' }
+            else -> false
+        }
+        if (shouldTrim) end-- else break
+    }
+    return raw.substring(0, end)
+}
+
+private fun openUrlSafely(context: Context, rawUrl: String) {
+    try {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+        val uri = Uri.parse(trimmed)
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Throwable) {
+        // Never crash on malformed URLs or devices without a browser handler
+    }
 }
