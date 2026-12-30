@@ -4,7 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+val minVersionCode = 22
+val ciRunNumber = (System.getenv("APP_VERSION_CODE") ?: System.getenv("GITHUB_RUN_NUMBER"))
+    ?.toIntOrNull()
+    ?: minVersionCode
+val resolvedVersionCode = maxOf(minVersionCode, ciRunNumber)
 val r2PublicUrl = (System.getenv("R2_PUBLIC_URL")
     ?: (findProperty("R2_PUBLIC_URL") as? String)
     ?: "")
@@ -21,8 +25,8 @@ android {
         applicationId = "com.purrs.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = ciRunNumber
-        versionName = "1.0.$ciRunNumber"
+        versionCode = resolvedVersionCode
+        versionName = "1.0.$resolvedVersionCode"
 
         buildConfigField("String", "PURRS_BASE_URL", "\"https://2chonk.up.railway.app\"")
         buildConfigField("String", "R2_PUBLIC_URL", "\"$r2PublicUrl\"")

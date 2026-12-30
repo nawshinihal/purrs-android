@@ -30,8 +30,23 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
+      - name: Compute App Version
+        id: version
+        run: |
+          MIN_CODE=22
+          RUN_NUM="${{ github.run_number }}"
+          if [ "$RUN_NUM" -gt "$MIN_CODE" ]; then
+            CODE="$RUN_NUM"
+          else
+            CODE="$MIN_CODE"
+          fi
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=1.0.${CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: 1.0.${CODE} (versionCode=${CODE})"
+
       - name: Build Signed Debug APK
         env:
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
         run: ./gradlew assembleDebug --no-daemon
 
@@ -42,8 +57,8 @@ jobs:
           R2_BASE="${R2_PUBLIC_URL%/}"
           cat <<EOF > app/build/outputs/apk/debug/latest.json
           {
-            "versionCode": ${{ github.run_number }},
-            "versionName": "1.0.${{ github.run_number }}",
+            "versionCode": ${{ steps.version.outputs.code }},
+            "versionName": "${{ steps.version.outputs.name }}",
             "apkUrl": "${R2_BASE}/purrs-latest.apk"
           }
           EOF
