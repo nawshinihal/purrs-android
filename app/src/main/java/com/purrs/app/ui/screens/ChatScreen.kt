@@ -22,9 +22,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,9 +118,12 @@ import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.LightboxMedia
 import com.purrs.app.ui.viewmodel.PurrsUiState
 import com.purrs.app.update.UpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -254,6 +259,43 @@ fun ChatScreen(
         onImagePicked(uri)
     }
 
+    // Audio file picker for hot-swapping filesDir/purr.mp3 without rebuilding
+    val purrAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                val targetFile = PurrSoundPlayer.customFile(appContext)
+                val tmpFile = File(appContext.filesDir, "${PurrSoundPlayer.CUSTOM_PURR_FILE_NAME}.tmp")
+                val copiedBytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    tmpFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: 0L
+                if (copiedBytes <= 0L) {
+                    tmpFile.delete()
+                    false
+                } else {
+                    if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (saved) {
+                purrSoundPlayer.reload()
+                withContext(Dispatchers.Main) {
+                    onShowToast("Custom purr sound updated 🐾")
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    onShowErrorToast("Could not load selected audio file")
+                }
+            }
+        }
+    }
+
     // Audio recording permission launcher
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -385,6 +427,10 @@ fun ChatScreen(
                 onPurrClick = {
                     purrSoundPlayer.play()
                     onSendPurr()
+                },
+                onPurrLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    purrAudioPickerLauncher.launch(arrayOf("audio/*"))
                 },
                 onSettingsClick = { showSettings = true },
                 onPanicExit = performPanicExit,
@@ -807,6 +853,7 @@ private fun BoxScope.ToastPillOverlay(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatHeader(
     headerTitle: String,
@@ -821,6 +868,7 @@ private fun ChatHeader(
     onStatusDotClick: () -> Unit,
     onGamesClick: () -> Unit,
     onPurrClick: () -> Unit,
+    onPurrLongClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onPanicExit: () -> Unit,
 ) {
@@ -960,13 +1008,19 @@ private fun ChatHeader(
                     )
                 }
 
-                IconButton(
-                    onClick = onPurrClick,
-                    modifier = Modifier.size(headerIconBtnSize),
+                Box(
+                    modifier = Modifier
+                        .size(headerIconBtnSize)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = onPurrClick,
+                            onLongClick = onPurrLongClick,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Pets,
-                        contentDescription = "Send a purr",
+                        contentDescription = "Send a purr (long-press to change sound)",
                         tint = colors.textMuted,
                         modifier = Modifier.size(headerIconSize),
                     )
