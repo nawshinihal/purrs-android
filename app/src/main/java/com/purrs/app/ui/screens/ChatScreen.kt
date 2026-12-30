@@ -198,6 +198,7 @@ fun ChatScreen(
     onTogglePinMessage: (ChatMessage) -> Unit,
     onUnpinNote: (String) -> Unit,
     onUpdateMood: (String) -> Unit,
+    onUpdateNickname: (String, String) -> Unit,
     onSendPurr: () -> Unit,
     onLaunchGame: (String) -> Unit,
     onPlayTttCell: (ChatMessage, Int) -> Unit,
@@ -510,13 +511,20 @@ fun ChatScreen(
                 .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
         ) {
             // Flat minimalist header
+            val partnerKey = PurrsConstants.otherSender(state.activeSender)
+            val partnerNickname = if (!state.isCurrentRoomGroup && partnerKey.isNotEmpty()) {
+                state.nicknames[partnerKey]?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
             ChatHeader(
-                headerTitle = if (state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty()) {
-                    state.currentGroupName
-                } else {
-                    "Purrs"
+                headerTitle = when {
+                    state.isCurrentRoomGroup && state.currentGroupName.isNotEmpty() -> state.currentGroupName
+                    partnerNickname != null -> partnerNickname
+                    else -> "Purrs"
                 },
                 activeSender = state.activeSender,
+                nicknames = state.nicknames,
                 isConnected = state.isConnected,
                 otherOnline = state.otherOnline,
                 otherPresenceLastSeen = state.otherPresenceLastSeen,
@@ -551,6 +559,7 @@ fun ChatScreen(
                 myMood = state.myMood,
                 otherMood = state.otherMood,
                 allMoods = state.allMoods,
+                nicknames = state.nicknames,
                 isGroupRoom = state.isGroupRoom,
                 onSelectMood = onUpdateMood,
             )
@@ -638,6 +647,7 @@ fun ChatScreen(
                                     MessageRow(
                                         message = msg,
                                         activeSender = state.activeSender,
+                                        nicknames = state.nicknames,
                                         isOutgoing = isOutgoing,
                                         isGroupedWithPrev = entry.isGroupedWithPrev,
                                         showMeta = entry.showMeta,
@@ -697,6 +707,7 @@ fun ChatScreen(
         AnimatedVisibility(visible = state.otherIsTyping) {
             TypingIndicatorRow(
                 typingMembers = state.typingMembers,
+                nicknames = state.nicknames,
                 isGroupRoom = state.isGroupRoom,
             )
         }
@@ -738,6 +749,8 @@ fun ChatScreen(
             visible = showSettings,
             preferences = state.preferences,
             messages = state.messages,
+            nicknames = state.nicknames,
+            knownMembers = state.knownMembers,
             deviceUserId = state.deviceUserId,
             activeSender = state.activeSender,
             activeRoomHash = state.activeRoomHash,
@@ -760,6 +773,7 @@ fun ChatScreen(
             onOpenImage = onOpenLightbox,
             onOpenVideo = { msg -> fullscreenVideoMessage = msg },
             onOpenDocument = { msg -> openDocumentMessage(msg) },
+            onUpdateNickname = onUpdateNickname,
             onDismiss = { showSettings = false },
             onSelectExperienceMode = onSelectExperienceMode,
             onSetDarkMode = onSetDarkMode,
@@ -991,6 +1005,7 @@ private fun BoxScope.ToastPillOverlay(
 private fun ChatHeader(
     headerTitle: String,
     activeSender: String,
+    nicknames: Map<String, String> = emptyMap(),
     isConnected: Boolean,
     otherOnline: Boolean,
     otherPresenceLastSeen: Long,
@@ -1006,8 +1021,8 @@ private fun ChatHeader(
     onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val otherOnlineMembers = remember(onlineMembers, activeSender) {
-        onlineMembers.filter { it != activeSender }.map { PurrsConstants.senderInitial(it) }
+    val otherOnlineMembers = remember(onlineMembers, activeSender, nicknames) {
+        onlineMembers.filter { it != activeSender }.map { PurrsConstants.displayName(it, nicknames) }
     }
     val hasOtherOnline = if (isGroupRoom) otherOnlineMembers.isNotEmpty() else otherOnline
     val presenceText = if (isGroupRoom) {
@@ -1018,15 +1033,15 @@ private fun ChatHeader(
         }
     } else {
         val otherKey = PurrsConstants.otherSender(activeSender)
-        val otherInitial = if (otherKey.isNotEmpty()) {
-            PurrsConstants.senderInitial(otherKey)
+        val otherLabel = if (otherKey.isNotEmpty()) {
+            PurrsConstants.displayName(otherKey, nicknames)
         } else {
             otherOnlineMembers.firstOrNull() ?: "Online"
         }
         if (otherOnline) {
-            if (otherInitial == "Online") "Online" else "$otherInitial online"
+            if (otherLabel == "Online") "Online" else "$otherLabel online"
         } else {
-            formatRelativeLastSeen(otherPresenceLastSeen, if (otherInitial == "Online") "Last seen" else otherInitial)
+            formatRelativeLastSeen(otherPresenceLastSeen, if (otherLabel == "Online") "Last seen" else otherLabel)
         }
     }
     val headerHeight = if (isComfortMode) 60.dp else 54.dp
@@ -1179,14 +1194,15 @@ private fun ChatHeader(
 @Composable
 private fun TypingIndicatorRow(
     typingMembers: Set<String>,
+    nicknames: Map<String, String> = emptyMap(),
     isGroupRoom: Boolean,
 ) {
     val colors = PurrsThemeTokens.colors
-    val typingLabel = remember(typingMembers, isGroupRoom) {
-        if (!isGroupRoom || typingMembers.isEmpty()) {
+    val typingLabel = remember(typingMembers, nicknames, isGroupRoom) {
+        if (typingMembers.isEmpty()) {
             "Typing"
         } else {
-            val names = typingMembers.map { PurrsConstants.senderInitial(it) }
+            val names = typingMembers.map { PurrsConstants.displayName(it, nicknames) }
             if (names.size == 1) "${names[0]} is typing"
             else "${names.take(2).joinToString(", ")} are typing"
         }

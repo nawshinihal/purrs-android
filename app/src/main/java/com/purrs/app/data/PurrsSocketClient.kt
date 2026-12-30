@@ -55,6 +55,7 @@ sealed interface PurrsSocketEvent {
     data class StickerCreated(val raw: JSONObject) : PurrsSocketEvent
     data class StickerDeleted(val id: String) : PurrsSocketEvent
     data class MoodUpdated(val moods: JSONObject?) : PurrsSocketEvent
+    data class NicknameUpdated(val nicknames: JSONObject?) : PurrsSocketEvent
     data class NoteCreated(val raw: JSONObject) : PurrsSocketEvent
     data class NoteDeleted(val id: String) : PurrsSocketEvent
     data class GroupUpdated(
@@ -280,6 +281,14 @@ class PurrsSocketClient(
         s.on("mood_updated") { args ->
             val obj = args.firstJsonObject()
             _events.tryEmit(PurrsSocketEvent.MoodUpdated(obj?.optJSONObject("moods")))
+        }
+
+        s.on("nickname_updated") { args ->
+            try {
+                val obj = args.firstJsonObject()
+                _events.tryEmit(PurrsSocketEvent.NicknameUpdated(obj?.optJSONObject("nicknames")))
+            } catch (_: Throwable) {
+            }
         }
 
         s.on("note_created") { args ->

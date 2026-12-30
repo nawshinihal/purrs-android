@@ -147,6 +147,11 @@ class PurrsApiClient(
             }
 
             val decodedMoods = decodeMoodsMap(room.optJSONObject("moods"), encryptionKey)
+            val decodedNicknames = try {
+                decodeMoodsMap(room.optJSONObject("nicknames"), encryptionKey)
+            } catch (_: Throwable) {
+                emptyMap()
+            }
             val rawNotes = json.optJSONArray("notes")
             val pinnedItems = ArrayList<PinnedItem>(rawNotes?.length() ?: 0)
             if (rawNotes != null) {
@@ -177,6 +182,7 @@ class PurrsApiClient(
                 myMood = decodedMoods[activeSender].orEmpty(),
                 otherMood = otherMoodValue,
                 allMoods = decodedMoods,
+                nicknames = decodedNicknames,
                 onlineMembers = onlineMembers,
                 memberLastSeen = memberLastSeen,
                 pinnedItems = pinnedItems,
@@ -302,6 +308,36 @@ class PurrsApiClient(
         httpClient.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 throw IOException("HTTP ${res.code}: Unable to update mood")
+            }
+        }
+    }
+
+    suspend fun updateNickname(
+        codeHash: String,
+        editor: String,
+        target: String,
+        ciphertext: String?,
+        iv: String?,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("editor", editor)
+            .put("target", target)
+            .put("ciphertext", ciphertext ?: JSONObject.NULL)
+            .put("iv", iv ?: JSONObject.NULL)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/rooms/nickname")
+            .header("x-room-hash", codeHash)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                val rawBody = res.body?.string().orEmpty()
+                val err = runCatching { JSONObject(rawBody).optNonNullString("error") }.getOrNull()
+                throw IOException(err ?: "HTTP ${res.code}: Unable to update nickname")
             }
         }
     }
@@ -599,16 +635,25 @@ class PurrsApiClient(
         fun decodeMoodsMap(moodsObj: JSONObject?, key: SecretKey): Map<String, String> {
             if (moodsObj == null) return emptyMap()
             val result = mutableMapOf<String, String>()
-            val it = moodsObj.keys()
-            while (it.hasNext()) {
-                val sender = it.next()
-                val entry = moodsObj.optJSONObject(sender) ?: continue
-                val ct = entry.optNonNullString("ciphertext") ?: continue
-                val iv = entry.optNonNullString("iv") ?: continue
-                val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
-                if (plain.isNotEmpty() && plain != "[Unable to decrypt]") {
-                    result[sender] = plain
+            try {
+                val it = moodsObj.keys()
+                while (it.hasNext()) {
+                    try {
+                        val sender = it.next() ?: continue
+                        if (sender.isBlank()) continue
+                        val entry = moodsObj.optJSONObject(sender) ?: continue
+                        val ct = entry.optNonNullString("ciphertext") ?: continue
+                        val iv = entry.optNonNullString("iv") ?: continue
+                        val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
+                        if (plain.isNotEmpty() && plain != "[Unable to decrypt]") {
+                            result[sender] = plain
+                        }
+                    } catch (_: Throwable) {
+                        // Skip malformed or undecryptable entry safely
+                    }
                 }
+            } catch (_: Throwable) {
+                return emptyMap()
             }
             return result
         }

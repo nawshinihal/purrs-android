@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                         onTogglePinMessage = viewModel::togglePinMessage,
                         onUnpinNote = viewModel::unpinNote,
                         onUpdateMood = viewModel::updateMyMood,
+                        onUpdateNickname = viewModel::updateNickname,
                         onSendPurr = viewModel::sendPurrNudge,
                         onLaunchGame = viewModel::launchGame,
                         onPlayTttCell = viewModel::playTttMove,

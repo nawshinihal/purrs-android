@@ -33,6 +33,7 @@ import com.purrs.app.ui.theme.PurrsThemeTokens
 fun GameBubbleContent(
     message: ChatMessage,
     activeSender: String,
+    nicknames: Map<String, String> = emptyMap(),
     onPlayTttCell: (Int) -> Unit,
     onResetTtt: () -> Unit,
     onPlayRpsChoice: (String) -> Unit,
@@ -43,6 +44,7 @@ fun GameBubbleContent(
         RpsGameCard(
             state = state,
             activeSender = activeSender,
+            nicknames = nicknames,
             enabled = !message.isOptimistic,
             onPlayChoice = onPlayRpsChoice,
             onReset = onResetRps,
@@ -51,6 +53,7 @@ fun GameBubbleContent(
         TttGameCard(
             state = state,
             activeSender = activeSender,
+            nicknames = nicknames,
             enabled = !message.isOptimistic,
             onPlayCell = onPlayTttCell,
             onReset = onResetTtt,
@@ -62,6 +65,7 @@ fun GameBubbleContent(
 private fun TttGameCard(
     state: GameStateData,
     activeSender: String,
+    nicknames: Map<String, String>,
     enabled: Boolean,
     onPlayCell: (Int) -> Unit,
     onReset: () -> Unit,
@@ -74,10 +78,10 @@ private fun TttGameCard(
 
     val statusText = when {
         winner == "draw" -> "Draw!"
-        winner == "me" || winner == "him" -> "${PurrsConstants.senderInitial(winner)} wins!"
+        winner == "me" || winner == "him" -> "${PurrsConstants.displayName(winner, nicknames)} wins!"
         else -> {
             val mark = if (turn == "me") "X" else "O"
-            "${PurrsConstants.senderInitial(turn)}'s turn ($mark)"
+            "${PurrsConstants.displayName(turn, nicknames)}'s turn ($mark)"
         }
     }
 
@@ -159,6 +163,7 @@ private fun TttGameCard(
 private fun RpsGameCard(
     state: GameStateData,
     activeSender: String,
+    nicknames: Map<String, String>,
     enabled: Boolean,
     onPlayChoice: (String) -> Unit,
     onReset: () -> Unit,
@@ -171,12 +176,12 @@ private fun RpsGameCard(
     val hasHim = !himPick.isNullOrEmpty()
     val myPicked = if (activeSender == "me") hasMe else hasHim
     val otherPicked = if (activeSender == "me") hasHim else hasMe
-    val otherInit = PurrsConstants.senderInitial(PurrsConstants.otherSender(activeSender))
+    val otherInit = PurrsConstants.displayName(PurrsConstants.otherSender(activeSender), nicknames)
 
     val statusText = when {
         hasMe && hasHim -> {
             val w = PurrsConstants.getRpsWinner(mePick!!, himPick!!)
-            if (w == "draw") "Draw!" else "${PurrsConstants.senderInitial(w)} wins!"
+            if (w == "draw") "Draw!" else "${PurrsConstants.displayName(w, nicknames)} wins!"
         }
         myPicked -> "Waiting for $otherInit…"
         otherPicked -> "$otherInit picked · Your turn"
@@ -215,13 +220,13 @@ private fun RpsGameCard(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RpsRevealSide(label = "T", emoji = PurrsConstants.RPS_EMOJI_MAP[mePick] ?: "?")
+                RpsRevealSide(label = PurrsConstants.displayName("me", nicknames), emoji = PurrsConstants.RPS_EMOJI_MAP[mePick] ?: "?")
                 Text(
                     text = "vs",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textMuted,
                 )
-                RpsRevealSide(label = "H", emoji = PurrsConstants.RPS_EMOJI_MAP[himPick] ?: "?")
+                RpsRevealSide(label = PurrsConstants.displayName("him", nicknames), emoji = PurrsConstants.RPS_EMOJI_MAP[himPick] ?: "?")
             }
 
             if (enabled) {

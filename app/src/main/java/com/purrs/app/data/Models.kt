@@ -90,6 +90,7 @@ data class RoomSnapshot(
     val myMood: String = "",
     val otherMood: String = "",
     val allMoods: Map<String, String> = emptyMap(),
+    val nicknames: Map<String, String> = emptyMap(),
     val onlineMembers: List<String> = emptyList(),
     val memberLastSeen: Map<String, Long> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
@@ -233,6 +234,11 @@ object PurrsConstants {
         "me" -> "T"
         "him" -> "H"
         else -> sender.trim().ifEmpty { "?" }
+    }
+
+    fun displayName(sender: String, nicknames: Map<String, String>): String {
+        val nick = nicknames[sender]?.trim()
+        return if (!nick.isNullOrEmpty()) nick else senderInitial(sender)
     }
 
     fun messagePreviewLabel(msg: ChatMessage): String = when (msg.type) {

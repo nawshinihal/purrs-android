@@ -78,6 +78,7 @@ import kotlin.math.roundToInt
 fun MessageRow(
     message: ChatMessage,
     activeSender: String,
+    nicknames: Map<String, String> = emptyMap(),
     isOutgoing: Boolean,
     isGroupedWithPrev: Boolean,
     showMeta: Boolean,
@@ -211,7 +212,7 @@ fun MessageRow(
         ) {
             if (showSenderName && !isOutgoing && !isGroupedWithPrev) {
                 Text(
-                    text = PurrsConstants.senderInitial(message.sender),
+                    text = PurrsConstants.displayName(message.sender, nicknames),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.SemiBold,
                     ),
@@ -237,6 +238,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier.padding(bottom = 4.dp),
                                 )
@@ -255,6 +257,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier.padding(bottom = 4.dp),
                                 )
@@ -280,6 +283,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier
                                         .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -308,6 +312,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                 )
@@ -337,6 +342,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
@@ -365,6 +371,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
@@ -390,12 +397,14 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
                             GameBubbleContent(
                                 message = message,
                                 activeSender = activeSender,
+                                nicknames = nicknames,
                                 onPlayTttCell = onPlayTttCell,
                                 onResetTtt = onResetTtt,
                                 onPlayRpsChoice = onPlayRpsChoice,
@@ -419,6 +428,7 @@ fun MessageRow(
                             message.replyTo?.let { reply ->
                                 ReplyQuoteBlock(
                                     reply = reply,
+                                    nicknames = nicknames,
                                     onClick = { onJumpToMessage(reply.id) },
                                 )
                             }
@@ -584,6 +594,7 @@ private fun EncryptedAsyncMedia(
 @Composable
 private fun ReplyQuoteBlock(
     reply: ReplySnapshot,
+    nicknames: Map<String, String> = emptyMap(),
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -606,7 +617,7 @@ private fun ReplyQuoteBlock(
         Spacer(modifier = Modifier.width(7.dp))
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             Text(
-                text = PurrsConstants.senderInitial(reply.sender),
+                text = PurrsConstants.displayName(reply.sender, nicknames),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.quoteSender,
             )

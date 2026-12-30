@@ -106,6 +106,7 @@ data class PurrsUiState(
     val myMood: String = "",
     val otherMood: String = "",
     val allMoods: Map<String, String> = emptyMap(),
+    val nicknames: Map<String, String> = emptyMap(),
     val pinnedItems: List<PinnedItem> = emptyList(),
     // Composer & overlays
     val draftText: String = "",
@@ -790,6 +791,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 myMood = "",
                 otherMood = "",
                 allMoods = emptyMap(),
+                nicknames = emptyMap(),
                 pinnedItems = emptyList(),
                 draftText = "",
                 replyTarget = null,
@@ -852,6 +854,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         myMood = snapshot.myMood,
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
+                        nicknames = snapshot.nicknames,
                         pinnedItems = linkedPins,
                     )
                 }
@@ -954,6 +957,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         myMood = snapshot.myMood,
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
+                        nicknames = snapshot.nicknames,
                         pinnedItems = linkedPins,
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName.ifEmpty { state.currentGroupName },
@@ -1346,6 +1350,20 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     otherMood = otherMoodVal,
                                     allMoods = decodedMoods,
                                 )
+                            }
+                        }
+
+                        is PurrsSocketEvent.NicknameUpdated -> {
+                            val decodedNicknames = withContext(Dispatchers.Default) {
+                                try {
+                                    PurrsApiClient.decodeMoodsMap(event.nicknames, session.encryptionKey)
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                            } ?: return@collect
+                            if (activeSession?.roomHash != session.roomHash) return@collect
+                            _uiState.update { state ->
+                                state.copy(nicknames = decodedNicknames)
                             }
                         }
 
@@ -2742,6 +2760,58 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         if (!socketClient.emitGameUpdate(message.id, nextState)) {
             socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             showErrorToast("Not connected to room — unable to start rematch")
+        }
+    }
+
+    // ---------- Messenger-Style Nicknames (Strictly No Self-Edit) ----------
+
+    fun updateNickname(targetSender: String, rawNickname: String) {
+        val session = activeSession ?: return
+        val cleanTarget = targetSender.trim()
+        if (cleanTarget.isEmpty()) return
+        // Strictly block changing your own nickname
+        if (cleanTarget.equals(session.activeSender, ignoreCase = true)) {
+            showErrorToast("You cannot edit your own nickname")
+            return
+        }
+
+        val trimmed = rawNickname.trim().take(28)
+        val prevNicknames = _uiState.value.nicknames
+        val nextMap = prevNicknames.toMutableMap().apply {
+            if (trimmed.isEmpty()) remove(cleanTarget) else put(cleanTarget, trimmed)
+        }
+        _uiState.update { it.copy(nicknames = nextMap) }
+
+        viewModelScope.launch {
+            try {
+                if (trimmed.isEmpty()) {
+                    apiClient.updateNickname(
+                        codeHash = session.roomHash,
+                        editor = session.activeSender,
+                        target = cleanTarget,
+                        ciphertext = null,
+                        iv = null,
+                    )
+                    showToast("Nickname cleared")
+                } else {
+                    val enc = withContext(Dispatchers.Default) {
+                        PurrsCrypto.encryptStringParts(trimmed, session.encryptionKey)
+                    }
+                    apiClient.updateNickname(
+                        codeHash = session.roomHash,
+                        editor = session.activeSender,
+                        target = cleanTarget,
+                        ciphertext = enc.ciphertext,
+                        iv = enc.iv,
+                    )
+                    showToast("Nickname updated")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(nicknames = prevNicknames) }
+                showErrorToast(t.message ?: "Unable to update nickname")
+            }
         }
     }
 
