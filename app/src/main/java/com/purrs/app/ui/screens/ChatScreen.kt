@@ -93,11 +93,13 @@ import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.ui.components.ComposerBar
 import com.purrs.app.ui.components.DaySeparator
 import com.purrs.app.ui.components.FlatChipButton
+import com.purrs.app.ui.components.GifStudioDialog
 import com.purrs.app.ui.components.ImageLightbox
 import com.purrs.app.ui.components.MessageRow
 import com.purrs.app.ui.components.PurrParticleOverlay
 import com.purrs.app.ui.components.SettingsDialog
 import com.purrs.app.ui.components.StickerEmojiSheet
+import com.purrs.app.ui.components.StickerStudioDialog
 import com.purrs.app.ui.components.UpdateBanner
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.PurrsUiState
@@ -142,7 +144,14 @@ fun ChatScreen(
     onDeleteSavedSticker: (SavedSticker) -> Unit,
     onImagePicked: (android.net.Uri?) -> Unit,
     onClearPendingImage: () -> Unit,
-    onSendPendingImage: (asSticker: Boolean, saveToStickers: Boolean) -> Unit,
+    onSendPendingPhoto: () -> Unit,
+    onOpenStickerStudio: () -> Unit,
+    onCloseStickerStudio: () -> Unit,
+    onSendCustomStickerBytes: (ByteArray, String) -> Unit,
+    onSaveCustomMediaSticker: (ByteArray, String, String) -> Unit,
+    onOpenGifStudio: () -> Unit,
+    onCloseGifStudio: () -> Unit,
+    onSendEncodedGifBytes: (ByteArray) -> Unit,
     onStartVoiceRecord: () -> Unit,
     onCancelVoiceRecord: () -> Unit,
     onSendVoiceRecord: () -> Unit,
@@ -427,7 +436,9 @@ fun ChatScreen(
             onCancelEdit = onCancelEdit,
             onPickImage = launchImagePicker,
             onClearPendingImage = onClearPendingImage,
-            onSendPendingImage = onSendPendingImage,
+            onSendPendingPhoto = onSendPendingPhoto,
+            onOpenStickerStudio = onOpenStickerStudio,
+            onOpenGifStudio = onOpenGifStudio,
             onOpenEmojiStickerSheet = {
                 emojiSheetInitialTab = 0
                 showEmojiSheet = true
@@ -509,6 +520,36 @@ fun ChatScreen(
     // Full-screen Image/Sticker Lightbox
     state.lightboxMedia?.let { media ->
         ImageLightbox(media = media, onDismiss = onCloseLightbox)
+    }
+
+    // Sticker Cutout & Shapes Studio Dialog
+    state.stickerStudioUri?.let { uri ->
+        StickerStudioDialog(
+            uri = uri,
+            onDismiss = onCloseStickerStudio,
+            onSendSticker = { bytes, mimeType ->
+                onSendCustomStickerBytes(bytes, mimeType)
+            },
+            onSaveSticker = { bytes, mimeType ->
+                onSaveCustomMediaSticker(bytes, mimeType, "sticker")
+            },
+            onError = onShowToast,
+        )
+    }
+
+    // 12-Expression Animated GIF Maker Studio Dialog
+    state.gifStudioUri?.let { uri ->
+        GifStudioDialog(
+            uri = uri,
+            onDismiss = onCloseGifStudio,
+            onSendGif = { bytes ->
+                onSendEncodedGifBytes(bytes)
+            },
+            onSaveGif = { bytes ->
+                onSaveCustomMediaSticker(bytes, "image/gif", "gif")
+            },
+            onError = onShowToast,
+        )
     }
 }
 

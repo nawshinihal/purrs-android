@@ -62,14 +62,25 @@ fun ImageLightbox(
                 .padding(16.dp),
         ) {
             if (model != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
+                val isGif = remember(media.mimeType, media.localMediaPath) {
+                    media.mimeType?.contains("gif", ignoreCase = true) == true ||
+                        media.localMediaPath?.endsWith(".gif", ignoreCase = true) == true
+                }
+                val request = remember(model, isGif) {
+                    ImageRequest.Builder(context)
                         .data(model)
                         .allowHardware(false)
-                        .bitmapConfig(Bitmap.Config.ARGB_8888)
-                        .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
                         .crossfade(false)
-                        .build(),
+                        .apply {
+                            if (!isGif) {
+                                bitmapConfig(Bitmap.Config.ARGB_8888)
+                                colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                            }
+                        }
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
                     contentDescription = "Full image preview",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

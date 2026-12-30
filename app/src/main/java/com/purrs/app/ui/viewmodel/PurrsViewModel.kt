@@ -80,6 +80,8 @@ data class PurrsUiState(
     val replyTarget: ReplySnapshot? = null,
     val editTarget: ChatMessage? = null,
     val pendingImageUri: Uri? = null,
+    val stickerStudioUri: Uri? = null,
+    val gifStudioUri: Uri? = null,
     val isProcessingImage: Boolean = false,
     val isRecordingVoice: Boolean = false,
     val recordingElapsedSec: Int = 0,
@@ -299,6 +301,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 replyTarget = null,
                 editTarget = null,
                 pendingImageUri = null,
+                stickerStudioUri = null,
+                gifStudioUri = null,
                 isRecordingVoice = false,
                 recordingElapsedSec = 0,
                 lightboxMedia = null,
@@ -973,12 +977,17 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     mediaRepository.getOrFetchDecryptedFile(item.mediaKey, item.iv, session)
                 }
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                val type = if (item.label == "gif") "image" else "sticker"
+                val isGif = item.label == "gif" || item.mimeType.contains("gif", ignoreCase = true)
+                val type = if (isGif) "image" else "sticker"
                 sendBinaryMediaOptimistically(
                     type = type,
                     plainBytes = bytes,
                     mimeType = item.mimeType,
-                    extension = if (item.mimeType.contains("gif")) "gif" else "webp",
+                    extension = when {
+                        isGif -> "gif"
+                        item.mimeType.contains("png", ignoreCase = true) -> "png"
+                        else -> "webp"
+                    },
                 )
             } catch (t: Throwable) {
                 showErrorToast(t.message ?: "Unable to send saved sticker")
@@ -1005,7 +1014,102 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearPendingImage() {
-        _uiState.update { it.copy(pendingImageUri = null) }
+        _uiState.update {
+            it.copy(
+                pendingImageUri = null,
+                stickerStudioUri = null,
+                gifStudioUri = null,
+            )
+        }
+    }
+
+    fun openStickerStudio() {
+        val uri = _uiState.value.pendingImageUri ?: return
+        _uiState.update { it.copy(stickerStudioUri = uri) }
+    }
+
+    fun closeStickerStudio() {
+        _uiState.update { it.copy(stickerStudioUri = null) }
+    }
+
+    fun openGifStudio() {
+        val uri = _uiState.value.pendingImageUri ?: return
+        _uiState.update { it.copy(gifStudioUri = uri) }
+    }
+
+    fun closeGifStudio() {
+        _uiState.update { it.copy(gifStudioUri = null) }
+    }
+
+    fun sendCustomStickerBytes(bytes: ByteArray, mimeType: String) {
+        val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+        val optionalCaption = _uiState.value.draftText.trim()
+        _uiState.update {
+            it.copy(
+                stickerStudioUri = null,
+                pendingImageUri = null,
+                draftText = if (optionalCaption.isNotEmpty()) "" else it.draftText,
+            )
+        }
+        val ext = if (mimeType.contains("png", ignoreCase = true)) "png" else "webp"
+        sendBinaryMediaOptimistically(
+            type = "sticker",
+            plainBytes = bytes,
+            mimeType = mimeType,
+            extension = ext,
+        )
+        if (optionalCaption.isNotEmpty()) {
+            sendTextCaptionAfterMedia(session, optionalCaption)
+        }
+    }
+
+    fun saveCustomMediaSticker(bytes: ByteArray, mimeType: String, label: String) {
+        val session = activeSession ?: return
+        _uiState.update {
+            it.copy(
+                stickerStudioUri = null,
+                gifStudioUri = null,
+                pendingImageUri = null,
+            )
+        }
+        viewModelScope.launch {
+            saveMediaAsCustomSticker(session, bytes, mimeType, label)
+        }
+    }
+
+    fun sendEncodedGifBytes(bytes: ByteArray) {
+        val session = activeSession ?: return
+        if (!socketClient.isReadyForRoom) {
+            socketClient.ensureConnected(session.roomHash, session.activeSender)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+        val optionalCaption = _uiState.value.draftText.trim()
+        _uiState.update {
+            it.copy(
+                gifStudioUri = null,
+                pendingImageUri = null,
+                draftText = if (optionalCaption.isNotEmpty()) "" else it.draftText,
+            )
+        }
+        sendBinaryMediaOptimistically(
+            type = "image",
+            plainBytes = bytes,
+            mimeType = "image/gif",
+            extension = "gif",
+        )
+        if (optionalCaption.isNotEmpty()) {
+            sendTextCaptionAfterMedia(session, optionalCaption)
+        }
+    }
+
+    fun sendPendingPhoto() {
+        sendPendingImage(asSticker = false, saveToStickers = false)
     }
 
     fun sendPendingImage(asSticker: Boolean, saveToStickers: Boolean = false) {
@@ -1038,7 +1142,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isProcessingImage = false) }
 
                 if (saveToStickers) {
-                    saveWebpAsCustomSticker(session, processed.bytes, processed.mimeType)
+                    saveMediaAsCustomSticker(session, processed.bytes, processed.mimeType, "sticker")
                 } else {
                     sendBinaryMediaOptimistically(
                         type = if (asSticker) "sticker" else "image",
@@ -1099,19 +1203,25 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun saveWebpAsCustomSticker(
+    private suspend fun saveMediaAsCustomSticker(
         session: ActiveSession,
         plainBytes: ByteArray,
         mimeType: String,
+        label: String,
     ) {
         val tempId = "opt-sticker-${UUID.randomUUID()}"
-        val localFile = mediaRepository.writeOptimisticFile(tempId, plainBytes, "webp")
+        val ext = when {
+            mimeType.contains("gif", ignoreCase = true) -> "gif"
+            mimeType.contains("png", ignoreCase = true) -> "png"
+            else -> "webp"
+        }
+        val localFile = mediaRepository.writeOptimisticFile(tempId, plainBytes, ext)
         val optimisticTile = SavedSticker(
             id = tempId,
             mediaKey = tempId,
             iv = "",
             mimeType = mimeType,
-            label = "sticker",
+            label = label,
             createdAt = System.currentTimeMillis(),
             isOptimistic = true,
             localMediaPath = localFile.absolutePath,
@@ -1138,9 +1248,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 mediaKey = mediaKey,
                 iv = enc.iv,
                 mimeType = mimeType,
-                label = "sticker",
+                label = label,
             )
-            showToast("Saved to Stickers")
+            showToast(if (label == "gif") "Saved GIF to Stickers" else "Saved to Stickers")
         } catch (t: Throwable) {
             _uiState.update { state ->
                 state.copy(savedStickers = state.savedStickers.filterNot { it.id == tempId })

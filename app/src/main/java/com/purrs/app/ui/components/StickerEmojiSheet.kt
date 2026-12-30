@@ -189,7 +189,7 @@ fun StickerEmojiSheet(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Pick photo for 512px WebP sticker",
+                            text = "Make custom Sticker or GIF from photo",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.text,
                         )
@@ -256,6 +256,26 @@ private fun SavedStickerTile(
         )
     }
 
+    val isGif = remember(sticker.mimeType, sticker.label, sticker.localMediaPath) {
+        sticker.label == "gif" ||
+            sticker.mimeType.contains("gif", ignoreCase = true) ||
+            sticker.localMediaPath?.endsWith(".gif", ignoreCase = true) == true
+    }
+
+    val request = remember(model, isGif) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .allowHardware(false)
+            .crossfade(false)
+            .apply {
+                if (!isGif) {
+                    bitmapConfig(Bitmap.Config.ARGB_8888)
+                    colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                }
+            }
+            .build()
+    }
+
     Box(
         modifier = Modifier
             .aspectRatio(1f)
@@ -266,13 +286,7 @@ private fun SavedStickerTile(
             .padding(6.dp),
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(model)
-                .allowHardware(false)
-                .bitmapConfig(Bitmap.Config.ARGB_8888)
-                .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-                .crossfade(false)
-                .build(),
+            model = request,
             contentDescription = "Saved sticker",
             contentScale = ContentScale.Fit,
             modifier = Modifier.matchParentSize(),

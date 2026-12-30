@@ -65,7 +65,9 @@ fun ComposerBar(
     onCancelEdit: () -> Unit,
     onPickImage: () -> Unit,
     onClearPendingImage: () -> Unit,
-    onSendPendingImage: (asSticker: Boolean, saveToStickers: Boolean) -> Unit,
+    onSendPendingPhoto: () -> Unit,
+    onOpenStickerStudio: () -> Unit,
+    onOpenGifStudio: () -> Unit,
     onOpenEmojiStickerSheet: () -> Unit,
     onStartVoiceRecord: () -> Unit,
     onCancelVoiceRecord: () -> Unit,
@@ -96,13 +98,13 @@ fun ComposerBar(
             )
         }
 
-        // Pending image preview strip (resizes to <=512x512 WebP before encrypt/upload)
+        // Pending image preview strip (Photo | Sticker Studio | GIF Maker — matching Purrs web)
         if (pendingImageUri != null) {
             PendingImageStrip(
                 uri = pendingImageUri,
-                onSendPhoto = { onSendPendingImage(false, false) },
-                onSendSticker = { onSendPendingImage(true, false) },
-                onSaveSticker = { onSendPendingImage(true, true) },
+                onSendPhoto = onSendPendingPhoto,
+                onOpenStickerStudio = onOpenStickerStudio,
+                onOpenGifStudio = onOpenGifStudio,
                 onCancel = onClearPendingImage,
             )
         } else if (isProcessingImage) {
@@ -217,7 +219,7 @@ fun ComposerBar(
                         .background(if (canSend) colors.accent else colors.border)
                         .clickable(enabled = canSend) {
                             if (pendingImageUri != null) {
-                                onSendPendingImage(false, false)
+                                onSendPendingPhoto()
                             } else {
                                 onSendText()
                             }
@@ -283,8 +285,8 @@ private fun ContextStrip(
 private fun PendingImageStrip(
     uri: Uri,
     onSendPhoto: () -> Unit,
-    onSendSticker: () -> Unit,
-    onSaveSticker: () -> Unit,
+    onOpenStickerStudio: () -> Unit,
+    onOpenGifStudio: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -318,12 +320,12 @@ private fun PendingImageStrip(
             FlatChipButton(
                 label = "Sticker",
                 primary = false,
-                onClick = onSendSticker,
+                onClick = onOpenStickerStudio,
             )
             FlatChipButton(
-                label = "Save",
+                label = "GIF",
                 primary = false,
-                onClick = onSaveSticker,
+                onClick = onOpenGifStudio,
             )
         }
 

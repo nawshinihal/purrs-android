@@ -38,12 +38,12 @@ object ImageProcessor {
     private const val WEBP_QUALITY = 82
     private const val JPEG_FALLBACK_QUALITY = 82
 
-    suspend fun resizeToWebp(
+    suspend fun decodeNormalizedBitmap(
         context: Context,
         uri: Uri,
         maxDimension: Int = PurrsConstants.MAX_IMAGE_DIM,
         preserveAlpha: Boolean = false,
-    ): ProcessedWebpImage = withContext(Dispatchers.IO) {
+    ): Bitmap = withContext(Dispatchers.IO) {
         val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
 
         val rawBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -61,8 +61,6 @@ object ImageProcessor {
 
         val (targetW, targetH) = computeTargetSize(srcW, srcH, maxDimension)
 
-        // Flatten onto a fresh software-backed sRGB ARGB_8888 bitmap so wide-gamut,
-        // RGBA_F16, HARDWARE, or HDR gainmap data can never wash out WebP encoding.
         val normalized = Bitmap.createBitmap(
             targetW,
             targetH,
@@ -86,6 +84,23 @@ object ImageProcessor {
             paint,
         )
         rawBitmap.recycle()
+        normalized
+    }
+
+    suspend fun resizeToWebp(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int = PurrsConstants.MAX_IMAGE_DIM,
+        preserveAlpha: Boolean = false,
+    ): ProcessedWebpImage = withContext(Dispatchers.IO) {
+        val normalized = decodeNormalizedBitmap(
+            context = context,
+            uri = uri,
+            maxDimension = maxDimension,
+            preserveAlpha = preserveAlpha,
+        )
+        val targetW = normalized.width
+        val targetH = normalized.height
 
         val out = ByteArrayOutputStream()
         val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

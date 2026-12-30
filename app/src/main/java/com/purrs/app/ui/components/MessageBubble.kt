@@ -137,9 +137,8 @@ fun MessageRow(
                             message = message,
                             contentDescription = "Sticker",
                             contentScale = ContentScale.Fit,
-                            imageModifier = Modifier
-                                .size(152.dp)
-                                .clip(RoundedCornerShape(12.dp)),
+                            transparentBackground = true,
+                            imageModifier = Modifier.size(164.dp),
                         )
                     }
                 }
@@ -302,12 +301,18 @@ private fun EncryptedAsyncMedia(
     message: ChatMessage,
     contentDescription: String,
     contentScale: ContentScale,
+    transparentBackground: Boolean = false,
     imageModifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val colors = PurrsThemeTokens.colors
     var loadError by remember(message.id, message.mediaKey, message.localMediaPath) {
         mutableStateOf<String?>(null)
+    }
+
+    val isGif = remember(message.mimeType, message.localMediaPath) {
+        message.mimeType?.contains("gif", ignoreCase = true) == true ||
+            message.localMediaPath?.endsWith(".gif", ignoreCase = true) == true
     }
 
     val model: Any? = remember(message.localMediaPath, message.mediaKey, message.iv, message.mimeType) {
@@ -323,21 +328,34 @@ private fun EncryptedAsyncMedia(
         }
     }
 
-    Box(
-        modifier = Modifier
+    val containerModifier = if (transparentBackground) {
+        Modifier
+    } else {
+        Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceSubtle),
+            .background(colors.surfaceSubtle)
+    }
+
+    Box(
+        modifier = containerModifier,
         contentAlignment = Alignment.Center,
     ) {
         if (model != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val request = remember(model, isGif) {
+                ImageRequest.Builder(context)
                     .data(model)
                     .allowHardware(false)
-                    .bitmapConfig(Bitmap.Config.ARGB_8888)
-                    .colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
                     .crossfade(false)
-                    .build(),
+                    .apply {
+                        if (!isGif) {
+                            bitmapConfig(Bitmap.Config.ARGB_8888)
+                            colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                        }
+                    }
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
                 onSuccess = { loadError = null },
