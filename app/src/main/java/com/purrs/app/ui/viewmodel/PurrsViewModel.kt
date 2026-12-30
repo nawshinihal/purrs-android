@@ -54,7 +54,7 @@ import java.io.File
 import java.util.UUID
 import javax.crypto.SecretKey
 
-enum class GateStep { MODE_CHOICE, CODE, INITIAL, DISPLAY_NAME }
+enum class GateStep { CODE, INITIAL, DISPLAY_NAME }
 
 data class LightboxMedia(
     val messageId: String = "",
@@ -66,6 +66,7 @@ data class LightboxMedia(
 
 data class PurrsUiState(
     val isAuthenticated: Boolean = false,
+    val showWelcome: Boolean = false,
     // Gate state
     val gateStep: GateStep = GateStep.CODE,
     val secretCodeInput: String = "",
@@ -165,17 +166,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val initialPrefs = sessionStore.loadPreferences()
     private val initialSavedRooms = sessionStore.loadSavedRooms()
-    private val initialGateStep = if (initialPrefs.experienceMode == null && sessionStore.loadSession() == null) {
-        GateStep.MODE_CHOICE
-    } else {
-        GateStep.CODE
-    }
+    private val initialShowWelcome = !sessionStore.hasSeenWelcome() && sessionStore.loadSession() == null
 
     private val deviceId: String = sessionStore.getOrCreateDeviceId()
 
     private val _uiState = MutableStateFlow(
         PurrsUiState(
-            gateStep = initialGateStep,
+            showWelcome = initialShowWelcome,
+            gateStep = GateStep.CODE,
             deviceUserId = deviceId,
             preferences = initialPrefs,
             savedRooms = initialSavedRooms,
@@ -233,7 +231,21 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Gate, Mode Selection & Multi-Room Switching ----------
+    // ---------- Welcome, Gate, Mode Selection & Multi-Room Switching ----------
+
+    fun completeWelcome() {
+        try {
+            sessionStore.markWelcomeSeen()
+        } catch (_: Throwable) {
+            // Proceed to GateScreen even if SharedPreferences write fails
+        }
+        _uiState.update { state ->
+            state.copy(
+                showWelcome = false,
+                gateStep = GateStep.CODE,
+            )
+        }
+    }
 
     fun selectExperienceMode(mode: ExperienceMode) {
         val current = _uiState.value.preferences
@@ -248,14 +260,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
         sessionStore.savePreferences(updated)
         _uiState.update { state ->
-            state.copy(
-                preferences = updated,
-                gateStep = if (!state.isAuthenticated && state.gateStep == GateStep.MODE_CHOICE) {
-                    GateStep.CODE
-                } else {
-                    state.gateStep
-                },
-            )
+            state.copy(preferences = updated)
         }
     }
 
@@ -362,21 +367,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 gateStep = GateStep.CODE,
-                initialInput = "",
-                displayNameInput = "",
-                gateError = null,
-            )
-        }
-    }
-
-    fun backToModeChoiceStep() {
-        pendingCode = null
-        pendingHash = null
-        pendingKey = null
-        _uiState.update {
-            it.copy(
-                gateStep = GateStep.MODE_CHOICE,
-                secretCodeInput = "",
                 initialInput = "",
                 displayNameInput = "",
                 gateError = null,
@@ -1010,7 +1000,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update {
             PurrsUiState(
-                gateStep = if (it.preferences.experienceMode == null) GateStep.MODE_CHOICE else GateStep.CODE,
+                showWelcome = false,
+                gateStep = GateStep.CODE,
                 preferences = it.preferences,
                 savedRooms = sessionStore.loadSavedRooms(),
                 updateState = it.updateState,

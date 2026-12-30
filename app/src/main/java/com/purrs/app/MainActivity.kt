@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.purrs.app.ui.components.UpdateDialog
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
+import com.purrs.app.ui.screens.WelcomeScreen
 import com.purrs.app.ui.theme.PurrsTheme
 import com.purrs.app.ui.viewmodel.PurrsViewModel
 
@@ -49,22 +50,26 @@ class MainActivity : ComponentActivity() {
                 largeText = state.preferences.largeText,
             ) {
                 if (!state.isAuthenticated) {
-                    GateScreen(
-                        state = state,
-                        onSelectExperienceMode = viewModel::selectExperienceMode,
-                        onSecretCodeChanged = viewModel::onSecretCodeChanged,
-                        onSubmitSecretCode = viewModel::submitSecretCode,
-                        onInitialChanged = viewModel::onInitialChanged,
-                        onDisplayNameChanged = viewModel::onDisplayNameChanged,
-                        onStayLoggedInChanged = viewModel::onStayLoggedInChanged,
-                        onSubmitInitial = viewModel::submitInitial,
-                        onSubmitDisplayName = viewModel::submitDisplayName,
-                        onSwitchToClassicInitial = viewModel::switchToClassicInitialStep,
-                        onSwitchToDisplayName = viewModel::switchToDisplayNameStep,
-                        onBackToCode = viewModel::backToCodeStep,
-                        onBackToModeChoice = viewModel::backToModeChoiceStep,
-                        onCancelJoinAnotherRoom = viewModel::cancelJoinAnotherRoom,
-                    )
+                    if (state.showWelcome) {
+                        WelcomeScreen(
+                            onContinue = viewModel::completeWelcome,
+                        )
+                    } else {
+                        GateScreen(
+                            state = state,
+                            onSecretCodeChanged = viewModel::onSecretCodeChanged,
+                            onSubmitSecretCode = viewModel::submitSecretCode,
+                            onInitialChanged = viewModel::onInitialChanged,
+                            onDisplayNameChanged = viewModel::onDisplayNameChanged,
+                            onStayLoggedInChanged = viewModel::onStayLoggedInChanged,
+                            onSubmitInitial = viewModel::submitInitial,
+                            onSubmitDisplayName = viewModel::submitDisplayName,
+                            onSwitchToClassicInitial = viewModel::switchToClassicInitialStep,
+                            onSwitchToDisplayName = viewModel::switchToDisplayNameStep,
+                            onBackToCode = viewModel::backToCodeStep,
+                            onCancelJoinAnotherRoom = viewModel::cancelJoinAnotherRoom,
+                        )
+                    }
                 } else {
                     ChatScreen(
                         state = state,

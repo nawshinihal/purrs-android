@@ -45,6 +45,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -1190,6 +1192,7 @@ private fun DrawerDiagnosticsSection(
     onCheckForUpdates: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    var showTechnicalDetails by remember { mutableStateOf(false) }
 
     // Version + Check for Updates row
     Row(
@@ -1225,59 +1228,72 @@ private fun DrawerDiagnosticsSection(
         )
     }
 
-    // Plain diagnostic metadata lines (no card wrapper)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        DiagnosticLine(label = "Server", value = BuildConfig.PURRS_BASE_URL)
-        DiagnosticLine(
-            label = "Role",
-            value = "${PurrsConstants.senderInitial(activeSender)} ($activeSender) · $connectionStatus",
-        )
-        DiagnosticLine(
-            label = "room_id",
-            value = serverRoomId.ifEmpty { "—" },
-            mono = true,
-        )
-        DiagnosticLine(
-            label = "codeHash",
-            value = "${roomHashPrefix.ifEmpty { "—" }}… (code len=$codeLength)",
-            mono = true,
-        )
-        DiagnosticLine(label = "Last sync", value = lastSyncSummary)
-        DiagnosticLine(
-            label = "Last error",
-            value = lastSyncError ?: "None",
-            isError = lastSyncError != null,
-        )
-    }
+    // Directly visible Sync Now action
+    DrawerTextActionRow(
+        label = "Sync Now",
+        tint = colors.accent,
+        onClick = onReconnectAndSync,
+    )
 
+    // Collapsed-by-default flat Technical details row
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable { showTechnicalDetails = !showTechnicalDetails }
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "Copy Info",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            text = "Technical details",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
             color = colors.textMuted,
-            modifier = Modifier
-                .clickable(onClick = onCopyDiagnostics)
-                .padding(vertical = 4.dp),
         )
-        Text(
-            text = "Sync Now",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.accent,
-            modifier = Modifier
-                .clickable(onClick = onReconnectAndSync)
-                .padding(vertical = 4.dp),
+        Icon(
+            imageVector = if (showTechnicalDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = if (showTechnicalDetails) "Collapse technical details" else "Expand technical details",
+            tint = colors.textMuted,
+            modifier = Modifier.size(18.dp),
         )
+    }
+
+    if (showTechnicalDetails) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            DiagnosticLine(label = "Server", value = BuildConfig.PURRS_BASE_URL)
+            DiagnosticLine(
+                label = "Role",
+                value = "${PurrsConstants.senderInitial(activeSender)} ($activeSender) · $connectionStatus",
+            )
+            DiagnosticLine(
+                label = "room_id",
+                value = serverRoomId.ifEmpty { "—" },
+                mono = true,
+            )
+            DiagnosticLine(
+                label = "codeHash",
+                value = "${roomHashPrefix.ifEmpty { "—" }}… (code len=$codeLength)",
+                mono = true,
+            )
+            DiagnosticLine(label = "Last sync", value = lastSyncSummary)
+            DiagnosticLine(
+                label = "Last error",
+                value = lastSyncError ?: "None",
+                isError = lastSyncError != null,
+            )
+            Text(
+                text = "Copy Info",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.textMuted,
+                modifier = Modifier
+                    .clickable(onClick = onCopyDiagnostics)
+                    .padding(top = 6.dp, bottom = 4.dp),
+            )
+        }
     }
 }
 

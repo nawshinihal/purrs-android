@@ -13,7 +13,7 @@ data class SavedCredentials(
 )
 
 data class UserPreferences(
-    val experienceMode: ExperienceMode? = null, // null on first launch until user picks Classic or Comfort
+    val experienceMode: ExperienceMode? = ExperienceMode.CLASSIC,
     val darkMode: Boolean = false,
     val accent: PurrsAccent = PurrsAccent.SLATE,
     val compactMode: Boolean = false,
@@ -174,15 +174,24 @@ class SessionStore(context: Context) {
         prefs.edit().clear().commit()
     }
 
+    fun hasSeenWelcome(): Boolean {
+        if (prefs.getBoolean(KEY_HAS_SEEN_WELCOME, false)) return true
+        // Returning users upgrading from earlier versions skip the first-launch welcome screen
+        val isReturning = loadSession() != null || prefs.contains(KEY_EXPERIENCE_MODE)
+        if (isReturning) {
+            prefs.edit().putBoolean(KEY_HAS_SEEN_WELCOME, true).apply()
+            return true
+        }
+        return false
+    }
+
+    fun markWelcomeSeen() {
+        prefs.edit().putBoolean(KEY_HAS_SEEN_WELCOME, true).apply()
+    }
+
     fun loadPreferences(): UserPreferences {
         val modeKey = prefs.getString(KEY_EXPERIENCE_MODE, null)
-        var mode = ExperienceMode.entries.firstOrNull { it.key == modeKey }
-
-        // Existing Room 1 users upgrading from earlier versions skip first-launch mode onboarding
-        if (mode == null && loadSession() != null) {
-            mode = ExperienceMode.CLASSIC
-            prefs.edit().putString(KEY_EXPERIENCE_MODE, mode.key).apply()
-        }
+        val mode = ExperienceMode.entries.firstOrNull { it.key == modeKey } ?: ExperienceMode.CLASSIC
 
         val dark = prefs.getBoolean(KEY_DARK, false)
         val accentKey = prefs.getString(KEY_ACCENT, PurrsAccent.SLATE.key)
@@ -218,6 +227,7 @@ class SessionStore(context: Context) {
         private const val KEY_SENDER = "saved_sender"
         private const val KEY_DEVICE_ID = "purrs_device_id"
         private const val KEY_SAVED_ROOMS = "saved_rooms_v1"
+        private const val KEY_HAS_SEEN_WELCOME = "has_seen_welcome_v1"
         private const val KEY_EXPERIENCE_MODE = "pref_experience_mode"
         private const val KEY_DARK = "pref_dark_mode"
         private const val KEY_ACCENT = "pref_accent"

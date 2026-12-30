@@ -61,7 +61,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.purrs.app.data.ExperienceMode
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.GateStep
 import com.purrs.app.ui.viewmodel.PurrsUiState
@@ -70,7 +69,6 @@ import kotlin.math.roundToInt
 @Composable
 fun GateScreen(
     state: PurrsUiState,
-    onSelectExperienceMode: (ExperienceMode) -> Unit,
     onSecretCodeChanged: (String) -> Unit,
     onSubmitSecretCode: () -> Unit,
     onInitialChanged: (String) -> Unit,
@@ -81,7 +79,6 @@ fun GateScreen(
     onSwitchToClassicInitial: () -> Unit,
     onSwitchToDisplayName: () -> Unit,
     onBackToCode: () -> Unit,
-    onBackToModeChoice: () -> Unit,
     onCancelJoinAnotherRoom: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -114,12 +111,6 @@ fun GateScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             when (state.gateStep) {
-                GateStep.MODE_CHOICE -> {
-                    ModeChoiceStep(
-                        onSelectMode = onSelectExperienceMode,
-                    )
-                }
-
                 GateStep.CODE -> {
                     SecretCodeStep(
                         code = state.secretCodeInput,
@@ -129,7 +120,6 @@ fun GateScreen(
                         error = state.gateError,
                         onCodeChanged = onSecretCodeChanged,
                         onSubmit = onSubmitSecretCode,
-                        onBackToModeChoice = onBackToModeChoice,
                         onCancelJoinAnotherRoom = onCancelJoinAnotherRoom,
                     )
                 }
@@ -167,91 +157,6 @@ fun GateScreen(
 }
 
 @Composable
-private fun ModeChoiceStep(
-    onSelectMode: (ExperienceMode) -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-
-    Text(
-        text = "Welcome to Purrs",
-        style = MaterialTheme.typography.titleMedium.copy(fontSize = 22.sp),
-        color = colors.text,
-    )
-    Text(
-        text = "Choose how you'd like Purrs to look and feel. You can switch anytime in Settings.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = colors.textMuted,
-    )
-
-    Spacer(modifier = Modifier.height(4.dp))
-
-    ExperienceModeCard(
-        title = "Classic (Young)",
-        badge = "Modern · Compact",
-        description = "Dark & sage themes, compact layout, double-tap \"Purrs\" panic exit, moods, games, stickers, GIFs & voice notes.",
-        onClick = { onSelectMode(ExperienceMode.CLASSIC) },
-    )
-
-    ExperienceModeCard(
-        title = "Comfort (Old)",
-        badge = "Warm Light · Larger Text",
-        description = "Soft cream light mode, larger high-contrast text, bigger buttons, and accidental panic-exit disabled — with all photos, stickers, GIFs & voice notes included.",
-        onClick = { onSelectMode(ExperienceMode.COMFORT) },
-    )
-}
-
-@Composable
-private fun ExperienceModeCard(
-    title: String,
-    badge: String,
-    description: String,
-    onClick: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-    val shape = RoundedCornerShape(14.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surface)
-            .border(BorderStroke(1.dp, colors.borderStrong), shape)
-            .clickable(onClick = onClick)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.text,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.surfaceSubtle)
-                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
-                )
-            }
-        }
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-            color = colors.textMuted,
-        )
-    }
-}
-
-@Composable
 private fun SecretCodeStep(
     code: String,
     isUnlocking: Boolean,
@@ -260,7 +165,6 @@ private fun SecretCodeStep(
     error: String?,
     onCodeChanged: (String) -> Unit,
     onSubmit: () -> Unit,
-    onBackToModeChoice: () -> Unit,
     onCancelJoinAnotherRoom: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -382,19 +286,14 @@ private fun SecretCodeStep(
         )
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (isJoiningAnotherRoom) {
+    if (isJoiningAnotherRoom) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             SmallOutlineAction(
                 label = "Back to chat",
                 onClick = onCancelJoinAnotherRoom,
-            )
-        } else {
-            SmallOutlineAction(
-                label = if (isComfort) "Mode: Comfort · Change" else "Mode: Classic · Change",
-                onClick = onBackToModeChoice,
             )
         }
     }
