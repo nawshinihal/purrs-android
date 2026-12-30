@@ -11,10 +11,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -296,15 +298,13 @@ fun ExpandableMoodBar(
                     .background(colors.surfaceSubtle),
             ) {
                 HorizontalDivider(thickness = 1.dp, color = colors.border)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PurrsConstants.MOOD_PRESETS.forEach { preset ->
+                    items(PurrsConstants.MOOD_PRESETS, key = { it }) { preset ->
                         val isSelected = myMood == preset
                         val shape = RoundedCornerShape(8.dp)
                         Box(
@@ -320,7 +320,7 @@ fun ExpandableMoodBar(
                                     expanded = false
                                     onSelectMood(preset)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -333,25 +333,27 @@ fun ExpandableMoodBar(
                     }
 
                     if (myMood.isNotEmpty()) {
-                        val shape = RoundedCornerShape(8.dp)
-                        Box(
-                            modifier = Modifier
-                                .clip(shape)
-                                .background(colors.surface)
-                                .border(BorderStroke(1.dp, colors.borderStrong), shape)
-                                .clickable {
-                                    expanded = false
-                                    onSelectMood("")
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Clear",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                color = colors.textMuted,
-                                maxLines = 1,
-                            )
+                        item(key = "clear_mood") {
+                            val shape = RoundedCornerShape(8.dp)
+                            Box(
+                                modifier = Modifier
+                                    .clip(shape)
+                                    .background(colors.surface)
+                                    .border(BorderStroke(1.dp, colors.borderStrong), shape)
+                                    .clickable {
+                                        expanded = false
+                                        onSelectMood("")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }

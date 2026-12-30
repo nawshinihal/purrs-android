@@ -146,18 +146,17 @@ object PurrsConstants {
     const val GROUP_WINDOW_MS = 120_000L
 
     val MOOD_PRESETS = listOf(
-        "😔",
-        "😊",
-        "🤣",
-        "😍",
         "😊 happy",
         "😴 sleepy",
         "🍜 hungry",
-        "💻 working",
+        "🥰 loving",
+        "😌 calm",
+        "🤣 laughing",
+        "😔 sad",
         "🥺 missing u",
+        "💻 working",
         "🎧 chill",
         "⚡ busy",
-        "❤️ love",
     )
 
     val GMA_PROMPTS: List<String> by lazy {
