@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -73,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -164,6 +166,7 @@ fun ChatScreen(
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
     onLogout: () -> Unit,
+    onPanicExit: () -> Unit,
     onShowToast: (String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -263,6 +266,7 @@ fun ChatScreen(
                 },
                 onPurrClick = onSendPurr,
                 onSettingsClick = { showSettings = true },
+                onPanicExit = onPanicExit,
             )
 
             // Non-intrusive update banner if an update is available and dialog was dismissed
@@ -488,6 +492,7 @@ fun ChatScreen(
             onCheckForUpdates = onCheckForUpdates,
             onShowToast = onShowToast,
             onLogout = onLogout,
+            onPanicExit = onPanicExit,
         )
     }
 
@@ -571,6 +576,7 @@ private fun ChatHeader(
     onGamesClick: () -> Unit,
     onPurrClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val otherInitial = PurrsConstants.senderInitial(PurrsConstants.otherSender(activeSender))
@@ -602,6 +608,11 @@ private fun ChatHeader(
                     text = "Purrs",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.text,
+                    modifier = Modifier
+                        .pointerInput(Unit) {
+                            detectTapGestures(onDoubleTap = { onPanicExit() })
+                        }
+                        .padding(vertical = 4.dp),
                 )
 
                 Row(

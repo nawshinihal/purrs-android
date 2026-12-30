@@ -42,6 +42,13 @@ class SessionStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Synchronously wipes all stored credentials and preferences for instant panic exit.
+     */
+    fun wipeAllSync() {
+        prefs.edit().clear().commit()
+    }
+
     fun loadPreferences(): UserPreferences {
         val dark = prefs.getBoolean(KEY_DARK, false)
         val accentKey = prefs.getString(KEY_ACCENT, PurrsAccent.SLATE.key)

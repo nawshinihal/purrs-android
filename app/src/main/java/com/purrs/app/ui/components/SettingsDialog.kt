@@ -57,6 +57,7 @@ fun SettingsDialog(
     onCheckForUpdates: () -> Unit,
     onShowToast: (String) -> Unit,
     onLogout: () -> Unit,
+    onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val clipboard = LocalClipboardManager.current
@@ -281,6 +282,26 @@ fun SettingsDialog(
             ) {
                 Text(
                     text = "Log Out (Forget Device)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.error,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.error.copy(alpha = 0.10f))
+                    .border(BorderStroke(1.dp, colors.error), RoundedCornerShape(8.dp))
+                    .clickable {
+                        onDismiss()
+                        onPanicExit()
+                    }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Panic Exit (Wipe & Close)",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.error,
                 )

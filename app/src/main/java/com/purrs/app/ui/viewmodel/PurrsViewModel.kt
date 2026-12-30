@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
 import com.purrs.app.BuildConfig
 import com.purrs.app.PurrsApplication
 import com.purrs.app.crypto.PurrsCrypto
@@ -451,6 +452,41 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )
+        }
+    }
+
+    /**
+     * Instant Panic Exit: immediately severs Socket.IO, wipes all in-memory keys/messages,
+     * clears saved session & preferences synchronously, and deletes cached decrypted media/temp files.
+     */
+    fun panicExit() {
+        syncJob?.cancel()
+        updateJob?.cancel()
+        toastJob?.cancel()
+        typingDebounceJob?.cancel()
+        typingStopJob?.cancel()
+        recordingTimerJob?.cancel()
+        isTypingLocal = false
+
+        runCatching { voiceRecorder.cancel() }
+        runCatching { voicePlayer.stop() }
+        runCatching { socketClient.disconnect() }
+
+        activeSession = null
+        hasCompletedInitialJoin = false
+        pendingCode = null
+        pendingHash = null
+        pendingKey = null
+
+        _uiState.value = PurrsUiState()
+
+        runCatching { sessionStore.wipeAllSync() }
+        runCatching { mediaRepository.clearCache() }
+        runCatching { app.imageLoader.memoryCache?.clear() }
+        runCatching {
+            app.cacheDir.listFiles()?.forEach { child ->
+                runCatching { child.deleteRecursively() }
+            }
         }
     }
 
