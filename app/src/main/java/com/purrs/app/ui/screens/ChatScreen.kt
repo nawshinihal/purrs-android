@@ -220,6 +220,11 @@ fun ChatScreen(
     onNextGmaPrompt: (ChatMessage) -> Unit,
     onQueensSolved: (ChatMessage, Long) -> Unit,
     onNewQueensBoard: (ChatMessage) -> Unit,
+    onSetHangmanWord: (ChatMessage, String, String) -> Unit = { _, _, _ -> },
+    onGuessHangmanLetter: (ChatMessage, Char) -> Unit = { _, _ -> },
+    onNextHangmanRound: (ChatMessage) -> Unit = {},
+    onTangoSolved: (ChatMessage, Long) -> Unit = { _, _ -> },
+    onNewTangoBoard: (ChatMessage) -> Unit = {},
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onSaveLightboxImage: (LightboxMedia) -> Unit,
@@ -732,6 +737,11 @@ fun ChatScreen(
                                         onNextGmaPrompt = { onNextGmaPrompt(msg) },
                                         onQueensSolved = { ms -> onQueensSolved(msg, ms) },
                                         onNewQueensBoard = { onNewQueensBoard(msg) },
+                                        onSetHangmanWord = { word, hint -> onSetHangmanWord(msg, word, hint) },
+                                        onGuessHangmanLetter = { ch -> onGuessHangmanLetter(msg, ch) },
+                                        onNextHangmanRound = { onNextHangmanRound(msg) },
+                                        onTangoSolved = { ms -> onTangoSolved(msg, ms) },
+                                        onNewTangoBoard = { onNewTangoBoard(msg) },
                                     )
                                 }
                             }

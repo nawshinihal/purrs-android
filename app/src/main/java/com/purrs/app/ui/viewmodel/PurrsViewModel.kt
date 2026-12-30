@@ -30,6 +30,7 @@ import com.purrs.app.data.QueensEngine
 import com.purrs.app.data.ReplySnapshot
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
+import com.purrs.app.data.TangoEngine
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.media.ImageProcessor
 import com.purrs.app.media.VoicePlaybackState
@@ -1315,10 +1316,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 } ?: return@collect
                                 _uiState.update { state ->
-                                    if (targetMsg.game == "gma") {
+                                    if (targetMsg.game == "gma" || targetMsg.game == "hangman") {
+                                        val gameUpdatedAt = if (targetMsg.game == "gma") {
+                                            nextGameState.gmaUpdatedAt
+                                        } else {
+                                            nextGameState.hangmanUpdatedAt
+                                        }
                                         val bumpedTs = maxOf(
                                             targetMsg.ts,
-                                            nextGameState.gmaUpdatedAt,
+                                            gameUpdatedAt,
                                             System.currentTimeMillis(),
                                         )
                                         val updatedMsg = targetMsg.copy(
@@ -2751,7 +2757,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val normalizedGame = when (gameType) {
-            "rps", "c4", "gma", "queens", "ttt" -> gameType
+            "rps", "c4", "gma", "queens", "hangman", "tango", "ttt" -> gameType
             else -> "ttt"
         }
         val label = when (normalizedGame) {
@@ -2759,6 +2765,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             "c4" -> "Connect Four"
             "gma" -> "Guess My Answer"
             "queens" -> "Queens"
+            "hangman" -> "Hangman"
+            "tango" -> "Tango"
             else -> "Tic-Tac-Toe"
         }
         val replySnapshot = _uiState.value.replyTarget
@@ -2777,6 +2785,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             1001L
         }
 
+        val initialTangoSeed = if (normalizedGame == "tango") {
+            System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits
+        } else {
+            2001L
+        }
+
+        val nowMs = System.currentTimeMillis()
         val initialJson = when (normalizedGame) {
             "rps" -> JSONObject().put("round", 1)
             "c4" -> JSONObject()
@@ -2787,10 +2802,20 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             "gma" -> JSONObject()
                 .put("promptIdx", initialPromptIdx)
                 .put("round", 1)
-                .put("updatedAt", System.currentTimeMillis())
+                .put("updatedAt", nowMs)
                 .put("answers", JSONObject())
             "queens" -> JSONObject()
                 .put("seed", initialQueensSeed)
+                .put("round", 1)
+                .put("times", JSONObject())
+            "hangman" -> JSONObject()
+                .put("round", 1)
+                .put("setter", session.activeSender)
+                .put("guessed", "")
+                .put("maxWrong", 6)
+                .put("updatedAt", nowMs)
+            "tango" -> JSONObject()
+                .put("seed", initialTangoSeed)
                 .put("round", 1)
                 .put("times", JSONObject())
             else -> JSONObject()
@@ -2812,13 +2837,29 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 gmaPromptIdx = initialPromptIdx,
                 gmaRound = 1,
                 gmaAnswers = emptyMap(),
-                gmaUpdatedAt = initialJson.optLong("updatedAt", System.currentTimeMillis()),
+                gmaUpdatedAt = nowMs,
                 rawStateJson = initialJson.toString(),
             )
             "queens" -> GameStateData(
                 queensSeed = initialQueensSeed,
                 queensRound = 1,
                 queensTimes = emptyMap(),
+                rawStateJson = initialJson.toString(),
+            )
+            "hangman" -> GameStateData(
+                hangmanRound = 1,
+                hangmanSetter = session.activeSender,
+                hangmanWord = "",
+                hangmanHint = "",
+                hangmanGuessed = "",
+                hangmanMaxWrong = 6,
+                hangmanUpdatedAt = nowMs,
+                rawStateJson = initialJson.toString(),
+            )
+            "tango" -> GameStateData(
+                tangoSeed = initialTangoSeed,
+                tangoRound = 1,
+                tangoTimes = emptyMap(),
                 rawStateJson = initialJson.toString(),
             )
             else -> GameStateData(
@@ -3168,6 +3209,168 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (_: Throwable) {
             showErrorToast("Unable to start new Queens board")
+        }
+    }
+
+    fun setHangmanWord(message: ChatMessage, rawWord: String, rawHint: String) {
+        try {
+            val session = activeSession ?: return
+            val cleanWord = rawWord.trim().take(28)
+            if (cleanWord.count { it.isLetter() } < 2) return
+            val cleanHint = rawHint.trim().take(40)
+            if (!socketClient.isReadyForRoom) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to start round")
+                return
+            }
+
+            viewModelScope.launch {
+                try {
+                    val encWord = withContext(Dispatchers.Default) {
+                        PurrsCrypto.encryptStringParts(cleanWord, session.encryptionKey)
+                    }
+                    val encHint = if (cleanHint.isNotEmpty()) {
+                        withContext(Dispatchers.Default) {
+                            PurrsCrypto.encryptStringParts(cleanHint, session.encryptionKey)
+                        }
+                    } else {
+                        null
+                    }
+                    val st = message.gameState
+                    val nextState = JSONObject()
+                        .put("round", st?.hangmanRound ?: 1)
+                        .put("setter", session.activeSender)
+                        .put(
+                            "word",
+                            JSONObject()
+                                .put("ciphertext", encWord.ciphertext)
+                                .put("iv", encWord.iv),
+                        )
+                        .put("guessed", "")
+                        .put("maxWrong", st?.hangmanMaxWrong ?: 6)
+                        .put("updatedAt", System.currentTimeMillis())
+
+                    if (encHint != null) {
+                        nextState.put(
+                            "hint",
+                            JSONObject()
+                                .put("ciphertext", encHint.ciphertext)
+                                .put("iv", encHint.iv),
+                        )
+                    }
+
+                    if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                        showErrorToast("Not connected to room — unable to start round")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showErrorToast(t.message ?: "Unable to set Hangman word")
+                }
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to set Hangman word")
+        }
+    }
+
+    fun guessHangmanLetter(message: ChatMessage, rawLetter: Char) {
+        try {
+            val session = activeSession ?: return
+            val letter = rawLetter.uppercaseChar()
+            if (letter !in 'A'..'Z') return
+            val st = message.gameState ?: return
+            if (st.hangmanSetter == session.activeSender) return
+            if (st.hangmanWord.isBlank()) return
+            if (letter in st.hangmanGuessed.uppercase()) return
+
+            val baseJson = runCatching {
+                st.rawStateJson?.let { JSONObject(it) }
+            }.getOrNull() ?: return
+
+            val nextGuessed = (st.hangmanGuessed.uppercase() + letter)
+                .filter { it in 'A'..'Z' }
+                .toList()
+                .distinct()
+                .joinToString("")
+            baseJson.put("guessed", nextGuessed)
+            baseJson.put("updatedAt", System.currentTimeMillis())
+
+            if (!socketClient.emitGameUpdate(message.id, baseJson)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — guess not sent")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to submit Hangman guess")
+        }
+    }
+
+    fun nextHangmanRound(message: ChatMessage) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState
+            val currentSetter = st?.hangmanSetter?.ifBlank { session.activeSender } ?: session.activeSender
+            val other = PurrsConstants.otherSender(currentSetter).ifEmpty {
+                _uiState.value.knownMembers.firstOrNull { it != currentSetter } ?: session.activeSender
+            }
+            val nextRound = (st?.hangmanRound ?: 1) + 1
+            val nextState = JSONObject()
+                .put("round", nextRound)
+                .put("setter", other)
+                .put("guessed", "")
+                .put("maxWrong", st?.hangmanMaxWrong ?: 6)
+                .put("updatedAt", System.currentTimeMillis())
+
+            if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to start next round")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to start next Hangman round")
+        }
+    }
+
+    fun recordTangoSolved(message: ChatMessage, elapsedMs: Long) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState ?: return
+            val safeMs = elapsedMs.coerceAtLeast(1000L)
+
+            val baseJson = runCatching {
+                st.rawStateJson?.let { JSONObject(it) }
+            }.getOrNull() ?: JSONObject()
+                .put("seed", st.tangoSeed)
+                .put("round", st.tangoRound)
+
+            val timesObj = baseJson.optJSONObject("times") ?: JSONObject()
+            timesObj.put(session.activeSender, safeMs)
+            baseJson.put("times", timesObj)
+
+            socketClient.emitGameUpdate(message.id, baseJson)
+
+            val formatted = TangoEngine.formatSolveTime(safeMs)
+            sendTextCaptionAfterMedia(session, "☀ Solved Tango #${st.tangoRound} in $formatted!")
+        } catch (_: Throwable) {
+            showErrorToast("Unable to save Tango score")
+        }
+    }
+
+    fun newTangoBoard(message: ChatMessage) {
+        try {
+            val session = activeSession ?: return
+            val st = message.gameState
+            val nextSeed = System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits
+            val nextRound = (st?.tangoRound ?: 1) + 1
+            val nextState = JSONObject()
+                .put("seed", nextSeed)
+                .put("round", nextRound)
+                .put("times", JSONObject())
+
+            if (!socketClient.emitGameUpdate(message.id, nextState)) {
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                showErrorToast("Not connected to room — unable to start new board")
+            }
+        } catch (_: Throwable) {
+            showErrorToast("Unable to start new Tango board")
         }
     }
 

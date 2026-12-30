@@ -566,10 +566,10 @@ class PurrsApiClient(
             }
 
             val rawTs = if (raw.isNull("ts")) System.currentTimeMillis() else raw.optLong("ts", System.currentTimeMillis())
-            val effectiveTs = if (msgType == "game" && gameType == "gma") {
-                maxOf(rawTs, parsedGameState?.gmaUpdatedAt ?: 0L)
-            } else {
-                rawTs
+            val effectiveTs = when {
+                msgType == "game" && gameType == "gma" -> maxOf(rawTs, parsedGameState?.gmaUpdatedAt ?: 0L)
+                msgType == "game" && gameType == "hangman" -> maxOf(rawTs, parsedGameState?.hangmanUpdatedAt ?: 0L)
+                else -> rawTs
             }
 
             return ChatMessage(
@@ -695,6 +695,98 @@ class PurrsApiClient(
                         queensSeed = seed,
                         queensRound = round,
                         queensTimes = times,
+                        rawStateJson = rawState.toString(),
+                    )
+                } catch (_: Throwable) {
+                    GameStateData()
+                }
+            }
+
+            if (gameType == "hangman") {
+                return try {
+                    val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    val setter = rawState.optNonNullString("setter")?.ifBlank { "me" } ?: "me"
+                    val guessed = rawState.optNonNullString("guessed")
+                        ?.uppercase()
+                        ?.filter { it in 'A'..'Z' }
+                        ?.toList()
+                        ?.distinct()
+                        ?.joinToString("")
+                        .orEmpty()
+                    val maxWrong = if (rawState.isNull("maxWrong")) 6 else rawState.optInt("maxWrong", 6).coerceIn(3, 10)
+                    val updatedAt = if (rawState.isNull("updatedAt")) 0L else rawState.optLong("updatedAt", 0L).coerceAtLeast(0L)
+
+                    var decodedWord = ""
+                    try {
+                        val wordObj = rawState.optJSONObject("word")
+                        if (wordObj != null) {
+                            val ct = wordObj.optNonNullString("ciphertext")
+                            val iv = wordObj.optNonNullString("iv")
+                            if (!ct.isNullOrEmpty() && !iv.isNullOrEmpty()) {
+                                val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
+                                if (plain.isNotEmpty() && plain != PurrsCrypto.UNABLE_TO_DECRYPT) {
+                                    decodedWord = plain.trim().take(28)
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        decodedWord = ""
+                    }
+
+                    var decodedHint = ""
+                    try {
+                        val hintObj = rawState.optJSONObject("hint")
+                        if (hintObj != null) {
+                            val ct = hintObj.optNonNullString("ciphertext")
+                            val iv = hintObj.optNonNullString("iv")
+                            if (!ct.isNullOrEmpty() && !iv.isNullOrEmpty()) {
+                                val plain = PurrsCrypto.decryptStringParts(ct, iv, key)
+                                if (plain.isNotEmpty() && plain != PurrsCrypto.UNABLE_TO_DECRYPT) {
+                                    decodedHint = plain.trim().take(40)
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        decodedHint = ""
+                    }
+
+                    GameStateData(
+                        hangmanRound = round,
+                        hangmanSetter = setter,
+                        hangmanWord = decodedWord,
+                        hangmanHint = decodedHint,
+                        hangmanGuessed = guessed,
+                        hangmanMaxWrong = maxWrong,
+                        hangmanUpdatedAt = updatedAt,
+                        rawStateJson = rawState.toString(),
+                    )
+                } catch (_: Throwable) {
+                    GameStateData()
+                }
+            }
+
+            if (gameType == "tango") {
+                return try {
+                    val seed = if (rawState.isNull("seed")) 2001L else rawState.optLong("seed", 2001L)
+                    val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
+                    val timesObj = rawState.optJSONObject("times")
+                    val times = mutableMapOf<String, Long>()
+                    if (timesObj != null) {
+                        val it = timesObj.keys()
+                        while (it.hasNext()) {
+                            try {
+                                val sender = it.next()
+                                val ms = timesObj.optLong(sender, 0L)
+                                if (ms > 0L) times[sender] = ms
+                            } catch (_: Throwable) {
+                                // Skip malformed entry safely
+                            }
+                        }
+                    }
+                    GameStateData(
+                        tangoSeed = seed,
+                        tangoRound = round,
+                        tangoTimes = times,
                         rawStateJson = rawState.toString(),
                     )
                 } catch (_: Throwable) {

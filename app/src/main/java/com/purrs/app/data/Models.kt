@@ -28,6 +28,18 @@ data class GameStateData(
     val queensSeed: Long = 1001L,
     val queensRound: Int = 1,
     val queensTimes: Map<String, Long> = emptyMap(), // sender -> solveTimeMs
+    // Hangman 2-player word guess
+    val hangmanRound: Int = 1,
+    val hangmanSetter: String = "me",
+    val hangmanWord: String = "",
+    val hangmanHint: String = "",
+    val hangmanGuessed: String = "",
+    val hangmanMaxWrong: Int = 6,
+    val hangmanUpdatedAt: Long = 0L,
+    // Tango 6x6 Sun & Moon logic race
+    val tangoSeed: Long = 2001L,
+    val tangoRound: Int = 1,
+    val tangoTimes: Map<String, Long> = emptyMap(), // sender -> solveTimeMs
     val rawStateJson: String? = null,
 )
 
@@ -329,6 +341,8 @@ object PurrsConstants {
             "c4" -> "[Connect Four]"
             "gma" -> "[Guess My Answer]"
             "queens" -> "[Queens]"
+            "hangman" -> "[Hangman]"
+            "tango" -> "[Tango]"
             else -> "[Tic-Tac-Toe]"
         }
         else -> msg.text.replace(Regex("\\s+"), " ").trim().take(110)

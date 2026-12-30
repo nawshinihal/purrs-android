@@ -277,21 +277,21 @@ fun GamesSheet(
                 },
             )
             GameLauncherRow(
-                icon = "🪨",
-                title = "Rock Paper Scissors",
-                subtitle = "Encrypted secret picks",
+                icon = "Aa",
+                title = "Hangman",
+                subtitle = "2-player secret word guess",
                 onClick = {
                     onDismiss()
-                    onLaunchGame("rps")
+                    onLaunchGame("hangman")
                 },
             )
             GameLauncherRow(
-                icon = "🔴",
-                title = "Connect Four",
-                subtitle = "6×7 turn-based grid",
+                icon = "☀",
+                title = "Tango",
+                subtitle = "Sun & Moon 6×6 logic race",
                 onClick = {
                     onDismiss()
-                    onLaunchGame("c4")
+                    onLaunchGame("tango")
                 },
             )
             GameLauncherRow(

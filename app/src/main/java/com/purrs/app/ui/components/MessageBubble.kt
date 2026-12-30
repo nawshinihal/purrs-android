@@ -111,6 +111,11 @@ fun MessageRow(
     onNextGmaPrompt: () -> Unit,
     onQueensSolved: (Long) -> Unit,
     onNewQueensBoard: () -> Unit,
+    onSetHangmanWord: (String, String) -> Unit = { _, _ -> },
+    onGuessHangmanLetter: (Char) -> Unit = {},
+    onNextHangmanRound: () -> Unit = {},
+    onTangoSolved: (Long) -> Unit = {},
+    onNewTangoBoard: () -> Unit = {},
 ) {
     val colors = PurrsThemeTokens.colors
     val haptic = LocalHapticFeedback.current
@@ -482,6 +487,11 @@ fun MessageRow(
                                 onNextGmaPrompt = onNextGmaPrompt,
                                 onQueensSolved = onQueensSolved,
                                 onNewQueensBoard = onNewQueensBoard,
+                                onSetHangmanWord = onSetHangmanWord,
+                                onGuessHangmanLetter = onGuessHangmanLetter,
+                                onNextHangmanRound = onNextHangmanRound,
+                                onTangoSolved = onTangoSolved,
+                                onNewTangoBoard = onNewTangoBoard,
                             )
                         }
                     }
