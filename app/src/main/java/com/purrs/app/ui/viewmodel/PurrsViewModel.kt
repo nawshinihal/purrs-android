@@ -848,10 +848,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         otherMood = snapshot.otherMood,
                         allMoods = snapshot.allMoods,
                         pinnedItems = linkedPins,
-                        isCurrentRoomGroup = snapshot.isGroup,
-                        currentGroupName = snapshot.groupName.ifEmpty { state.currentGroupName },
-                        currentGroupCreatorId = snapshot.creatorId.ifEmpty { state.currentGroupCreatorId },
-                        currentGroupMembers = snapshot.groupMembers.ifEmpty { state.currentGroupMembers },
                     )
                 }
                 if (snapshot.decryptErrorCount > 0) {
@@ -1194,10 +1190,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     otherPresenceLastSeen = otherLastSeenNow,
                                     onlineMembers = event.onlineMembers,
                                     memberLastSeen = state.memberLastSeen + event.lastSeen,
-                                    isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
-                                    currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
-                                    currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
-                                    currentGroupMembers = event.members.ifEmpty { state.currentGroupMembers },
                                 )
                             }
                         }
