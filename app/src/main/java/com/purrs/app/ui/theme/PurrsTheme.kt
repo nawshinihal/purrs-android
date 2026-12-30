@@ -1,5 +1,6 @@
 package com.purrs.app.ui.theme
 
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -7,12 +8,18 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.content.res.ResourcesCompat
+import com.purrs.app.R
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.PurrsAccent
 
@@ -160,9 +167,65 @@ private fun darkPurrsColors(accent: PurrsAccent): PurrsColors {
 
 val LocalPurrsColors = staticCompositionLocalOf { lightPurrsColors(PurrsAccent.SLATE) }
 
+@Volatile
+private var cachedInterFontFamily: FontFamily? = null
+
+/**
+ * Safely resolves the bundled Inter TTF FontFamily, pre-validating each font resource
+ * with ResourcesCompat.getFont() inside try/catch(Throwable) and using OptionalLocal
+ * loading so any bad font resource or OEM font-loader bug falls back cleanly to
+ * FontFamily.Default instead of crashing cold start.
+ */
+private fun resolveInterFontFamily(context: Context): FontFamily {
+    cachedInterFontFamily?.let { return it }
+    val resolved = try {
+        val appContext = context.applicationContext ?: context
+        val fontResIds = intArrayOf(
+            R.font.inter_regular,
+            R.font.inter_medium,
+            R.font.inter_semibold,
+            R.font.inter_bold,
+        )
+        val allLoadable = fontResIds.all { resId ->
+            ResourcesCompat.getFont(appContext, resId) != null
+        }
+        if (!allLoadable) {
+            FontFamily.Default
+        } else {
+            FontFamily(
+                Font(
+                    resId = R.font.inter_regular,
+                    weight = FontWeight.Normal,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+                Font(
+                    resId = R.font.inter_medium,
+                    weight = FontWeight.Medium,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+                Font(
+                    resId = R.font.inter_semibold,
+                    weight = FontWeight.SemiBold,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+                Font(
+                    resId = R.font.inter_bold,
+                    weight = FontWeight.Bold,
+                    loadingStrategy = FontLoadingStrategy.OptionalLocal,
+                ),
+            )
+        }
+    } catch (_: Throwable) {
+        FontFamily.Default
+    }
+    cachedInterFontFamily = resolved
+    return resolved
+}
+
 private fun buildPurrsTypography(
     experienceMode: ExperienceMode,
     largeText: Boolean,
+    fontFamily: FontFamily,
 ): Typography {
     val isComfort = experienceMode == ExperienceMode.COMFORT
     val (titleSize, titleLine) = when {
@@ -171,74 +234,89 @@ private fun buildPurrsTypography(
         largeText -> 19.sp to 25.sp
         else -> 17.sp to 22.sp
     }
+    val (titleSmallSize, titleSmallLine) = when {
+        isComfort && largeText -> 18.sp to 23.sp
+        isComfort -> 16.5.sp to 21.5.sp
+        largeText -> 16.5.sp to 21.5.sp
+        else -> 15.sp to 20.sp
+    }
     val (bodyLargeSize, bodyLargeLine) = when {
         isComfort && largeText -> 18.5.sp to 26.sp
         isComfort -> 16.5.sp to 23.5.sp
         largeText -> 17.5.sp to 25.sp
-        else -> 15.5.sp to 22.sp
+        else -> 15.sp to 21.5.sp
     }
     val (bodyMediumSize, bodyMediumLine) = when {
-        isComfort && largeText -> 17.5.sp to 24.sp
-        isComfort -> 16.sp to 22.sp
-        largeText -> 16.sp to 22.sp
-        else -> 14.5.sp to 20.sp
+        isComfort && largeText -> 17.sp to 23.5.sp
+        isComfort -> 15.5.sp to 21.5.sp
+        largeText -> 15.5.sp to 21.5.sp
+        else -> 14.sp to 19.5.sp
     }
     val (bodySmallSize, bodySmallLine) = when {
-        isComfort && largeText -> 15.sp to 20.sp
-        isComfort -> 13.5.sp to 18.5.sp
-        largeText -> 13.5.sp to 18.5.sp
+        isComfort && largeText -> 14.5.sp to 19.5.sp
+        isComfort -> 13.sp to 18.sp
+        largeText -> 13.sp to 18.sp
         else -> 12.sp to 16.sp
     }
     val (labelMediumSize, labelMediumLine) = when {
-        isComfort && largeText -> 14.5.sp to 19.sp
-        isComfort -> 13.5.sp to 18.sp
-        largeText -> 13.5.sp to 18.sp
+        isComfort && largeText -> 14.sp to 18.5.sp
+        isComfort -> 13.sp to 17.5.sp
+        largeText -> 13.sp to 17.5.sp
         else -> 12.sp to 16.sp
     }
     val (labelSmallSize, labelSmallLine) = when {
-        isComfort && largeText -> 13.sp to 17.sp
-        isComfort -> 12.sp to 15.5.sp
-        largeText -> 12.sp to 15.5.sp
-        else -> 11.sp to 14.sp
+        isComfort && largeText -> 12.5.sp to 16.5.sp
+        isComfort -> 11.5.sp to 15.sp
+        largeText -> 11.5.sp to 15.sp
+        else -> 10.5.sp to 14.sp
     }
 
     return Typography(
         titleMedium = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = titleSize,
             lineHeight = titleLine,
-            letterSpacing = (-0.1).sp,
+            letterSpacing = (-0.2).sp,
+        ),
+        titleSmall = TextStyle(
+            fontFamily = fontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = titleSmallSize,
+            lineHeight = titleSmallLine,
+            letterSpacing = (-0.2).sp,
         ),
         bodyLarge = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodyLargeSize,
             lineHeight = bodyLargeLine,
+            letterSpacing = (-0.05).sp,
         ),
         bodyMedium = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodyMediumSize,
             lineHeight = bodyMediumLine,
         ),
         bodySmall = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = bodySmallSize,
             lineHeight = bodySmallLine,
         ),
         labelMedium = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = labelMediumSize,
             lineHeight = labelMediumLine,
         ),
         labelSmall = TextStyle(
-            fontFamily = FontFamily.SansSerif,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = labelSmallSize,
             lineHeight = labelSmallLine,
+            letterSpacing = 0.05.sp,
         ),
     )
 }
@@ -287,7 +365,15 @@ fun PurrsTheme(
         )
     }
 
-    val typography = buildPurrsTypography(experienceMode = experienceMode, largeText = largeText)
+    val context = LocalContext.current
+    val fontFamily = remember(context) { resolveInterFontFamily(context) }
+    val typography = remember(experienceMode, largeText, fontFamily) {
+        buildPurrsTypography(
+            experienceMode = experienceMode,
+            largeText = largeText,
+            fontFamily = fontFamily,
+        )
+    }
 
     CompositionLocalProvider(LocalPurrsColors provides colors) {
         MaterialTheme(
