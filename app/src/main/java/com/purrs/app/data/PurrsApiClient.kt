@@ -695,7 +695,7 @@ class PurrsApiClient(
 
             val boardRaw = rawState.optNonNullString("board")
             val board = if (boardRaw != null && boardRaw.length == 9) boardRaw else "_________"
-            val turn = if (rawState.optNonNullString("turn") == "him") "him" else "me"
+            val turn = rawState.optNonNullString("turn")?.ifBlank { "me" } ?: "me"
             val winner = rawState.optNonNullString("winner") ?: ""
             return GameStateData(
                 tttBoard = board,

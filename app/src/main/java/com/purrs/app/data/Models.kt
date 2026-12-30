@@ -87,6 +87,7 @@ data class SavedRoom(
     val secretCode: String,
     val roomHash: String,
     val sender: String,
+    val displayName: String = "",
     val isLegacyRoom: Boolean = false,
     val isGroup: Boolean = false,
     val groupName: String = "",
@@ -119,7 +120,8 @@ data class ActiveSession(
     val secretCode: String,
     val roomHash: String,
     val encryptionKey: SecretKey,
-    val activeSender: String, // "me" or "him"
+    val activeSender: String, // "me", "him", or display name in non-legacy rooms
+    val displayName: String = "",
 )
 
 enum class PurrsAccent(val key: String, val label: String) {

@@ -587,7 +587,7 @@ fun ChatScreen(
                 myMood = state.myMood,
                 otherMood = state.otherMood,
                 allMoods = state.allMoods,
-                nicknames = state.nicknames,
+                nicknames = state.effectiveDisplayNames,
                 isGroupRoom = state.isGroupRoom,
                 onSelectMood = onUpdateMood,
             )
@@ -675,7 +675,7 @@ fun ChatScreen(
                                     MessageRow(
                                         message = msg,
                                         activeSender = state.activeSender,
-                                        nicknames = state.nicknames,
+                                        nicknames = state.effectiveDisplayNames,
                                         isOutgoing = isOutgoing,
                                         isGroupedWithPrev = entry.isGroupedWithPrev,
                                         showMeta = entry.showMeta,

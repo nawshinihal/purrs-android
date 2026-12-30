@@ -48,21 +48,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purrs.app.ui.theme.PurrsThemeTokens
-import com.purrs.app.ui.viewmodel.GateStep
 import com.purrs.app.ui.viewmodel.PurrsUiState
 import kotlin.math.roundToInt
 
@@ -70,20 +69,22 @@ import kotlin.math.roundToInt
 fun GateScreen(
     state: PurrsUiState,
     onSecretCodeChanged: (String) -> Unit,
-    onSubmitSecretCode: () -> Unit,
-    onInitialChanged: (String) -> Unit,
     onDisplayNameChanged: (String) -> Unit,
     onStayLoggedInChanged: (Boolean) -> Unit,
-    onSubmitInitial: () -> Unit,
-    onSubmitDisplayName: () -> Unit,
-    onSwitchToClassicInitial: () -> Unit,
-    onSwitchToDisplayName: () -> Unit,
-    onBackToCode: () -> Unit,
+    onSubmitGate: () -> Unit,
     onCancelJoinAnotherRoom: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val isComfort = state.preferences.isComfortMode
     val shakeOffset = remember { Animatable(0f) }
+    val displayNameFocusRequester = remember { FocusRequester() }
+    var showCode by remember { mutableStateOf(false) }
+    var codeFocused by remember { mutableStateOf(false) }
+    var nameFocused by remember { mutableStateOf(false) }
+    val fieldHeight = if (isComfort) 54.dp else 46.dp
+    val canSubmit = !state.isUnlocking &&
+        state.secretCodeInput.isNotBlank() &&
+        state.displayNameInput.isNotBlank()
 
     LaunchedEffect(state.gateShakeNonce) {
         if (state.gateShakeNonce > 0) {
@@ -110,421 +111,198 @@ fun GateScreen(
                 .offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            when (state.gateStep) {
-                GateStep.CODE -> {
-                    SecretCodeStep(
-                        code = state.secretCodeInput,
-                        isUnlocking = state.isUnlocking,
-                        isComfort = isComfort,
-                        isJoiningAnotherRoom = state.isJoiningAnotherRoom,
-                        error = state.gateError,
-                        onCodeChanged = onSecretCodeChanged,
-                        onSubmit = onSubmitSecretCode,
-                        onCancelJoinAnotherRoom = onCancelJoinAnotherRoom,
-                    )
-                }
+            if (state.isJoiningAnotherRoom) {
+                Text(
+                    text = "Join Another Room",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                )
+            }
 
-                GateStep.INITIAL -> {
-                    InitialStep(
-                        initial = state.initialInput,
-                        stayLoggedIn = state.stayLoggedIn,
-                        isComfort = isComfort,
-                        error = state.gateError,
-                        onInitialChanged = onInitialChanged,
-                        onStayLoggedInChanged = onStayLoggedInChanged,
-                        onSubmit = onSubmitInitial,
-                        onUseDisplayName = onSwitchToDisplayName,
-                        onBack = onBackToCode,
-                    )
-                }
+            // Secret Code field
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Secret Code",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (isComfort) 15.sp else 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = colors.textMuted,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(fieldHeight)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (codeFocused) colors.accent else colors.borderStrong,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .padding(start = 14.dp, end = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (state.secretCodeInput.isEmpty()) {
+                                Text(
+                                    text = "Enter secret code",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.placeholder,
+                                )
+                            }
+                            BasicTextField(
+                                value = state.secretCodeInput,
+                                onValueChange = onSecretCodeChanged,
+                                enabled = !state.isUnlocking,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
+                                cursorBrush = SolidColor(colors.accent),
+                                visualTransformation = if (showCode) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { displayNameFocusRequester.requestFocus() },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { codeFocused = it.isFocused },
+                            )
+                        }
 
-                GateStep.DISPLAY_NAME -> {
-                    DisplayNameStep(
-                        displayName = state.displayNameInput,
-                        stayLoggedIn = state.stayLoggedIn,
-                        isComfort = isComfort,
-                        error = state.gateError,
-                        onDisplayNameChanged = onDisplayNameChanged,
-                        onStayLoggedInChanged = onStayLoggedInChanged,
-                        onSubmit = onSubmitDisplayName,
-                        onUseClassicInitial = onSwitchToClassicInitial,
-                        onBack = onBackToCode,
-                    )
+                        IconButton(
+                            onClick = { showCode = !showCode },
+                            modifier = Modifier.size(if (isComfort) 42.dp else 34.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showCode) "Hide code" else "Show code",
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(if (isComfort) 21.dp else 18.dp),
+                            )
+                        }
+                    }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun SecretCodeStep(
-    code: String,
-    isUnlocking: Boolean,
-    isComfort: Boolean,
-    isJoiningAnotherRoom: Boolean,
-    error: String?,
-    onCodeChanged: (String) -> Unit,
-    onSubmit: () -> Unit,
-    onCancelJoinAnotherRoom: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-    var showCode by remember { mutableStateOf(false) }
-    var focused by remember { mutableStateOf(false) }
-    val fieldHeight = if (isComfort) 54.dp else 46.dp
-
-    Text(
-        text = if (isJoiningAnotherRoom) "Join Another Room" else "Secret Code",
-        style = MaterialTheme.typography.labelMedium.copy(
-            fontSize = if (isComfort) 15.sp else 13.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-        ),
-        color = colors.textMuted,
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(fieldHeight)
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.surface)
-                .border(
-                    width = 1.dp,
-                    color = if (focused) colors.accent else colors.borderStrong,
-                    shape = RoundedCornerShape(8.dp),
+            // Display Name field
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Display Name",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = if (isComfort) 15.sp else 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = colors.textMuted,
                 )
-                .padding(start = 14.dp, end = 4.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (code.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(fieldHeight)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (nameFocused) colors.accent else colors.borderStrong,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (state.displayNameInput.isEmpty()) {
                         Text(
-                            text = "Enter secret code",
+                            text = "e.g. Mom, Dad, Nawshin",
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.placeholder,
                         )
                     }
                     BasicTextField(
-                        value = code,
-                        onValueChange = onCodeChanged,
-                        enabled = !isUnlocking,
+                        value = state.displayNameInput,
+                        onValueChange = onDisplayNameChanged,
+                        enabled = !state.isUnlocking,
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
                         cursorBrush = SolidColor(colors.accent),
-                        visualTransformation = if (showCode) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            keyboardType = KeyboardType.Password,
+                            capitalization = KeyboardCapitalization.Words,
                             autoCorrectEnabled = false,
-                            imeAction = ImeAction.Next,
+                            imeAction = ImeAction.Go,
                         ),
-                        keyboardActions = KeyboardActions(onNext = { onSubmit() }),
+                        keyboardActions = KeyboardActions(onGo = { onSubmitGate() }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { focused = it.isFocused },
+                            .focusRequester(displayNameFocusRequester)
+                            .onFocusChanged { nameFocused = it.isFocused },
                     )
                 }
+            }
 
-                IconButton(
-                    onClick = { showCode = !showCode },
-                    modifier = Modifier.size(if (isComfort) 42.dp else 34.dp),
+            StayLoggedInRow(
+                stayLoggedIn = state.stayLoggedIn,
+                onStayLoggedInChanged = onStayLoggedInChanged,
+            )
+
+            Button(
+                onClick = onSubmitGate,
+                enabled = canSubmit,
+                shape = RoundedCornerShape(8.dp),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.accentFg,
+                    disabledContainerColor = colors.borderStrong,
+                    disabledContentColor = colors.surface,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(fieldHeight),
+            ) {
+                if (state.isUnlocking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accentFg,
+                    )
+                } else {
+                    Text(
+                        text = "Enter",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = if (isComfort) 15.5.sp else 14.5.sp,
+                        ),
+                    )
+                }
+            }
+
+            if (!state.gateError.isNullOrEmpty()) {
+                Text(
+                    text = state.gateError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
+
+            if (state.isJoiningAnotherRoom) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = if (showCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = if (showCode) "Hide code" else "Show code",
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(if (isComfort) 21.dp else 18.dp),
+                    SmallOutlineAction(
+                        label = "Back to chat",
+                        onClick = onCancelJoinAnotherRoom,
                     )
                 }
             }
         }
-
-        Button(
-            onClick = onSubmit,
-            enabled = !isUnlocking && code.isNotBlank(),
-            shape = RoundedCornerShape(8.dp),
-            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = colors.accentFg,
-                disabledContainerColor = colors.borderStrong,
-                disabledContentColor = colors.surface,
-            ),
-            modifier = Modifier.height(fieldHeight),
-        ) {
-            if (isUnlocking) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.accentFg,
-                )
-            } else {
-                Text(
-                    text = "Open",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = if (isComfort) 15.5.sp else 14.sp,
-                    ),
-                )
-            }
-        }
-    }
-
-    if (!error.isNullOrEmpty()) {
-        Text(
-            text = error,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.error,
-        )
-    }
-
-    if (isJoiningAnotherRoom) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SmallOutlineAction(
-                label = "Back to chat",
-                onClick = onCancelJoinAnotherRoom,
-            )
-        }
-    }
-}
-
-@Composable
-private fun InitialStep(
-    initial: String,
-    stayLoggedIn: Boolean,
-    isComfort: Boolean,
-    error: String?,
-    onInitialChanged: (String) -> Unit,
-    onStayLoggedInChanged: (Boolean) -> Unit,
-    onSubmit: () -> Unit,
-    onUseDisplayName: () -> Unit,
-    onBack: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-    var focused by remember { mutableStateOf(false) }
-    val fieldHeight = if (isComfort) 54.dp else 46.dp
-
-    Text(
-        text = "Initial",
-        style = MaterialTheme.typography.labelMedium.copy(
-            fontSize = if (isComfort) 15.sp else 13.5.sp,
-            fontWeight = FontWeight.Medium,
-        ),
-        color = colors.textMuted,
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(fieldHeight)
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.surface)
-                .border(
-                    width = 1.dp,
-                    color = if (focused) colors.accent else colors.borderStrong,
-                    shape = RoundedCornerShape(8.dp),
-                )
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (initial.isEmpty()) {
-                Text(
-                    text = "T / H",
-                    style = MaterialTheme.typography.bodyLarge.copy(letterSpacing = 1.5.sp),
-                    color = colors.placeholder,
-                )
-            }
-            BasicTextField(
-                value = initial,
-                onValueChange = onInitialChanged,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = colors.text,
-                    fontSize = if (isComfort) 18.sp else 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    letterSpacing = 1.5.sp,
-                ),
-                cursorBrush = SolidColor(colors.accent),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Characters,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Go,
-                ),
-                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { focused = it.isFocused },
-            )
-        }
-
-        Button(
-            onClick = onSubmit,
-            shape = RoundedCornerShape(8.dp),
-            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = colors.accentFg,
-            ),
-            modifier = Modifier.height(fieldHeight),
-        ) {
-            Text(
-                text = "Enter",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = if (isComfort) 15.5.sp else 14.sp,
-                ),
-            )
-        }
-    }
-
-    StayLoggedInRow(
-        stayLoggedIn = stayLoggedIn,
-        onStayLoggedInChanged = onStayLoggedInChanged,
-    )
-
-    if (!error.isNullOrEmpty()) {
-        Text(
-            text = error,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.error,
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SmallOutlineAction(label = "Change code", onClick = onBack)
-        SmallOutlineAction(label = "Use display name", onClick = onUseDisplayName)
-    }
-}
-
-@Composable
-private fun DisplayNameStep(
-    displayName: String,
-    stayLoggedIn: Boolean,
-    isComfort: Boolean,
-    error: String?,
-    onDisplayNameChanged: (String) -> Unit,
-    onStayLoggedInChanged: (Boolean) -> Unit,
-    onSubmit: () -> Unit,
-    onUseClassicInitial: () -> Unit,
-    onBack: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-    var focused by remember { mutableStateOf(false) }
-    val fieldHeight = if (isComfort) 54.dp else 46.dp
-
-    Text(
-        text = "Your Display Name",
-        style = MaterialTheme.typography.labelMedium.copy(
-            fontSize = if (isComfort) 15.sp else 13.5.sp,
-            fontWeight = FontWeight.Medium,
-        ),
-        color = colors.textMuted,
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(fieldHeight)
-                .clip(RoundedCornerShape(8.dp))
-                .background(colors.surface)
-                .border(
-                    width = 1.dp,
-                    color = if (focused) colors.accent else colors.borderStrong,
-                    shape = RoundedCornerShape(8.dp),
-                )
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (displayName.isEmpty()) {
-                Text(
-                    text = "e.g. Mom, Dad, Nawshin",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.placeholder,
-                )
-            }
-            BasicTextField(
-                value = displayName,
-                onValueChange = onDisplayNameChanged,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text),
-                cursorBrush = SolidColor(colors.accent),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Go,
-                ),
-                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { focused = it.isFocused },
-            )
-        }
-
-        Button(
-            onClick = onSubmit,
-            enabled = displayName.isNotBlank(),
-            shape = RoundedCornerShape(8.dp),
-            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = colors.accentFg,
-                disabledContainerColor = colors.borderStrong,
-                disabledContentColor = colors.surface,
-            ),
-            modifier = Modifier.height(fieldHeight),
-        ) {
-            Text(
-                text = "Enter",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = if (isComfort) 15.5.sp else 14.sp,
-                ),
-            )
-        }
-    }
-
-    StayLoggedInRow(
-        stayLoggedIn = stayLoggedIn,
-        onStayLoggedInChanged = onStayLoggedInChanged,
-    )
-
-    if (!error.isNullOrEmpty()) {
-        Text(
-            text = error,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.error,
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SmallOutlineAction(label = "Change code", onClick = onBack)
-        SmallOutlineAction(label = "Room 1 (T / H)", onClick = onUseClassicInitial)
     }
 }
 

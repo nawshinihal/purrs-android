@@ -126,15 +126,19 @@ private fun TttGameCard(
 ) {
     val colors = PurrsThemeTokens.colors
     val board = if (state.tttBoard.length == 9) state.tttBoard else "_________"
-    val turn = if (state.tttTurn == "him") "him" else "me"
+    val turn = state.tttTurn.ifBlank { "me" }
     val winner = state.tttWinner
     val winSet = PurrsConstants.getTttWinLine(board)?.toSet() ?: emptySet()
 
     val statusText = when {
         winner == "draw" -> "Draw!"
-        winner == "me" || winner == "him" -> "${PurrsConstants.displayName(winner, nicknames)} wins!"
+        winner.isNotEmpty() -> "${PurrsConstants.displayName(winner, nicknames)} wins!"
         else -> {
-            val mark = if (turn == "me") "X" else "O"
+            val mark = when (turn) {
+                "me" -> "X"
+                "him" -> "O"
+                else -> if (board.count { it != '_' } % 2 == 0) "X" else "O"
+            }
             "${PurrsConstants.displayName(turn, nicknames)}'s turn ($mark)"
         }
     }

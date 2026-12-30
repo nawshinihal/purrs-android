@@ -58,15 +58,9 @@ class MainActivity : ComponentActivity() {
                         GateScreen(
                             state = state,
                             onSecretCodeChanged = viewModel::onSecretCodeChanged,
-                            onSubmitSecretCode = viewModel::submitSecretCode,
-                            onInitialChanged = viewModel::onInitialChanged,
                             onDisplayNameChanged = viewModel::onDisplayNameChanged,
                             onStayLoggedInChanged = viewModel::onStayLoggedInChanged,
-                            onSubmitInitial = viewModel::submitInitial,
-                            onSubmitDisplayName = viewModel::submitDisplayName,
-                            onSwitchToClassicInitial = viewModel::switchToClassicInitialStep,
-                            onSwitchToDisplayName = viewModel::switchToDisplayNameStep,
-                            onBackToCode = viewModel::backToCodeStep,
+                            onSubmitGate = viewModel::submitGate,
                             onCancelJoinAnotherRoom = viewModel::cancelJoinAnotherRoom,
                         )
                     }

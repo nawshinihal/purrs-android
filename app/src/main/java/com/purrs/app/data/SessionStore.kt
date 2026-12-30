@@ -10,6 +10,7 @@ import java.util.UUID
 data class SavedCredentials(
     val secretCode: String,
     val sender: String,
+    val displayName: String = "",
 )
 
 data class UserPreferences(
@@ -48,23 +49,30 @@ class SessionStore(context: Context) {
         roomHash: String? = null,
         isGroup: Boolean? = null,
         groupName: String? = null,
+        displayName: String? = null,
     ) {
         val cleanCode = secretCode.trim()
         val cleanSender = sender.trim()
         if (cleanCode.isEmpty() || cleanSender.isEmpty()) return
 
+        val hash = roomHash ?: PurrsCrypto.sha256Hex(cleanCode)
+        val existing = loadSavedRooms().firstOrNull { it.roomHash == hash }
+        val resolvedDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: existing?.displayName?.takeIf { it.isNotEmpty() }
+            ?: ""
+
         prefs.edit()
             .putString(KEY_CODE, cleanCode)
             .putString(KEY_SENDER, cleanSender)
+            .putString(KEY_DISPLAY_NAME, resolvedDisplayName)
             .apply()
 
-        val hash = roomHash ?: PurrsCrypto.sha256Hex(cleanCode)
-        val existing = loadSavedRooms().firstOrNull { it.roomHash == hash }
         rememberRoom(
             SavedRoom(
                 secretCode = cleanCode,
                 roomHash = hash,
                 sender = cleanSender,
+                displayName = resolvedDisplayName,
                 isLegacyRoom = if (isGroup == true) false else (existing?.isLegacyRoom ?: PurrsConstants.isLegacyTwoUserSender(cleanSender)),
                 isGroup = isGroup ?: (existing?.isGroup ?: false),
                 groupName = groupName?.takeIf { it.isNotBlank() } ?: (existing?.groupName ?: ""),
@@ -77,13 +85,15 @@ class SessionStore(context: Context) {
         val code = prefs.getString(KEY_CODE, null)?.trim()
         val sender = prefs.getString(KEY_SENDER, null)?.trim()
         if (code.isNullOrEmpty() || sender.isNullOrEmpty()) return null
-        return SavedCredentials(secretCode = code, sender = sender)
+        val displayName = prefs.getString(KEY_DISPLAY_NAME, "")?.trim().orEmpty()
+        return SavedCredentials(secretCode = code, sender = sender, displayName = displayName)
     }
 
     fun clearSession() {
         prefs.edit()
             .remove(KEY_CODE)
             .remove(KEY_SENDER)
+            .remove(KEY_DISPLAY_NAME)
             .apply()
     }
 
@@ -116,6 +126,7 @@ class SessionStore(context: Context) {
                                 secretCode = code,
                                 roomHash = hash,
                                 sender = sender,
+                                displayName = obj.optString("displayName", ""),
                                 isLegacyRoom = obj.optBoolean(
                                     "legacy",
                                     PurrsConstants.isLegacyTwoUserSender(sender),
@@ -139,6 +150,7 @@ class SessionStore(context: Context) {
                     secretCode = legacySession.secretCode,
                     roomHash = hash,
                     sender = legacySession.sender,
+                    displayName = legacySession.displayName,
                     isLegacyRoom = PurrsConstants.isLegacyTwoUserSender(legacySession.sender),
                     lastUsedAt = System.currentTimeMillis(),
                 )
@@ -158,6 +170,7 @@ class SessionStore(context: Context) {
                     .put("code", room.secretCode)
                     .put("hash", room.roomHash)
                     .put("sender", room.sender)
+                    .put("displayName", room.displayName)
                     .put("legacy", room.isLegacyRoom)
                     .put("isGroup", room.isGroup)
                     .put("groupName", room.groupName)
@@ -225,6 +238,7 @@ class SessionStore(context: Context) {
         private const val PREFS_NAME = "purrs_native_prefs"
         private const val KEY_CODE = "saved_secret_code"
         private const val KEY_SENDER = "saved_sender"
+        private const val KEY_DISPLAY_NAME = "saved_display_name"
         private const val KEY_DEVICE_ID = "purrs_device_id"
         private const val KEY_SAVED_ROOMS = "saved_rooms_v1"
         private const val KEY_HAS_SEEN_WELCOME = "has_seen_welcome_v1"
