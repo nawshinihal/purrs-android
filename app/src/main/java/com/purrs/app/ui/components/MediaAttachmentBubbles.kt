@@ -76,6 +76,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.isMediaExpiredError
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.MediaSaveState
 import kotlinx.coroutines.CancellationException
@@ -149,6 +150,7 @@ fun formatMediaDuration(seconds: Int): String {
 fun VideoMessageBubble(
     message: ChatMessage,
     resolveMediaFile: suspend (ChatMessage) -> File,
+    mediaExpiryDays: Int = 7,
     onOpenFullscreen: () -> Unit,
     onLongPress: () -> Unit = {},
     onDoubleTap: () -> Unit = {},
@@ -159,17 +161,36 @@ fun VideoMessageBubble(
 
     var videoFile by remember(message.id, message.localMediaPath, message.mediaKey) {
         mutableStateOf(
-            message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            try {
+                message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            } catch (_: Throwable) {
+                null
+            }
         )
     }
     var thumbnail by remember(cacheKey) { mutableStateOf(VideoThumbCache.get(cacheKey)) }
     var isLoading by remember(message.id) { mutableStateOf(false) }
     var loadError by remember(message.id) { mutableStateOf<String?>(null) }
+    var fetchReportedExpired by remember(message.id, message.isMediaExpired) {
+        mutableStateOf(message.isMediaExpired)
+    }
     var isInlinePlaying by remember(message.id) { mutableStateOf(false) }
+
+    val expiredOnServer = remember(
+        message.id,
+        message.mediaKey,
+        message.ts,
+        message.isMediaExpired,
+        fetchReportedExpired,
+        mediaExpiryDays,
+    ) {
+        fetchReportedExpired || isExpiringMediaExpiredOnServer(message, mediaExpiryDays)
+    }
 
     // Lazily fetch decrypted video and extract its thumbnail once per video
     LaunchedEffect(message.id, message.mediaKey, message.localMediaPath) {
         if (videoFile != null && thumbnail != null) return@LaunchedEffect
+        if (videoFile == null && expiredOnServer && !message.isOptimistic) return@LaunchedEffect
         if (message.mediaKey == null && message.localMediaPath == null) return@LaunchedEffect
         isLoading = true
         loadError = null
@@ -191,12 +212,29 @@ fun VideoMessageBubble(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            if (!message.isOptimistic) {
-                loadError = t.message ?: "Unable to load video"
+            if (t.isMediaExpiredError()) {
+                fetchReportedExpired = true
+                loadError = null
+            } else if (!message.isOptimistic) {
+                loadError = "Unable to load video"
             }
         } finally {
             isLoading = false
         }
+    }
+
+    val currentFile = videoFile
+    if (currentFile == null && expiredOnServer && !message.isOptimistic) {
+        ExpiredMediaCard(
+            expiryDays = mediaExpiryDays,
+            modifier = Modifier
+                .combinedClickable(
+                    onClick = {},
+                    onDoubleClick = onDoubleTap,
+                    onLongClick = onLongPress,
+                ),
+        )
+        return
     }
 
     val aspectRatio = remember(thumbnail) {
@@ -208,7 +246,7 @@ fun VideoMessageBubble(
         }
     }
 
-    val currentFile = videoFile
+    Column {
     Box(
         modifier = Modifier
             .width(244.dp)
@@ -249,7 +287,12 @@ fun VideoMessageBubble(
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (t: Throwable) {
-                                        loadError = t.message ?: "Unable to play video"
+                                        if (t.isMediaExpiredError()) {
+                                            fetchReportedExpired = true
+                                            loadError = null
+                                        } else {
+                                            loadError = "Unable to play video"
+                                        }
                                     } finally {
                                         isLoading = false
                                     }
@@ -346,6 +389,15 @@ fun VideoMessageBubble(
                 }
             }
         }
+    }
+    if (currentFile != null && expiredOnServer && !message.isOptimistic) {
+        Text(
+            text = "Saved on device",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = colors.textMuted,
+            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
+        )
+    }
     }
 }
 

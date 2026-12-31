@@ -18,7 +18,9 @@ class MediaRepository(
     private val apiClient: PurrsApiClient,
 ) {
     private val cacheDir = File(context.cacheDir, "purrs_decrypted_media").apply { mkdirs() }
+    private val savedDir = File(context.filesDir, "purrs_saved_media").apply { mkdirs() }
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<File>>()
+    private val expiredMediaKeys = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var currentSession: ActiveSession? = null
@@ -27,7 +29,48 @@ class MediaRepository(
         currentSession = session
     }
 
+    fun markExpired(mediaKey: String) {
+        if (mediaKey.isNotBlank()) expiredMediaKeys.add(mediaKey)
+    }
+
+    fun isMarkedExpired(mediaKey: String): Boolean {
+        return mediaKey.isNotBlank() && expiredMediaKeys.contains(mediaKey)
+    }
+
+    fun getPersistentSavedFile(mediaKey: String): File? = try {
+        val file = savedFileFor(mediaKey)
+        if (file.exists() && file.length() > 0L) file else null
+    } catch (_: Throwable) {
+        null
+    }
+
+    suspend fun savePersistentCopy(mediaKey: String, sourceFile: File): File = withContext(Dispatchers.IO) {
+        if (!savedDir.exists()) savedDir.mkdirs()
+        val target = savedFileFor(mediaKey)
+        if (target.exists() && target.length() == sourceFile.length() && target.length() > 0L) {
+            return@withContext target
+        }
+        val tmp = File(savedDir, "${target.name}.tmp")
+        try {
+            sourceFile.inputStream().use { inp ->
+                tmp.outputStream().use { out ->
+                    inp.copyTo(out, bufferSize = 64 * 1024)
+                }
+            }
+            if (!tmp.renameTo(target)) {
+                sourceFile.copyTo(target, overwrite = true)
+                runCatching { tmp.delete() }
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
+        target
+    }
+
     fun getCachedFileIfExists(mediaKey: String): File? {
+        val saved = getPersistentSavedFile(mediaKey)
+        if (saved != null) return saved
         val file = cacheFileFor(mediaKey)
         return if (file.exists() && file.length() > 0L) file else null
     }
@@ -107,9 +150,13 @@ class MediaRepository(
                 roomHash = session.roomHash,
                 key = session.encryptionKey,
             )
+            expiredMediaKeys.remove(mediaKey)
             newDeferred.complete(file)
             file
         } catch (t: Throwable) {
+            if (t.isMediaExpiredError()) {
+                markExpired(mediaKey)
+            }
             newDeferred.completeExceptionally(t)
             throw t
         } finally {
@@ -146,8 +193,18 @@ class MediaRepository(
         cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
     }
 
+    fun clearAllSavedMedia() {
+        expiredMediaKeys.clear()
+        savedDir.listFiles()?.forEach { runCatching { it.delete() } }
+    }
+
     private fun cacheFileFor(mediaKey: String): File {
         val hash = PurrsCrypto.sha256Hex(mediaKey)
         return File(cacheDir, "$hash.media")
+    }
+
+    private fun savedFileFor(mediaKey: String): File {
+        val hash = PurrsCrypto.sha256Hex(mediaKey)
+        return File(savedDir, "$hash.saved")
     }
 }

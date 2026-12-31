@@ -76,6 +76,7 @@ import coil.request.ImageRequest
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.ReplySnapshot
+import com.purrs.app.data.isMediaExpiredError
 import com.purrs.app.media.EncryptedMediaRequest
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.ui.theme.PurrsThemeTokens
@@ -98,6 +99,7 @@ fun MessageRow(
     isHighlighted: Boolean,
     showSenderName: Boolean = false,
     compactMode: Boolean,
+    mediaExpiryDays: Int = 7,
     voicePlayback: VoicePlaybackState,
     onLongPress: () -> Unit,
     onDoubleTap: () -> Unit,
@@ -246,6 +248,17 @@ fun MessageRow(
                     modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
                 )
             }
+            val hasLocalMediaFile = remember(message.localMediaPath) {
+                try {
+                    message.localMediaPath?.let { File(it) }?.let { it.exists() && it.length() > 0L } == true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            val isUnsavedExpiredPhoto = isPhoto &&
+                !message.isOptimistic &&
+                !hasLocalMediaFile &&
+                isExpiringMediaExpiredOnServer(message, mediaExpiryDays)
             Box(
                 modifier = Modifier
                     .widthIn(max = 292.dp)
@@ -254,7 +267,7 @@ fun MessageRow(
                         onClick = {
                             if (message.sendFailed && isOutgoing) {
                                 onRetrySend()
-                            } else if (isPhoto || isImageSticker || isDoodle) {
+                            } else if ((isPhoto && !isUnsavedExpiredPhoto) || isImageSticker || isDoodle) {
                                 onImageClick()
                             }
                         },
@@ -323,6 +336,8 @@ fun MessageRow(
                                 message = message,
                                 contentDescription = "Photo",
                                 contentScale = ContentScale.Fit,
+                                mediaExpiryDays = mediaExpiryDays,
+                                showSavedCaption = true,
                                 imageModifier = Modifier
                                     .widthIn(min = 140.dp, max = 260.dp)
                                     .heightIn(min = 100.dp, max = 280.dp)
@@ -403,6 +418,7 @@ fun MessageRow(
                             VideoMessageBubble(
                                 message = message,
                                 resolveMediaFile = resolveMediaFile,
+                                mediaExpiryDays = mediaExpiryDays,
                                 onOpenFullscreen = onOpenVideoFullscreen,
                                 onLongPress = onLongPress,
                                 onDoubleTap = onDoubleTap,
@@ -607,12 +623,63 @@ fun MessageRow(
     }
 }
 
+internal fun isExpiringMediaExpiredOnServer(
+    message: ChatMessage,
+    expiryDays: Int,
+): Boolean = try {
+    if (message.isMediaExpired) {
+        true
+    } else {
+        val mKey = message.mediaKey.orEmpty()
+        val isExpiringMedia = mKey.startsWith("media/images/") || mKey.startsWith("media/videos/")
+        if (!isExpiringMedia || message.ts <= 0L) {
+            false
+        } else {
+            val safeDays = expiryDays.coerceAtLeast(1)
+            (System.currentTimeMillis() - message.ts) >= safeDays * 86_400_000L
+        }
+    }
+} catch (_: Throwable) {
+    false
+}
+
+@Composable
+internal fun ExpiredMediaCard(
+    expiryDays: Int = 7,
+    modifier: Modifier = Modifier,
+) {
+    val colors = PurrsThemeTokens.colors
+    val safeDays = expiryDays.coerceAtLeast(1)
+    Column(
+        modifier = modifier
+            .widthIn(min = 176.dp, max = 236.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceSubtle)
+            .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = "Media expired",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = colors.textMuted,
+        )
+        Text(
+            text = "Removed after $safeDays days",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted.copy(alpha = 0.78f),
+        )
+    }
+}
+
 @Composable
 private fun EncryptedAsyncMedia(
     message: ChatMessage,
     contentDescription: String,
     contentScale: ContentScale,
     transparentBackground: Boolean = false,
+    mediaExpiryDays: Int = 7,
+    showSavedCaption: Boolean = false,
     imageModifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -620,16 +687,42 @@ private fun EncryptedAsyncMedia(
     var loadError by remember(message.id, message.mediaKey, message.localMediaPath) {
         mutableStateOf<String?>(null)
     }
+    var fetchReportedExpired by remember(message.id, message.mediaKey, message.localMediaPath) {
+        mutableStateOf(false)
+    }
 
     val isGif = remember(message.mimeType, message.localMediaPath) {
         message.mimeType?.contains("gif", ignoreCase = true) == true ||
             message.localMediaPath?.endsWith(".gif", ignoreCase = true) == true
     }
 
-    val model: Any? = remember(message.localMediaPath, message.mediaKey, message.iv, message.mimeType) {
-        val local = message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    val localFile: File? = remember(message.localMediaPath) {
+        try {
+            message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    val expiredOnServer = remember(
+        message.id,
+        message.mediaKey,
+        message.ts,
+        message.isMediaExpired,
+        fetchReportedExpired,
+        mediaExpiryDays,
+    ) {
+        fetchReportedExpired || isExpiringMediaExpiredOnServer(message, mediaExpiryDays)
+    }
+
+    if (localFile == null && expiredOnServer && !message.isOptimistic) {
+        ExpiredMediaCard(expiryDays = mediaExpiryDays)
+        return
+    }
+
+    val model: Any? = remember(localFile, message.mediaKey, message.iv, message.mimeType) {
         when {
-            local != null -> local
+            localFile != null -> localFile
             message.mediaKey != null && message.iv.isNotEmpty() -> EncryptedMediaRequest(
                 mediaKey = message.mediaKey,
                 iv = message.iv,
@@ -647,56 +740,74 @@ private fun EncryptedAsyncMedia(
             .background(colors.surfaceSubtle)
     }
 
-    Box(
-        modifier = containerModifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        if (model != null) {
-            val request = remember(model, isGif) {
-                ImageRequest.Builder(context)
-                    .data(model)
-                    .allowHardware(false)
-                    .crossfade(false)
-                    .apply {
-                        if (!isGif) {
-                            bitmapConfig(Bitmap.Config.ARGB_8888)
-                            colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+    Column {
+        Box(
+            modifier = containerModifier,
+            contentAlignment = Alignment.Center,
+        ) {
+            if (model != null) {
+                val request = remember(model, isGif) {
+                    ImageRequest.Builder(context)
+                        .data(model)
+                        .allowHardware(false)
+                        .crossfade(false)
+                        .apply {
+                            if (!isGif) {
+                                bitmapConfig(Bitmap.Config.ARGB_8888)
+                                colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                            }
                         }
-                    }
-                    .build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                onSuccess = { loadError = null },
-                onError = { err ->
-                    loadError = err.result.throwable.message ?: "Unable to decode image"
-                },
-                modifier = imageModifier,
-            )
-        }
-        if (loadError != null && !message.isOptimistic) {
-            Text(
-                text = "Image error: $loadError",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.error,
-                modifier = Modifier.padding(10.dp),
-            )
-        }
-        if (message.isOptimistic) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.toastBg.copy(alpha = 0.72f))
-                    .padding(6.dp),
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.toastFg,
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    onSuccess = {
+                        loadError = null
+                        fetchReportedExpired = false
+                    },
+                    onError = { err ->
+                        if (err.result.throwable.isMediaExpiredError()) {
+                            fetchReportedExpired = true
+                            loadError = null
+                        } else {
+                            loadError = "Unable to load media"
+                        }
+                    },
+                    modifier = imageModifier,
                 )
             }
+            if (loadError != null && !message.isOptimistic) {
+                Text(
+                    text = loadError.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+            if (message.isOptimistic) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.toastBg.copy(alpha = 0.72f))
+                        .padding(6.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.toastFg,
+                    )
+                }
+            }
+        }
+        if (showSavedCaption && localFile != null && expiredOnServer && !message.isOptimistic) {
+            Text(
+                text = "Saved on device",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = colors.textMuted,
+                modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
+            )
         }
     }
 }

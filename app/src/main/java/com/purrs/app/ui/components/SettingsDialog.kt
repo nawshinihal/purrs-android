@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -91,6 +92,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.purrs.app.BuildConfig
 import com.purrs.app.data.ChatMessage
+import com.purrs.app.data.CloudStorageUsage
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.GroupMember
 import com.purrs.app.data.PurrsAccent
@@ -163,6 +165,10 @@ fun SettingsDrawer(
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
     onSetLargeText: (Boolean) -> Unit,
+    storageUsage: CloudStorageUsage? = null,
+    onSetAutoSaveMedia: (Boolean) -> Unit = {},
+    onSetSaveVideosWifiOnly: (Boolean) -> Unit = {},
+    onRefreshStorageUsage: () -> Unit = {},
     onSwitchRoom: (SavedRoom) -> Unit,
     onJoinAnotherRoom: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
@@ -193,6 +199,8 @@ fun SettingsDrawer(
     LaunchedEffect(visible) {
         if (!visible) {
             subView = SettingsSubView.MAIN
+        } else {
+            onRefreshStorageUsage()
         }
     }
 
@@ -402,7 +410,17 @@ fun SettingsDrawer(
                                 )
                                 HairlineDivider()
 
-                                // 5. Diagnostics & App Update
+                                // 5. Storage & Media
+                                DrawerSectionLabel("Storage & Media")
+                                DrawerStorageMediaSection(
+                                    preferences = preferences,
+                                    storageUsage = storageUsage,
+                                    onSetAutoSaveMedia = onSetAutoSaveMedia,
+                                    onSetSaveVideosWifiOnly = onSetSaveVideosWifiOnly,
+                                )
+                                HairlineDivider()
+
+                                // 6. Diagnostics & App Update
                                 DrawerSectionLabel("Diagnostics & App Update")
                                 DrawerDiagnosticsSection(
                                     activeSender = activeSender,
@@ -1142,6 +1160,161 @@ private fun DrawerAppearanceSection(
         onSelectLeft = { onSetCompactMode(false) },
         onSelectRight = { onSetCompactMode(true) },
     )
+}
+
+@Composable
+private fun DrawerStorageMediaSection(
+    preferences: UserPreferences,
+    storageUsage: CloudStorageUsage?,
+    onSetAutoSaveMedia: (Boolean) -> Unit,
+    onSetSaveVideosWifiOnly: (Boolean) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+
+    DrawerSwitchRow(
+        title = "Auto-save media",
+        subtitle = "Saves incoming photos, videos, and files to your phone.",
+        checked = preferences.autoSaveMedia,
+        onToggle = { onSetAutoSaveMedia(!preferences.autoSaveMedia) },
+    )
+
+    DrawerSwitchRow(
+        title = "Save videos on Wi-Fi only",
+        subtitle = "Avoids using mobile data for large videos.",
+        checked = preferences.saveVideosWifiOnly,
+        dimmed = !preferences.autoSaveMedia,
+        onToggle = { onSetSaveVideosWifiOnly(!preferences.saveVideosWifiOnly) },
+    )
+
+    // Compact flat Cloud storage readout
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val usageLabel = remember(storageUsage) {
+            if (storageUsage == null) {
+                "Checking…"
+            } else {
+                val usedStr = String.format(Locale.US, "%.1f", storageUsage.usedGb)
+                val maxStr = if (storageUsage.maxGb % 1.0 == 0.0) {
+                    storageUsage.maxGb.toInt().toString()
+                } else {
+                    String.format(Locale.US, "%.1f", storageUsage.maxGb)
+                }
+                "$usedStr GB of $maxStr GB used"
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Cloud storage",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.text,
+            )
+            Text(
+                text = usageLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = if (storageUsage?.isNearLimit == true) colors.error else colors.textMuted,
+            )
+        }
+
+        // Thin flat progress bar (zero gradients)
+        val fraction = storageUsage?.fraction ?: 0f
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(colors.surfaceSubtle),
+        ) {
+            if (fraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (storageUsage?.isNearLimit == true) colors.error else colors.accent),
+                )
+            }
+        }
+
+        if (storageUsage?.isNearLimit == true) {
+            val days = storageUsage.expiryDays.coerceAtLeast(1)
+            Text(
+                text = "Running low on space — older photos & videos clear automatically after $days days.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    dimmed: Boolean = false,
+    onToggle: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val contentAlpha = if (dimmed) 0.55f else 1f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.text.copy(alpha = contentAlpha),
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted.copy(alpha = contentAlpha),
+            )
+        }
+
+        // Flat minimal pill switch (no elevation, no gradients)
+        Box(
+            modifier = Modifier
+                .width(40.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(
+                    if (checked) colors.accent.copy(alpha = contentAlpha) else colors.surfaceSubtle,
+                )
+                .border(
+                    BorderStroke(
+                        1.dp,
+                        if (checked) colors.accent.copy(alpha = contentAlpha) else colors.borderStrong,
+                    ),
+                    RoundedCornerShape(11.dp),
+                )
+                .padding(horizontal = 3.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(if (checked) colors.accentFg else colors.textMuted),
+            )
+        }
+    }
 }
 
 @Composable

@@ -22,6 +22,25 @@ private fun JSONObject.optNonNullString(key: String): String? {
     return optString(key, "").takeIf { it.isNotEmpty() }
 }
 
+class StorageFullException(
+    message: String = "Storage full — can't send new media right now.",
+) : IOException(message)
+
+class MediaExpiredException(
+    message: String = "Media expired",
+) : IOException(message)
+
+fun Throwable.isMediaExpiredError(): Boolean {
+    var cur: Throwable? = this
+    var depth = 0
+    while (cur != null && depth < 6) {
+        if (cur is MediaExpiredException) return true
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
 class PurrsApiClient(
     private val baseUrl: String,
     private val httpClient: OkHttpClient,
@@ -214,13 +233,54 @@ class PurrsApiClient(
         val uploadUrl: String,
     )
 
+    suspend fun fetchStorageUsage(
+        codeHash: String,
+        forceRefresh: Boolean = false,
+    ): CloudStorageUsage? = withContext(Dispatchers.IO) {
+        try {
+            val suffix = if (forceRefresh) "?refresh=1" else ""
+            val req = Request.Builder()
+                .url("$baseUrl/api/storage/usage$suffix")
+                .header("x-room-hash", codeHash)
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val rawBody = res.body?.string().orEmpty()
+                val json = JSONObject(rawBody)
+                val usedBytes = json.optLong("used_bytes", 0L).coerceAtLeast(0L)
+                val maxBytes = json.optLong("max_bytes", 10L * 1024L * 1024L * 1024L).coerceAtLeast(1L)
+                val usedGb = json.optDouble("used_gb", usedBytes / (1024.0 * 1024.0 * 1024.0))
+                val maxGb = json.optDouble("max_gb", maxBytes / (1024.0 * 1024.0 * 1024.0))
+                val percent = json.optDouble("percent", (usedBytes.toDouble() / maxBytes.toDouble()) * 100.0)
+                val expiryDays = json.optInt("expiry_days", 7).coerceAtLeast(1)
+                CloudStorageUsage(
+                    usedBytes = usedBytes,
+                    maxBytes = maxBytes,
+                    usedGb = usedGb,
+                    maxGb = maxGb,
+                    percent = percent,
+                    expiryDays = expiryDays,
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun requestPresignedUpload(
         codeHash: String,
         encryptedByteLength: Long,
+        mediaType: String = "",
     ): PresignedUpload = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("codeHash", codeHash)
             .put("size", encryptedByteLength)
+            .apply {
+                if (mediaType.isNotBlank()) put("mediaType", mediaType)
+            }
             .toString()
 
         val req = Request.Builder()
@@ -233,56 +293,64 @@ class PurrsApiClient(
         httpClient.newCall(req).execute().use { res ->
             val rawBody = res.body?.string().orEmpty()
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            val errCode = json.optNonNullString("code")
+            if (res.code == 429 || errCode == "STORAGE_FULL") {
+                throw StorageFullException("Storage full — can't send new media right now.")
+            }
             val mediaKey = json.optNonNullString("media_key")
             val uploadUrl = json.optNonNullString("upload_url")
             if (!res.isSuccessful || mediaKey.isNullOrBlank() || uploadUrl.isNullOrBlank()) {
-                val serverErr = json.optNonNullString("error")
-                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Presign failed"
-                throw IOException(msg)
+                throw IOException("Unable to upload media right now.")
             }
             PresignedUpload(mediaKey = mediaKey, uploadUrl = uploadUrl)
         }
     }
 
     /**
-     * Streams an encrypted file directly to Cloudflare R2 via a short-lived presigned PUT URL,
-     * bypassing Railway for file bytes. Falls back to /api/media/upload for files <= 24 MB if presigning fails.
+     * Streams an encrypted file directly to cloud storage via a short-lived upload URL,
+     * falling back to /api/media/upload for files <= 24 MB if needed.
      */
     suspend fun uploadEncryptedMediaFile(
         encryptedFile: File,
         codeHash: String,
+        mediaType: String = "",
     ): String = withContext(Dispatchers.IO) {
         val fileLen = encryptedFile.length()
         if (!encryptedFile.exists() || fileLen <= 0L) {
-            throw IOException("Encrypted media file is empty")
+            throw IOException("Media file is empty")
         }
 
-        // Primary path: direct-to-R2 presigned PUT stream
-        val presignErr: Throwable? = try {
-            val presigned = requestPresignedUpload(codeHash, fileLen)
+        // Primary path: direct streaming upload
+        val primaryErr: Throwable? = try {
+            val presigned = requestPresignedUpload(codeHash, fileLen, mediaType)
             val putReq = Request.Builder()
                 .url(presigned.uploadUrl)
                 .put(encryptedFile.asRequestBody(octetMediaType))
                 .build()
             streamingClient.newCall(putReq).execute().use { putRes ->
                 if (!putRes.isSuccessful) {
-                    throw IOException("R2 direct upload failed (HTTP ${putRes.code})")
+                    throw IOException("Unable to upload media right now.")
                 }
             }
             return@withContext presigned.mediaKey
+        } catch (sfe: StorageFullException) {
+            throw sfe
         } catch (t: Throwable) {
             t
         }
 
-        // Fallback path: existing /api/media/upload endpoint (only within Railway 25 MB raw limit)
+        // Fallback path: existing /api/media/upload endpoint (only within 24 MB limit)
         val fallbackLimit = 24L * 1024L * 1024L
         if (fileLen > fallbackLimit) {
-            throw IOException(presignErr?.message ?: "Direct R2 upload failed for large file")
+            throw IOException(primaryErr?.message ?: "Unable to upload large file right now.")
         }
 
         val req = Request.Builder()
             .url("$baseUrl/api/media/upload")
             .header("x-room-hash", codeHash)
+            .apply {
+                if (mediaType.isNotBlank()) header("x-media-type", mediaType)
+            }
             .header("Cache-Control", "no-store")
             .post(encryptedFile.asRequestBody(octetMediaType))
             .build()
@@ -290,11 +358,13 @@ class PurrsApiClient(
         streamingClient.newCall(req).execute().use { res ->
             val rawBody = res.body?.string().orEmpty()
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            val errCode = json.optNonNullString("code")
+            if (res.code == 429 || errCode == "STORAGE_FULL") {
+                throw StorageFullException("Storage full — can't send new media right now.")
+            }
             val mediaKey = json.optNonNullString("media_key")
             if (!res.isSuccessful || mediaKey == null) {
-                val serverErr = json.optNonNullString("error")
-                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Media upload failed"
-                throw IOException(msg)
+                throw IOException("Unable to upload media right now.")
             }
             mediaKey
         }
@@ -303,20 +373,23 @@ class PurrsApiClient(
     suspend fun uploadEncryptedMedia(
         encryptedBytes: ByteArray,
         codeHash: String,
+        mediaType: String = "",
     ): String = withContext(Dispatchers.IO) {
-        // Try direct-to-R2 presigned PUT first, falling back to /api/media/upload if unavailable
+        // Try direct upload first, falling back to /api/media/upload if unavailable
         try {
-            val presigned = requestPresignedUpload(codeHash, encryptedBytes.size.toLong())
+            val presigned = requestPresignedUpload(codeHash, encryptedBytes.size.toLong(), mediaType)
             val putReq = Request.Builder()
                 .url(presigned.uploadUrl)
                 .put(encryptedBytes.toRequestBody(octetMediaType))
                 .build()
             streamingClient.newCall(putReq).execute().use { putRes ->
                 if (!putRes.isSuccessful) {
-                    throw IOException("R2 direct upload failed (HTTP ${putRes.code})")
+                    throw IOException("Unable to upload media right now.")
                 }
             }
             return@withContext presigned.mediaKey
+        } catch (sfe: StorageFullException) {
+            throw sfe
         } catch (_: Throwable) {
             // Fall through to legacy /api/media/upload endpoint
         }
@@ -324,6 +397,9 @@ class PurrsApiClient(
         val req = Request.Builder()
             .url("$baseUrl/api/media/upload")
             .header("x-room-hash", codeHash)
+            .apply {
+                if (mediaType.isNotBlank()) header("x-media-type", mediaType)
+            }
             .header("Cache-Control", "no-store")
             .post(encryptedBytes.toRequestBody(octetMediaType))
             .build()
@@ -331,11 +407,13 @@ class PurrsApiClient(
         httpClient.newCall(req).execute().use { res ->
             val rawBody = res.body?.string().orEmpty()
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            val errCode = json.optNonNullString("code")
+            if (res.code == 429 || errCode == "STORAGE_FULL") {
+                throw StorageFullException("Storage full — can't send new media right now.")
+            }
             val mediaKey = json.optNonNullString("media_key")
             if (!res.isSuccessful || mediaKey == null) {
-                val serverErr = json.optNonNullString("error")
-                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Media upload failed"
-                throw IOException(msg)
+                throw IOException("Unable to upload media right now.")
             }
             mediaKey
         }
@@ -356,10 +434,13 @@ class PurrsApiClient(
             .build()
 
         streamingClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) {
-                throw IOException("HTTP ${res.code}: Media fetch failed")
+            if (res.code == 404) {
+                throw MediaExpiredException()
             }
-            val stream = res.body?.byteStream() ?: throw IOException("HTTP ${res.code}: Empty media body")
+            if (!res.isSuccessful) {
+                throw IOException("Unable to load media")
+            }
+            val stream = res.body?.byteStream() ?: throw IOException("Empty media body")
             stream.use { inp ->
                 FileOutputStream(destFile).use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -387,10 +468,13 @@ class PurrsApiClient(
             .build()
 
         httpClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) {
-                throw IOException("HTTP ${res.code}: Media fetch failed")
+            if (res.code == 404) {
+                throw MediaExpiredException()
             }
-            res.body?.bytes() ?: throw IOException("HTTP ${res.code}: Empty media body")
+            if (!res.isSuccessful) {
+                throw IOException("Unable to load media")
+            }
+            res.body?.bytes() ?: throw IOException("Empty media body")
         }
     }
 

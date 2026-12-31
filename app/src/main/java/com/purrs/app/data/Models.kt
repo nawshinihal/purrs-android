@@ -63,6 +63,8 @@ data class ChatMessage(
     val isOptimistic: Boolean = false,
     val sendFailed: Boolean = false,
     val localMediaPath: String? = null,
+    val isSavedOnDevice: Boolean = false,
+    val isMediaExpired: Boolean = false,
     val decryptError: String? = null,
 )
 
@@ -89,6 +91,25 @@ data class PinnedItem(
 enum class ExperienceMode(val key: String, val label: String) {
     CLASSIC("classic", "Classic"),
     COMFORT("comfort", "Comfort"),
+}
+
+data class CloudStorageUsage(
+    val usedBytes: Long = 0L,
+    val maxBytes: Long = 10L * 1024L * 1024L * 1024L,
+    val usedGb: Double = 0.0,
+    val maxGb: Double = 10.0,
+    val percent: Double = 0.0,
+    val expiryDays: Int = 7,
+) {
+    val fraction: Float
+        get() = if (maxBytes > 0L) {
+            (usedBytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+    val isNearLimit: Boolean
+        get() = fraction >= 0.85f
 }
 
 data class GroupMember(

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.purrs.app.crypto.PurrsCrypto
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 data class SavedCredentials(
@@ -19,6 +20,8 @@ data class UserPreferences(
     val accent: PurrsAccent = PurrsAccent.SLATE,
     val compactMode: Boolean = false,
     val largeText: Boolean = false,
+    val autoSaveMedia: Boolean = true,
+    val saveVideosWifiOnly: Boolean = true,
 ) {
     val effectiveMode: ExperienceMode
         get() = experienceMode ?: ExperienceMode.CLASSIC
@@ -211,12 +214,16 @@ class SessionStore(context: Context) {
         val accent = PurrsAccent.entries.firstOrNull { it.key == accentKey } ?: PurrsAccent.SLATE
         val compact = prefs.getBoolean(KEY_COMPACT, false)
         val largeText = prefs.getBoolean(KEY_LARGE_TEXT, false)
+        val autoSaveMedia = prefs.getBoolean(KEY_AUTO_SAVE_MEDIA, true)
+        val saveVideosWifiOnly = prefs.getBoolean(KEY_SAVE_VIDEOS_WIFI_ONLY, true)
         return UserPreferences(
             experienceMode = mode,
             darkMode = dark,
             accent = accent,
             compactMode = compact,
             largeText = largeText,
+            autoSaveMedia = autoSaveMedia,
+            saveVideosWifiOnly = saveVideosWifiOnly,
         )
     }
 
@@ -226,12 +233,74 @@ class SessionStore(context: Context) {
             .putString(KEY_ACCENT, userPrefs.accent.key)
             .putBoolean(KEY_COMPACT, userPrefs.compactMode)
             .putBoolean(KEY_LARGE_TEXT, userPrefs.largeText)
+            .putBoolean(KEY_AUTO_SAVE_MEDIA, userPrefs.autoSaveMedia)
+            .putBoolean(KEY_SAVE_VIDEOS_WIFI_ONLY, userPrefs.saveVideosWifiOnly)
         if (userPrefs.experienceMode != null) {
             editor.putString(KEY_EXPERIENCE_MODE, userPrefs.experienceMode.key)
         } else {
             editor.remove(KEY_EXPERIENCE_MODE)
         }
         editor.apply()
+    }
+
+    fun isMediaAutoSaved(mediaKey: String): Boolean = try {
+        val clean = mediaKey.trim()
+        if (clean.isEmpty()) {
+            false
+        } else {
+            val map = loadAutoSavedMediaMap()
+            map.has(clean)
+        }
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun getSavedLocalMediaPath(mediaKey: String): String? = try {
+        val clean = mediaKey.trim()
+        if (clean.isEmpty()) {
+            null
+        } else {
+            val path = loadAutoSavedMediaMap().optString(clean, "").trim()
+            if (path.isNotEmpty()) {
+                val f = File(path)
+                if (f.exists() && f.length() > 0L) path else null
+            } else {
+                null
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    @Synchronized
+    fun markMediaAutoSaved(mediaKey: String, localPath: String) {
+        try {
+            val cleanKey = mediaKey.trim()
+            val cleanPath = localPath.trim()
+            if (cleanKey.isEmpty() || cleanPath.isEmpty()) return
+            val map = loadAutoSavedMediaMap()
+            map.put(cleanKey, cleanPath)
+            // Keep index bounded cleanly while preserving most recent entries
+            if (map.length() > MAX_SAVED_MEDIA_ENTRIES) {
+                val keys = mutableListOf<String>()
+                val it = map.keys()
+                while (it.hasNext()) keys.add(it.next())
+                val dropCount = keys.size - MAX_SAVED_MEDIA_ENTRIES
+                for (i in 0 until dropCount) {
+                    map.remove(keys[i])
+                }
+            }
+            prefs.edit().putString(KEY_AUTO_SAVED_MEDIA_MAP, map.toString()).apply()
+        } catch (_: Throwable) {
+            // Best-effort persistence
+        }
+    }
+
+    private fun loadAutoSavedMediaMap(): JSONObject = try {
+        val raw = prefs.getString(KEY_AUTO_SAVED_MEDIA_MAP, null)
+        if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+    } catch (_: Throwable) {
+        JSONObject()
     }
 
     companion object {
@@ -247,6 +316,10 @@ class SessionStore(context: Context) {
         private const val KEY_ACCENT = "pref_accent"
         private const val KEY_COMPACT = "pref_compact_mode"
         private const val KEY_LARGE_TEXT = "pref_large_text"
+        private const val KEY_AUTO_SAVE_MEDIA = "pref_auto_save_media"
+        private const val KEY_SAVE_VIDEOS_WIFI_ONLY = "pref_save_videos_wifi_only"
+        private const val KEY_AUTO_SAVED_MEDIA_MAP = "auto_saved_media_map_v1"
         private const val MAX_SAVED_ROOMS = 20
+        private const val MAX_SAVED_MEDIA_ENTRIES = 600
     }
 }

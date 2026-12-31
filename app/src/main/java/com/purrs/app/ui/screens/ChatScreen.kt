@@ -237,6 +237,9 @@ fun ChatScreen(
     onSetAccent: (PurrsAccent) -> Unit,
     onSetCompactMode: (Boolean) -> Unit,
     onSetLargeText: (Boolean) -> Unit,
+    onSetAutoSaveMedia: (Boolean) -> Unit = {},
+    onSetSaveVideosWifiOnly: (Boolean) -> Unit = {},
+    onRefreshStorageUsage: () -> Unit = {},
     onSwitchRoom: (SavedRoom) -> Unit,
     onJoinAnotherRoom: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
@@ -706,6 +709,7 @@ fun ChatScreen(
                                         isHighlighted = highlightedMessageId == msg.id,
                                         showSenderName = state.isGroupRoom,
                                         compactMode = state.preferences.compactMode,
+                                        mediaExpiryDays = state.storageUsage?.expiryDays ?: 7,
                                         voicePlayback = voicePlayback,
                                         onLongPress = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -846,6 +850,10 @@ fun ChatScreen(
             onSetAccent = onSetAccent,
             onSetCompactMode = onSetCompactMode,
             onSetLargeText = onSetLargeText,
+            storageUsage = state.storageUsage,
+            onSetAutoSaveMedia = onSetAutoSaveMedia,
+            onSetSaveVideosWifiOnly = onSetSaveVideosWifiOnly,
+            onRefreshStorageUsage = onRefreshStorageUsage,
             onSwitchRoom = onSwitchRoom,
             onJoinAnotherRoom = onJoinAnotherRoom,
             onCreateGroup = onCreateGroup,
