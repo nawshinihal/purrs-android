@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
                             onSetSaveVideosWifiOnly = viewModel::setSaveVideosWifiOnly,
                             onRefreshStorageUsage = { viewModel.refreshStorageUsage(forceRefresh = true) },
                         ),
+                        onRefreshRoomUnread = viewModel::refreshOtherRoomsUnread,
                         onSwitchRoom = viewModel::switchToSavedRoom,
                         onJoinAnotherRoom = viewModel::openJoinAnotherRoom,
                         onCreateGroup = viewModel::createGroupRoom,

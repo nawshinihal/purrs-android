@@ -139,6 +139,7 @@ data class SavedRoom(
     val roomHash: String,
     val sender: String,
     val displayName: String = "",
+    val partnerLabel: String = "",
     val isLegacyRoom: Boolean = false,
     val isGroup: Boolean = false,
     val groupName: String = "",

@@ -104,6 +104,7 @@ data class PurrsUiState(
     val roomHashPrefix: String = "",
     val codeLength: Int = 0,
     val savedRooms: List<SavedRoom> = emptyList(),
+    val unreadRoomHashes: Set<String> = emptySet(),
     val isCurrentRoomGroup: Boolean = false,
     val currentGroupName: String = "",
     val currentGroupCreatorId: String = "",
@@ -481,6 +482,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isJoiningAnotherRoom = false,
                         savedRooms = sessionStore.loadSavedRooms(),
+                        unreadRoomHashes = it.unreadRoomHashes - room.roomHash,
                     )
                 }
                 enterRoom(session)
@@ -821,6 +823,19 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 val sortedMessages = withContext(Dispatchers.IO) {
                     attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
                 }
+                val latestMsgTs = sortedMessages.maxOfOrNull { it.ts } ?: 0L
+                if (latestMsgTs > 0L) {
+                    sessionStore.setRoomLastReadTs(session.roomHash, latestMsgTs)
+                }
+                if (!snapshot.isGroup) {
+                    val realPartner = (
+                        sortedMessages.asReversed().map { it.sender } + snapshot.onlineMembers
+                        ).firstOrNull { it.isNotBlank() && !it.equals(session.activeSender, ignoreCase = true) }
+                    if (realPartner != null) {
+                        val partnerLabel = PurrsConstants.displayName(realPartner, snapshot.nicknames)
+                        sessionStore.updateRoomPartnerLabel(session.roomHash, partnerLabel)
+                    }
+                }
                 val linkedPins = linkPinnedItems(snapshot.pinnedItems, sortedMessages)
                 _uiState.update {
                     it.copy(
@@ -828,6 +843,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         roomError = null,
                         serverRoomId = snapshot.roomId,
                         savedRooms = sessionStore.loadSavedRooms(),
+                        unreadRoomHashes = it.unreadRoomHashes - session.roomHash,
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName,
                         currentGroupCreatorId = snapshot.creatorId,
@@ -1014,6 +1030,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         unreadCount = unreadMessageIds.size
                         notificationManager.postUnreadBadgeNotification(unreadCount)
                     }
+                }
+                val latestSyncedTs = _uiState.value.messages.maxOfOrNull { it.ts } ?: 0L
+                if (latestSyncedTs > 0L) {
+                    sessionStore.setRoomLastReadTs(session.roomHash, latestSyncedTs)
                 }
                 markRoomAsSeen()
                 if (newlySyncedIncoming.isNotEmpty()) {
@@ -1630,6 +1650,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 messages = updated,
                 otherPresenceLastSeen = nextOtherLastSeen,
             )
+        }
+        if (decoded.ts > 0L) {
+            sessionStore.setRoomLastReadTs(session.roomHash, decoded.ts)
         }
     }
 
@@ -4243,6 +4266,45 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(preferences = next) }
         } catch (_: Throwable) {
             // Safe guard
+        }
+    }
+
+    fun refreshOtherRoomsUnread() {
+        try {
+            val activeHash = activeSession?.roomHash.orEmpty()
+            val otherRooms = _uiState.value.savedRooms
+                .filter { it.roomHash.isNotBlank() && it.roomHash != activeHash }
+                .take(8)
+            if (otherRooms.isEmpty()) return
+
+            viewModelScope.launch(Dispatchers.IO) {
+                val unreadSet = LinkedHashSet<String>()
+                for (room in otherRooms) {
+                    try {
+                        val latestIncoming = apiClient.fetchRoomLatestIncomingTs(
+                            codeHash = room.roomHash,
+                            activeSender = room.sender,
+                            userId = deviceId,
+                        )
+                        val lastRead = sessionStore.getRoomLastReadTs(room.roomHash)
+                        if (latestIncoming != null && latestIncoming > 0L && latestIncoming > lastRead) {
+                            unreadSet.add(room.roomHash)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Skip individual room failure silently
+                    }
+                }
+                if (activeSession?.roomHash == activeHash) {
+                    _uiState.update { state ->
+                        val cleaned = unreadSet.filter { it != activeHash }.toSet()
+                        state.copy(unreadRoomHashes = cleaned)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Non-fatal unread room check
         }
     }
 

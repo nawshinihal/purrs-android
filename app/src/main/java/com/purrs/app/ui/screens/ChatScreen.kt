@@ -32,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
@@ -91,6 +94,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -125,6 +129,7 @@ import com.purrs.app.ui.components.ImageLightbox
 import com.purrs.app.ui.components.MessageRow
 import com.purrs.app.ui.components.PinnedMessagesBar
 import com.purrs.app.ui.components.PurrParticleOverlay
+import com.purrs.app.ui.components.RoomSwitcherDrawer
 import com.purrs.app.ui.components.SettingsDrawer
 import com.purrs.app.ui.components.StickerEmojiSheet
 import com.purrs.app.ui.components.StickerStudioDialog
@@ -236,6 +241,7 @@ fun ChatScreen(
     onOpenUpdateDialog: () -> Unit,
     appearanceActions: AppearanceActions,
     storageActions: StorageMediaActions,
+    onRefreshRoomUnread: () -> Unit,
     onSwitchRoom: (SavedRoom) -> Unit,
     onJoinAnotherRoom: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
@@ -265,6 +271,7 @@ fun ChatScreen(
     var doodleBaseBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showGamesSheet by remember { mutableStateOf(false) }
+    var showRoomSwitcher by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var actionTargetMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var fullscreenVideoMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -594,6 +601,8 @@ fun ChatScreen(
                 onlineMembers = state.onlineMembers,
                 knownMemberCount = maxOf(state.knownMembers.size, state.currentGroupMembers.size),
                 isComfortMode = state.preferences.isComfortMode,
+                hasUnreadOtherRooms = state.unreadRoomHashes.any { it != state.activeRoomHash },
+                onRoomsClick = { showRoomSwitcher = true },
                 onStatusDotClick = onReconnectAndSync,
                 onGamesClick = { showGamesSheet = true },
                 onPurrClick = {
@@ -832,6 +841,49 @@ fun ChatScreen(
 
         // Floating 🐾 / 💕 purr overlay matching Purrs web
         PurrParticleOverlay(purrNonce = state.purrShakeNonce)
+
+        // Subtle left-edge swipe trigger to open Room Switcher without blocking chat/header taps
+        if (!showRoomSwitcher && !showSettings) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(top = 64.dp, bottom = 76.dp)
+                    .width(20.dp)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) {
+                        var dragAccum = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragAccum = 0f },
+                            onDragEnd = { dragAccum = 0f },
+                            onDragCancel = { dragAccum = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                if (dragAmount > 0f) {
+                                    dragAccum += dragAmount
+                                    if (dragAccum > 36f) {
+                                        dragAccum = 0f
+                                        showRoomSwitcher = true
+                                    }
+                                }
+                            },
+                        )
+                    },
+            )
+        }
+
+        // Minimal flat Discord-style left Room Switcher drawer
+        RoomSwitcherDrawer(
+            visible = showRoomSwitcher,
+            activeRoomHash = state.activeRoomHash,
+            activeSender = state.activeSender,
+            savedRooms = state.savedRooms,
+            unreadRoomHashes = state.unreadRoomHashes,
+            onDismiss = { showRoomSwitcher = false },
+            onRefreshUnread = onRefreshRoomUnread,
+            onSwitchRoom = onSwitchRoom,
+            onCreateGroup = onCreateGroup,
+            onJoinGroup = onJoinGroup,
+            onJoinAnotherRoom = onJoinAnotherRoom,
+        )
 
         // Plain Messenger-style right-to-left slide-out Settings drawer
         SettingsDrawer(
@@ -1126,6 +1178,8 @@ private fun ChatHeader(
     onlineMembers: List<String>,
     knownMemberCount: Int,
     isComfortMode: Boolean,
+    hasUnreadOtherRooms: Boolean,
+    onRoomsClick: () -> Unit,
     onStatusDotClick: () -> Unit,
     onGamesClick: () -> Unit,
     onPurrClick: () -> Unit,
@@ -1177,9 +1231,33 @@ private fun ChatHeader(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.weight(1f),
             ) {
+                Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                        onClick = onRoomsClick,
+                        modifier = Modifier.size(headerIconBtnSize),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Rooms",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(headerIconSize),
+                        )
+                    }
+                    if (hasUnreadOtherRooms) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent),
+                        )
+                    }
+                }
+
                 var lastPurrsTapAt by remember { mutableLongStateOf(0L) }
                 Box(
                     modifier = Modifier

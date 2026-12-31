@@ -81,12 +81,36 @@ class SessionStore(context: Context) {
                 roomHash = hash,
                 sender = cleanSender,
                 displayName = resolvedDisplayName,
+                partnerLabel = existing?.partnerLabel ?: "",
                 isLegacyRoom = if (isGroup == true) false else (existing?.isLegacyRoom ?: PurrsConstants.isLegacyTwoUserSender(cleanSender)),
                 isGroup = isGroup ?: (existing?.isGroup ?: false),
                 groupName = groupName?.takeIf { it.isNotBlank() } ?: (existing?.groupName ?: ""),
                 lastUsedAt = System.currentTimeMillis(),
             )
         )
+    }
+
+    fun updateRoomPartnerLabel(roomHash: String, partnerLabel: String) {
+        try {
+            val cleanHash = roomHash.trim()
+            val cleanLabel = partnerLabel.trim().take(32)
+            if (cleanHash.isEmpty() || cleanLabel.isEmpty()) return
+            val rooms = loadSavedRooms()
+            var changed = false
+            val updated = rooms.map { r ->
+                if (r.roomHash == cleanHash && !r.isGroup && r.partnerLabel != cleanLabel) {
+                    changed = true
+                    r.copy(partnerLabel = cleanLabel)
+                } else {
+                    r
+                }
+            }
+            if (changed) {
+                saveRoomsList(updated)
+            }
+        } catch (_: Throwable) {
+            // Best-effort metadata update
+        }
     }
 
     fun loadSession(): SavedCredentials? = try {
@@ -140,6 +164,7 @@ class SessionStore(context: Context) {
                                 roomHash = hash,
                                 sender = sender,
                                 displayName = obj.optString("displayName", ""),
+                                partnerLabel = obj.optString("partnerLabel", ""),
                                 isLegacyRoom = obj.optBoolean(
                                     "legacy",
                                     PurrsConstants.isLegacyTwoUserSender(sender),
@@ -186,6 +211,7 @@ class SessionStore(context: Context) {
                     .put("hash", room.roomHash)
                     .put("sender", room.sender)
                     .put("displayName", room.displayName)
+                    .put("partnerLabel", room.partnerLabel)
                     .put("legacy", room.isLegacyRoom)
                     .put("isGroup", room.isGroup)
                     .put("groupName", room.groupName)
@@ -351,6 +377,36 @@ class SessionStore(context: Context) {
         JSONObject()
     }
 
+    fun getRoomLastReadTs(roomHash: String): Long = try {
+        val clean = roomHash.trim()
+        if (clean.isEmpty()) 0L else loadRoomLastReadMap().optLong(clean, 0L)
+    } catch (_: Throwable) {
+        0L
+    }
+
+    @Synchronized
+    fun setRoomLastReadTs(roomHash: String, ts: Long) {
+        try {
+            val clean = roomHash.trim()
+            if (clean.isEmpty() || ts <= 0L) return
+            val map = loadRoomLastReadMap()
+            val prev = map.optLong(clean, 0L)
+            if (ts > prev) {
+                map.put(clean, ts)
+                prefs.edit().putString(KEY_ROOM_LAST_READ_TS, map.toString()).apply()
+            }
+        } catch (_: Throwable) {
+            // Best-effort persistence
+        }
+    }
+
+    private fun loadRoomLastReadMap(): JSONObject = try {
+        val raw = prefs.getString(KEY_ROOM_LAST_READ_TS, null)
+        if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+    } catch (_: Throwable) {
+        JSONObject()
+    }
+
     companion object {
         private const val PREFS_NAME = "purrs_native_prefs"
         private const val KEY_CODE = "saved_secret_code"
@@ -367,6 +423,7 @@ class SessionStore(context: Context) {
         private const val KEY_AUTO_SAVE_MEDIA = "pref_auto_save_media"
         private const val KEY_SAVE_VIDEOS_WIFI_ONLY = "pref_save_videos_wifi_only"
         private const val KEY_AUTO_SAVED_MEDIA_MAP = "auto_saved_media_map_v1"
+        private const val KEY_ROOM_LAST_READ_TS = "room_last_read_ts_v1"
         private const val MAX_SAVED_ROOMS = 20
         private const val MAX_SAVED_MEDIA_ENTRIES = 600
     }

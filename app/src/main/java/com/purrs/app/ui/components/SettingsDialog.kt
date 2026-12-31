@@ -2186,7 +2186,7 @@ private fun MemoryDocumentRow(
 }
 
 @Composable
-private fun CreateGroupDialog(
+internal fun CreateGroupDialog(
     initialDisplayName: String,
     onDismiss: () -> Unit,
     onConfirm: (groupName: String, secretCode: String, displayName: String) -> Unit,
@@ -2274,7 +2274,7 @@ private fun CreateGroupDialog(
 }
 
 @Composable
-private fun JoinGroupDialog(
+internal fun JoinGroupDialog(
     initialDisplayName: String,
     onDismiss: () -> Unit,
     onConfirm: (secretCode: String, displayName: String) -> Unit,

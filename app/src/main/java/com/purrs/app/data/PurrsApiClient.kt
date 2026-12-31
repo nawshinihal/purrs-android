@@ -234,6 +234,57 @@ class PurrsApiClient(
         val uploadUrl: String,
     )
 
+    /**
+     * Lightweight check for the newest incoming message timestamp in an inactive saved room
+     * without decrypting payloads, used solely to show subtle unread dots in the Room Switcher.
+     */
+    suspend fun fetchRoomLatestIncomingTs(
+        codeHash: String,
+        activeSender: String,
+        userId: String = "",
+    ): Long? = withContext(Dispatchers.IO) {
+        try {
+            val bodyJson = JSONObject()
+                .put("codeHash", codeHash)
+                .put("sender", activeSender)
+            if (userId.isNotEmpty()) {
+                bodyJson.put("userId", userId)
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/api/rooms/open")
+                .header("x-room-hash", codeHash)
+                .header("Cache-Control", "no-store")
+                .apply {
+                    if (userId.isNotEmpty()) header("x-user-id", userId)
+                }
+                .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val rawBody = res.body?.string().orEmpty()
+                if (rawBody.isBlank()) return@withContext null
+                val json = JSONObject(rawBody)
+                val rawMessages = json.optJSONArray("messages") ?: return@withContext 0L
+                var maxIncomingTs = 0L
+                for (i in rawMessages.length() - 1 downTo 0) {
+                    val item = rawMessages.optJSONObject(i) ?: continue
+                    val sender = item.optString("sender", "").trim()
+                    if (sender.isNotEmpty() && !sender.equals(activeSender, ignoreCase = true)) {
+                        val ts = item.optLong("ts", 0L)
+                        if (ts > maxIncomingTs) maxIncomingTs = ts
+                        break
+                    }
+                }
+                maxIncomingTs
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun fetchStorageUsage(
         codeHash: String,
         forceRefresh: Boolean = false,
