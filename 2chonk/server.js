@@ -70,6 +70,10 @@ const EMPTY_ROOM_MAX_AGE_HOURS = 48;
 const EMPTY_ROOM_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const DUPLICATE_ROOM_CODE_ERROR =
   "That secret code is already in use. Please choose another.";
+const FEED_HANDLE_RE = /^[a-zA-Z0-9_.-]{3,30}$/;
+const FEED_PIN_RE = /^\d{6}$/;
+const FEED_AUTH_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const FEED_AUTH_MAX_FAILURES = 5;
 
 // ---------- PostgreSQL Pool ----------
 const useSsl =
@@ -286,6 +290,67 @@ async function initDb() {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_feed_comments_post_created
     ON feed_comments (post_id, created_at ASC);
+  `);
+
+  // ---------- Feed Profile Accounts, Sessions & Room Linking (safe idempotent migration) ----------
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS feed_users (
+      id UUID PRIMARY KEY,
+      handle TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      pin_hash TEXT NOT NULL,
+      recovery_phone_hash TEXT NOT NULL,
+      avatar_url TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`ALTER TABLE feed_users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';`);
+  await pool.query(`ALTER TABLE feed_users ADD COLUMN IF NOT EXISTS pin_hash TEXT NOT NULL DEFAULT '';`);
+  await pool.query(`ALTER TABLE feed_users ADD COLUMN IF NOT EXISTS recovery_phone_hash TEXT NOT NULL DEFAULT '';`);
+  await pool.query(`ALTER TABLE feed_users ADD COLUMN IF NOT EXISTS avatar_url TEXT;`);
+  await pool.query(`ALTER TABLE feed_users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`);
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_feed_users_handle_lower_unique
+    ON feed_users (LOWER(handle));
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS feed_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES feed_users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_feed_sessions_user
+    ON feed_sessions (user_id);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_rooms (
+      id UUID PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES feed_users(id) ON DELETE CASCADE,
+      room_code TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'left', 'removed')),
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`ALTER TABLE user_rooms ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';`);
+  await pool.query(`ALTER TABLE user_rooms ADD COLUMN IF NOT EXISTS joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`);
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_user_rooms_user_room_lower_unique
+    ON user_rooms (user_id, LOWER(room_code));
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_user_rooms_user_status
+    ON user_rooms (user_id, status);
   `);
 }
 
@@ -817,12 +882,19 @@ async function cleanupEmptyOneOnOneRooms() {
         AND NOT EXISTS (
           SELECT 1 FROM messages m WHERE m.room_id = rooms.id
         )
-      RETURNING id
+      RETURNING id, code_hash
     `);
     const deletedCount = result.rowCount || 0;
     if (deletedCount > 0) {
+      const deletedHashes = [];
       for (const row of result.rows) {
         roomPresence.delete(row.id);
+        if (row.code_hash) deletedHashes.push(String(row.code_hash).toLowerCase());
+      }
+      if (deletedHashes.length > 0) {
+        await pool
+          .query(`DELETE FROM user_rooms WHERE LOWER(room_code) = ANY($1::text[])`, [deletedHashes])
+          .catch(() => {});
       }
       console.log(
         `[cleanup] Deleted ${deletedCount} empty 1-on-1 room(s) older than ${EMPTY_ROOM_MAX_AGE_HOURS}h.`
@@ -832,6 +904,339 @@ async function cleanupEmptyOneOnOneRooms() {
   } catch (err) {
     console.error("[cleanup] Empty room cleanup failed:", err);
     return 0;
+  }
+}
+
+// ---------- Feed Profile Auth, Scrypt Hashing, Rate Limiting & Room Linking Helpers ----------
+function normalizeFeedHandle(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().replace(/^@+/, "");
+  if (!FEED_HANDLE_RE.test(cleaned)) return "";
+  return cleaned;
+}
+
+function normalizeFeedDisplayName(raw, fallback = "") {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (s && s.length <= 48 && !/[\r\n\0]/.test(s)) return s;
+  const fb = typeof fallback === "string" ? fallback.trim() : "";
+  if (fb && fb.length <= 48 && !/[\r\n\0]/.test(fb)) return fb;
+  return "";
+}
+
+function normalizeFeedPin(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  const s = String(raw).trim();
+  return FEED_PIN_RE.test(s) ? s : "";
+}
+
+function normalizeRecoveryPhoneDigits(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return "";
+  const digits = String(raw).replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return "";
+  return digits;
+}
+
+function scryptHashSecret(secret) {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString("hex");
+    crypto.scrypt(String(secret), salt, 64, { N: 16384, r: 8, p: 1 }, (err, derived) => {
+      if (err) return reject(err);
+      resolve(`scrypt$${salt}$${derived.toString("hex")}`);
+    });
+  });
+}
+
+function scryptVerifySecret(secret, storedHash) {
+  return new Promise((resolve) => {
+    if (typeof storedHash !== "string" || !storedHash.startsWith("scrypt$")) {
+      return resolve(false);
+    }
+    const parts = storedHash.split("$");
+    if (parts.length !== 3) return resolve(false);
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return resolve(false);
+    const expectedBuf = Buffer.from(expectedHex, "hex");
+    if (expectedBuf.length === 0) return resolve(false);
+    crypto.scrypt(
+      String(secret),
+      salt,
+      expectedBuf.length,
+      { N: 16384, r: 8, p: 1 },
+      (err, derived) => {
+        if (err || derived.length !== expectedBuf.length) return resolve(false);
+        try {
+          resolve(crypto.timingSafeEqual(derived, expectedBuf));
+        } catch (_) {
+          resolve(false);
+        }
+      }
+    );
+  });
+}
+
+function hashSessionToken(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+
+function extractAuthTokenFromRequest(req) {
+  const authHeader = String(req?.headers?.authorization || "").trim();
+  if (/^bearer\s+/i.test(authHeader)) {
+    const tok = authHeader.replace(/^bearer\s+/i, "").trim();
+    if (tok) return tok;
+  }
+  const headerTok = String(
+    req?.headers?.["x-feed-token"] || req?.headers?.["x-auth-token"] || ""
+  ).trim();
+  if (headerTok) return headerTok;
+  const queryTok = String(req?.query?.token || "").trim();
+  if (queryTok) return queryTok;
+  return "";
+}
+
+function extractAuthTokenFromSocket(socket, payload) {
+  const fromPayload = String(payload?.token || payload?.authToken || "").trim();
+  if (fromPayload) return fromPayload;
+  const fromAuth = String(socket?.handshake?.auth?.token || "").trim();
+  if (fromAuth) return fromAuth;
+  const authHeader = String(socket?.handshake?.headers?.authorization || "").trim();
+  if (/^bearer\s+/i.test(authHeader)) {
+    return authHeader.replace(/^bearer\s+/i, "").trim();
+  }
+  const hdrTok = String(
+    socket?.handshake?.headers?.["x-feed-token"] ||
+      socket?.handshake?.headers?.["x-auth-token"] ||
+      ""
+  ).trim();
+  return hdrTok;
+}
+
+function serializeFeedUser(row) {
+  const createdDate = row.created_at instanceof Date ? row.created_at : new Date(row.created_at);
+  const createdIso = Number.isNaN(createdDate.getTime())
+    ? new Date().toISOString()
+    : createdDate.toISOString();
+  const createdMs = Number.isNaN(createdDate.getTime()) ? Date.now() : createdDate.getTime();
+  return {
+    id: row.id,
+    handle: row.handle,
+    display_name: row.display_name || row.handle,
+    displayName: row.display_name || row.handle,
+    avatar_url: row.avatar_url || null,
+    avatarUrl: row.avatar_url || null,
+    has_recovery_phone: Boolean(row.recovery_phone_hash),
+    hasRecoveryPhone: Boolean(row.recovery_phone_hash),
+    created_at: createdIso,
+    createdAt: createdMs,
+  };
+}
+
+async function createFeedSession(userId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const tokenHash = hashSessionToken(token);
+  await pool.query(
+    `INSERT INTO feed_sessions (token_hash, user_id) VALUES ($1, $2)`,
+    [tokenHash, userId]
+  );
+  return token;
+}
+
+async function resolveFeedUserByToken(token) {
+  if (!token || typeof token !== "string" || token.length < 16 || token.length > 256) {
+    return null;
+  }
+  const tokenHash = hashSessionToken(token);
+  const res = await pool.query(
+    `SELECT u.id, u.handle, u.display_name, u.avatar_url, u.recovery_phone_hash, u.created_at, s.last_used_at
+     FROM feed_sessions s
+     JOIN feed_users u ON u.id = s.user_id
+     WHERE s.token_hash = $1
+     LIMIT 1`,
+    [tokenHash]
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+
+  // Opportunistically refresh last_used_at at most once every 5 minutes
+  const lastUsedMs = row.last_used_at ? new Date(row.last_used_at).getTime() : 0;
+  if (Date.now() - lastUsedMs > 5 * 60 * 1000) {
+    pool
+      .query(`UPDATE feed_sessions SET last_used_at = NOW() WHERE token_hash = $1`, [tokenHash])
+      .catch(() => {});
+  }
+  return row;
+}
+
+async function resolveFeedAuthUser(req) {
+  const token = extractAuthTokenFromRequest(req);
+  if (!token) return null;
+  try {
+    return await resolveFeedUserByToken(token);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function requireFeedAuth(req, res, next) {
+  try {
+    const token = extractAuthTokenFromRequest(req);
+    if (!token) {
+      return res.status(401).json({
+        error: "Authentication required. Please sign in with your @handle.",
+      });
+    }
+    const user = await resolveFeedUserByToken(token);
+    if (!user) {
+      return res.status(401).json({
+        error: "Invalid or expired session token. Please sign in again.",
+      });
+    }
+    req.feedUser = user;
+    return next();
+  } catch (err) {
+    console.error("requireFeedAuth error:", err);
+    return res.status(500).json({ error: "Authentication check failed." });
+  }
+}
+
+// Per-@handle failed-attempt rate limiter for /feed/auth/login and /feed/auth/reset-pin
+// Max 5 failed attempts per 15 minutes per @handle -> 429 Too Many Requests
+const feedAuthFailures = new Map();
+
+function checkFeedAuthRateLimit(handleLower) {
+  const now = Date.now();
+  if (feedAuthFailures.size > 2000) {
+    for (const [k, stamps] of feedAuthFailures.entries()) {
+      const recent = stamps.filter((ts) => now - ts < FEED_AUTH_RATE_WINDOW_MS);
+      if (recent.length === 0) feedAuthFailures.delete(k);
+      else feedAuthFailures.set(k, recent);
+    }
+  }
+  const existing = feedAuthFailures.get(handleLower) || [];
+  const recent = existing.filter((ts) => now - ts < FEED_AUTH_RATE_WINDOW_MS);
+  if (recent.length === 0) {
+    feedAuthFailures.delete(handleLower);
+    return { blocked: false, retryAfterSec: 0 };
+  }
+  feedAuthFailures.set(handleLower, recent);
+  if (recent.length >= FEED_AUTH_MAX_FAILURES) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((FEED_AUTH_RATE_WINDOW_MS - (now - oldest)) / 1000));
+    return { blocked: true, retryAfterSec };
+  }
+  return { blocked: false, retryAfterSec: 0 };
+}
+
+function recordFeedAuthFailure(handleLower) {
+  if (!handleLower) return;
+  const now = Date.now();
+  const existing = feedAuthFailures.get(handleLower) || [];
+  const recent = existing.filter((ts) => now - ts < FEED_AUTH_RATE_WINDOW_MS);
+  recent.push(now);
+  feedAuthFailures.set(handleLower, recent);
+}
+
+function clearFeedAuthFailures(handleLower) {
+  if (!handleLower) return;
+  feedAuthFailures.delete(handleLower);
+}
+
+// Room linking helpers (user_rooms)
+async function linkUserToRoom(userId, roomCode) {
+  if (!userId || !roomCode) return { blocked: false };
+  const existing = await pool.query(
+    `SELECT id, status FROM user_rooms WHERE user_id = $1 AND LOWER(room_code) = LOWER($2) LIMIT 1`,
+    [userId, roomCode]
+  );
+  if (existing.rows.length > 0) {
+    const row = existing.rows[0];
+    if (row.status === "removed") {
+      return { blocked: true, status: "removed" };
+    }
+    if (row.status !== "active") {
+      await pool.query(
+        `UPDATE user_rooms SET status = 'active', joined_at = NOW() WHERE id = $1`,
+        [row.id]
+      );
+    }
+    return { blocked: false, status: "active" };
+  }
+
+  try {
+    await pool.query(
+      `INSERT INTO user_rooms (id, user_id, room_code, status)
+       VALUES ($1, $2, $3, 'active')`,
+      [crypto.randomUUID(), userId, roomCode]
+    );
+    return { blocked: false, status: "active" };
+  } catch (err) {
+    if (err && err.code === "23505") {
+      const raced = await pool.query(
+        `SELECT status FROM user_rooms WHERE user_id = $1 AND LOWER(room_code) = LOWER($2) LIMIT 1`,
+        [userId, roomCode]
+      );
+      if (raced.rows[0]?.status === "removed") {
+        return { blocked: true, status: "removed" };
+      }
+      return { blocked: false, status: raced.rows[0]?.status || "active" };
+    }
+    throw err;
+  }
+}
+
+async function findFeedUserIdsByMemberIdentity(targetId, targetName) {
+  const candidates = new Set();
+  const cleanId = normalizeMemberId(targetId || "");
+  const cleanName = normalizeSender(targetName || "");
+  if (cleanId) candidates.add(cleanId.toLowerCase());
+  if (cleanName) candidates.add(cleanName.toLowerCase());
+  const strippedId = cleanId.replace(/^@+/, "").toLowerCase();
+  const strippedName = cleanName.replace(/^@+/, "").toLowerCase();
+  if (strippedId) candidates.add(strippedId);
+  if (strippedName) candidates.add(strippedName);
+  if (candidates.size === 0) return [];
+
+  const vals = [...candidates];
+  const { rows } = await pool.query(
+    `SELECT id FROM feed_users
+     WHERE LOWER(id::text) = ANY($1::text[])
+        OR LOWER(handle) = ANY($1::text[])
+        OR LOWER(display_name) = ANY($1::text[])`,
+    [vals]
+  );
+  return rows.map((r) => r.id);
+}
+
+async function setUserRoomsStatusForMember(roomCode, targetId, targetName, nextStatus) {
+  if (!roomCode) return;
+  try {
+    const userIds = await findFeedUserIdsByMemberIdentity(targetId, targetName);
+    for (const uid of userIds) {
+      const existing = await pool.query(
+        `SELECT id, status FROM user_rooms WHERE user_id = $1 AND LOWER(room_code) = LOWER($2) LIMIT 1`,
+        [uid, roomCode]
+      );
+      if (existing.rows.length > 0) {
+        // Never allow voluntary 'left' to overwrite an admin 'removed' ban
+        if (nextStatus === "left" && existing.rows[0].status === "removed") {
+          continue;
+        }
+        await pool.query(
+          `UPDATE user_rooms SET status = $2 WHERE id = $1`,
+          [existing.rows[0].id, nextStatus]
+        );
+      } else if (nextStatus === "removed") {
+        // Record removal even if the member had not previously linked via REST
+        await pool
+          .query(
+            `INSERT INTO user_rooms (id, user_id, room_code, status)
+             VALUES ($1, $2, $3, 'removed')`,
+            [crypto.randomUUID(), uid, roomCode]
+          )
+          .catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.error("setUserRoomsStatusForMember error:", err);
   }
 }
 
@@ -1261,11 +1666,17 @@ app.post("/api/rooms/create", async (req, res) => {
     }
 
     const room = created.room;
+    const authUser = await resolveFeedAuthUser(req);
+    if (authUser) {
+      await linkUserToRoom(authUser.id, room.code_hash).catch(() => {});
+    }
     const presence = getPresenceSnapshot(room.id);
     return res.status(201).json({
       ok: true,
       room: {
         id: room.id,
+        code_hash: room.code_hash,
+        codeHash: room.code_hash,
         receipts: room.receipts || {},
         moods: room.moods || {},
         nicknames: room.nicknames || {},
@@ -1273,12 +1684,134 @@ app.post("/api/rooms/create", async (req, res) => {
         online: presence.online,
         online_members: presence.online_members,
         online_count: presence.online_count,
-        ...serializeGroupMeta(room, callerUserId, callerSender),
+        ...serializeGroupMeta(room, callerUserId || authUser?.id || "", callerSender || authUser?.handle || ""),
       },
     });
   } catch (err) {
     console.error("POST /api/rooms/create error:", err);
     return res.status(500).json({ error: "Unable to create room." });
+  }
+});
+
+// Return authenticated user's active linked rooms so logging in on a new device restores their room list
+app.get("/api/rooms/mine", requireFeedAuth, async (req, res) => {
+  try {
+    const user = req.feedUser;
+    const { rows } = await pool.query(
+      `SELECT ur.room_code, ur.status, ur.joined_at,
+              r.id AS room_id, r.code_hash, r.is_group, r.group_name,
+              r.creator_id, r.admin_id, r.members, r.banned_members, r.last_seen, r.created_at
+       FROM user_rooms ur
+       JOIN rooms r ON LOWER(r.code_hash) = LOWER(ur.room_code)
+       WHERE ur.user_id = $1
+         AND ur.status = 'active'
+       ORDER BY ur.joined_at DESC`,
+      [user.id]
+    );
+
+    const rooms = [];
+    for (const row of rows) {
+      const roomObj = {
+        id: row.room_id,
+        code_hash: row.code_hash,
+        is_group: row.is_group,
+        group_name: row.group_name,
+        creator_id: row.creator_id,
+        admin_id: row.admin_id,
+        members: row.members,
+        banned_members: row.banned_members,
+        last_seen: row.last_seen,
+      };
+      if (
+        roomObj.is_group &&
+        (isMemberBanned(roomObj, user.id, user.handle) ||
+          isMemberBanned(roomObj, user.id, user.display_name))
+      ) {
+        continue;
+      }
+      const presence = getPresenceSnapshot(roomObj.id);
+      const joinedDate = row.joined_at instanceof Date ? row.joined_at : new Date(row.joined_at);
+      rooms.push({
+        id: roomObj.id,
+        room_code: row.room_code,
+        roomCode: row.room_code,
+        code_hash: roomObj.code_hash,
+        codeHash: roomObj.code_hash,
+        status: row.status,
+        joined_at: Number.isNaN(joinedDate.getTime()) ? null : joinedDate.toISOString(),
+        joinedAt: Number.isNaN(joinedDate.getTime()) ? 0 : joinedDate.getTime(),
+        online: presence.online,
+        online_members: presence.online_members,
+        online_count: presence.online_count,
+        ...serializeGroupMeta(roomObj, user.id, user.handle),
+      });
+    }
+
+    return res.json({ ok: true, rooms });
+  } catch (err) {
+    console.error("GET /api/rooms/mine error:", err);
+    return res.status(500).json({ error: "Unable to load your rooms." });
+  }
+});
+
+// Mark a room as 'left' for the authenticated user only (allows rejoining later via secret code if room still exists)
+app.post("/api/rooms/leave", requireFeedAuth, async (req, res) => {
+  try {
+    const user = req.feedUser;
+    const roomCode = normalizeRoomKey(
+      req.body?.room_code ||
+        req.body?.roomCode ||
+        req.body?.codeHash ||
+        req.body?.roomId ||
+        req.headers["x-room-hash"] ||
+        req.headers["x-room-id"] ||
+        ""
+    );
+    if (!isValidHash(roomCode)) {
+      return res.status(400).json({ error: "Invalid room_code." });
+    }
+
+    const existingLink = await pool.query(
+      `SELECT id, status FROM user_rooms WHERE user_id = $1 AND LOWER(room_code) = LOWER($2) LIMIT 1`,
+      [user.id, roomCode]
+    );
+    if (existingLink.rows.length > 0 && existingLink.rows[0].status === "removed") {
+      return res.status(403).json({
+        error: "You have been removed from this room by the admin.",
+        code: "BANNED",
+      });
+    }
+
+    if (existingLink.rows.length > 0) {
+      await pool.query(
+        `UPDATE user_rooms SET status = 'left' WHERE id = $1`,
+        [existingLink.rows[0].id]
+      );
+    } else {
+      await pool
+        .query(
+          `INSERT INTO user_rooms (id, user_id, room_code, status)
+           VALUES ($1, $2, $3, 'left')`,
+          [crypto.randomUUID(), user.id, roomCode]
+        )
+        .catch(() => {});
+    }
+
+    // If this room is a group, also remove the user from its active members cleanly
+    const room = await findRoomByHash(roomCode);
+    if (room && room.is_group) {
+      await executeLeaveGroup(room, user.id, user.display_name || user.handle, null).catch(() => {});
+    }
+
+    return res.json({
+      ok: true,
+      room_code: roomCode,
+      roomCode,
+      status: "left",
+    });
+  } catch (err) {
+    console.error("POST /api/rooms/leave error:", err);
+    return res.status(500).json({ error: "Unable to leave room." });
   }
 });
 
@@ -1329,6 +1862,28 @@ app.post("/api/rooms/open", async (req, res) => {
         error: "You have been removed from this group.",
         code: "BANNED",
       });
+    }
+
+    // Auto-link room in user_rooms when caller is authenticated with a Feed profile token
+    const authUser = await resolveFeedAuthUser(req);
+    if (authUser) {
+      if (
+        room.is_group &&
+        (isMemberBanned(room, authUser.id, authUser.handle) ||
+          isMemberBanned(room, authUser.id, authUser.display_name))
+      ) {
+        return res.status(403).json({
+          error: "You have been removed from this group.",
+          code: "BANNED",
+        });
+      }
+      const link = await linkUserToRoom(authUser.id, room.code_hash);
+      if (link.blocked) {
+        return res.status(403).json({
+          error: "You have been removed from this group.",
+          code: "BANNED",
+        });
+      }
     }
 
     const [msgRes, noteRes, stickerRes] = await Promise.all([
@@ -1424,6 +1979,10 @@ app.post("/api/groups/create", async (req, res) => {
       throw insertErr;
     }
     const room = inserted.rows[0];
+    const authUser = await resolveFeedAuthUser(req);
+    if (authUser) {
+      await linkUserToRoom(authUser.id, room.code_hash).catch(() => {});
+    }
     return res.status(201).json({
       ok: true,
       room: {
@@ -2248,8 +2807,12 @@ function serializeFeedPost(row, reactionCounts = null, myReaction = null, commen
     id: row.id,
     author_id: row.author_id,
     authorId: row.author_id,
+    author_handle: row.author_handle || null,
+    authorHandle: row.author_handle || null,
     author_name: row.author_name,
     authorName: row.author_name,
+    author_avatar_url: row.author_avatar_url || null,
+    authorAvatarUrl: row.author_avatar_url || null,
     caption: row.caption || "",
     media_url: row.media_url || null,
     mediaUrl: row.media_url || null,
@@ -2277,8 +2840,12 @@ function serializeFeedComment(row) {
     postId: row.post_id,
     author_id: row.author_id,
     authorId: row.author_id,
+    author_handle: row.author_handle || null,
+    authorHandle: row.author_handle || null,
     author_name: row.author_name,
     authorName: row.author_name,
+    author_avatar_url: row.author_avatar_url || null,
+    authorAvatarUrl: row.author_avatar_url || null,
     comment_key: row.comment_key,
     commentKey: row.comment_key,
     created_at: createdIso,
@@ -2303,8 +2870,318 @@ async function getFeedPostReactionCounts(postId) {
   return counts;
 }
 
-// GET /feed — global posts newest-first with pagination, 5 reaction counts, myReaction, and comment count
-app.get("/feed", async (req, res) => {
+// ---------- Feed Profile Auth, Recovery & Profile Endpoints ----------
+
+// GET /feed/users/check?handle=... -> { available: true | false }
+app.get("/feed/users/check", async (req, res) => {
+  try {
+    if (isRoomCheckRateLimited(req)) {
+      return res.status(429).json({ error: "Too many requests." });
+    }
+    const handle = normalizeFeedHandle(req.query?.handle || "");
+    if (!handle) {
+      return res.status(400).json({
+        error: "Invalid handle. Use 3-30 letters, numbers, '_', '.', or '-'.",
+        available: false,
+      });
+    }
+    const existing = await pool.query(
+      `SELECT 1 FROM feed_users WHERE LOWER(handle) = LOWER($1) LIMIT 1`,
+      [handle]
+    );
+    return res.json({ available: existing.rows.length === 0 });
+  } catch (err) {
+    console.error("GET /feed/users/check error:", err);
+    return res.status(500).json({ error: "Handle availability check failed." });
+  }
+});
+
+// POST /feed/auth/register — create @handle profile with 6-digit PIN + recovery phone (avatar_url optional)
+app.post("/feed/auth/register", async (req, res) => {
+  try {
+    const handle = normalizeFeedHandle(req.body?.handle || "");
+    const pin = normalizeFeedPin(req.body?.pin);
+    const recoveryPhoneDigits = normalizeRecoveryPhoneDigits(
+      req.body?.recovery_phone ?? req.body?.recoveryPhone
+    );
+    const displayName = normalizeFeedDisplayName(
+      req.body?.display_name ?? req.body?.displayName,
+      handle
+    );
+    const parsedAvatar = parseFeedMediaUrl(req.body?.avatar_url ?? req.body?.avatarUrl);
+
+    if (!handle) {
+      return res
+        .status(400)
+        .json({ error: "Valid handle is required (3-30 letters, numbers, '_', '.', or '-')." });
+    }
+    if (!pin) {
+      return res.status(400).json({ error: "A 6-digit numeric PIN is required." });
+    }
+    if (!recoveryPhoneDigits) {
+      return res
+        .status(400)
+        .json({ error: "A valid recovery phone number (7-15 digits) is required." });
+    }
+    if (!displayName) {
+      return res.status(400).json({ error: "Valid display_name is required." });
+    }
+    if (parsedAvatar.invalid) {
+      return res.status(400).json({ error: "Invalid avatar_url." });
+    }
+
+    const existing = await pool.query(
+      `SELECT 1 FROM feed_users WHERE LOWER(handle) = LOWER($1) LIMIT 1`,
+      [handle]
+    );
+    if (existing.rows.length > 0) {
+      return res.status(409).json({
+        error: "That handle is already taken. Please choose another.",
+        code: "HANDLE_EXISTS",
+      });
+    }
+
+    const [pinHash, recoveryPhoneHash] = await Promise.all([
+      scryptHashSecret(pin),
+      scryptHashSecret(recoveryPhoneDigits),
+    ]);
+
+    const userId = crypto.randomUUID();
+    let inserted;
+    try {
+      inserted = await pool.query(
+        `INSERT INTO feed_users (id, handle, display_name, pin_hash, recovery_phone_hash, avatar_url)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, handle, display_name, avatar_url, recovery_phone_hash, created_at`,
+        [userId, handle, displayName, pinHash, recoveryPhoneHash, parsedAvatar.value]
+      );
+    } catch (insertErr) {
+      if (insertErr && insertErr.code === "23505") {
+        return res.status(409).json({
+          error: "That handle is already taken. Please choose another.",
+          code: "HANDLE_EXISTS",
+        });
+      }
+      throw insertErr;
+    }
+
+    const userRow = inserted.rows[0];
+    const token = await createFeedSession(userRow.id);
+    clearFeedAuthFailures(handle.toLowerCase());
+
+    return res.status(201).json({
+      ok: true,
+      token,
+      user: serializeFeedUser(userRow),
+    });
+  } catch (err) {
+    console.error("POST /feed/auth/register error:", err);
+    return res.status(500).json({ error: "Unable to register account." });
+  }
+});
+
+// POST /feed/auth/login — verify @handle + 6-digit PIN (rate-limited: 5 failed attempts / 15m per @handle)
+app.post("/feed/auth/login", async (req, res) => {
+  try {
+    const handle = normalizeFeedHandle(req.body?.handle || "");
+    const pin = normalizeFeedPin(req.body?.pin);
+    if (!handle || !pin) {
+      return res.status(400).json({ error: "Valid handle and 6-digit PIN are required." });
+    }
+
+    const handleLower = handle.toLowerCase();
+    const rate = checkFeedAuthRateLimit(handleLower);
+    if (rate.blocked) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({
+        error: "Too many failed attempts. Please try again in 15 minutes.",
+        retry_after_seconds: rate.retryAfterSec,
+      });
+    }
+
+    const found = await pool.query(
+      `SELECT id, handle, display_name, pin_hash, recovery_phone_hash, avatar_url, created_at
+       FROM feed_users
+       WHERE LOWER(handle) = LOWER($1)
+       LIMIT 1`,
+      [handle]
+    );
+    const userRow = found.rows[0];
+    if (!userRow) {
+      recordFeedAuthFailure(handleLower);
+      return res.status(401).json({ error: "Invalid handle or PIN." });
+    }
+
+    const validPin = await scryptVerifySecret(pin, userRow.pin_hash);
+    if (!validPin) {
+      recordFeedAuthFailure(handleLower);
+      return res.status(401).json({ error: "Invalid handle or PIN." });
+    }
+
+    clearFeedAuthFailures(handleLower);
+    const token = await createFeedSession(userRow.id);
+    return res.json({
+      ok: true,
+      token,
+      user: serializeFeedUser(userRow),
+    });
+  } catch (err) {
+    console.error("POST /feed/auth/login error:", err);
+    return res.status(500).json({ error: "Unable to sign in." });
+  }
+});
+
+// POST /feed/auth/reset-pin — verify @handle + recovery_phone, set new 6-digit PIN (rate-limited: 5 failures / 15m)
+app.post("/feed/auth/reset-pin", async (req, res) => {
+  try {
+    const handle = normalizeFeedHandle(req.body?.handle || "");
+    const recoveryPhoneDigits = normalizeRecoveryPhoneDigits(
+      req.body?.recovery_phone ?? req.body?.recoveryPhone
+    );
+    const newPin = normalizeFeedPin(req.body?.new_pin ?? req.body?.newPin);
+
+    if (!handle || !recoveryPhoneDigits || !newPin) {
+      return res.status(400).json({
+        error: "Valid handle, recovery_phone (7-15 digits), and 6-digit new_pin are required.",
+      });
+    }
+
+    const handleLower = handle.toLowerCase();
+    const rate = checkFeedAuthRateLimit(handleLower);
+    if (rate.blocked) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({
+        error: "Too many failed attempts. Please try again in 15 minutes.",
+        retry_after_seconds: rate.retryAfterSec,
+      });
+    }
+
+    const found = await pool.query(
+      `SELECT id, recovery_phone_hash
+       FROM feed_users
+       WHERE LOWER(handle) = LOWER($1)
+       LIMIT 1`,
+      [handle]
+    );
+    const userRow = found.rows[0];
+    if (!userRow) {
+      recordFeedAuthFailure(handleLower);
+      return res.status(401).json({ error: "Handle or recovery phone number did not match." });
+    }
+
+    const phoneMatches = await scryptVerifySecret(
+      recoveryPhoneDigits,
+      userRow.recovery_phone_hash
+    );
+    if (!phoneMatches) {
+      recordFeedAuthFailure(handleLower);
+      return res.status(401).json({ error: "Handle or recovery phone number did not match." });
+    }
+
+    const nextPinHash = await scryptHashSecret(newPin);
+    await pool.query(`UPDATE feed_users SET pin_hash = $2 WHERE id = $1`, [
+      userRow.id,
+      nextPinHash,
+    ]);
+    // Revoke existing sessions after PIN reset so stolen devices cannot stay signed in
+    await pool.query(`DELETE FROM feed_sessions WHERE user_id = $1`, [userRow.id]);
+    clearFeedAuthFailures(handleLower);
+
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("POST /feed/auth/reset-pin error:", err);
+    return res.status(500).json({ error: "Unable to reset PIN." });
+  }
+});
+
+// GET /feed/me — fetch authenticated user's profile (never returns pin_hash or recovery_phone_hash)
+app.get("/feed/me", requireFeedAuth, async (req, res) => {
+  return res.json({
+    ok: true,
+    user: serializeFeedUser(req.feedUser),
+  });
+});
+
+// PATCH /feed/me — update display_name, avatar_url, and/or recovery_phone (auth required)
+app.patch("/feed/me", requireFeedAuth, async (req, res) => {
+  try {
+    const user = req.feedUser;
+    const updates = [];
+    const params = [user.id];
+
+    const hasDisplayName =
+      Object.prototype.hasOwnProperty.call(req.body || {}, "display_name") ||
+      Object.prototype.hasOwnProperty.call(req.body || {}, "displayName");
+    if (hasDisplayName) {
+      const nextName = normalizeFeedDisplayName(
+        req.body?.display_name ?? req.body?.displayName,
+        ""
+      );
+      if (!nextName) {
+        return res.status(400).json({ error: "Invalid display_name." });
+      }
+      params.push(nextName);
+      updates.push(`display_name = $${params.length}`);
+    }
+
+    const hasAvatarUrl =
+      Object.prototype.hasOwnProperty.call(req.body || {}, "avatar_url") ||
+      Object.prototype.hasOwnProperty.call(req.body || {}, "avatarUrl");
+    if (hasAvatarUrl) {
+      const parsedAvatar = parseFeedMediaUrl(req.body?.avatar_url ?? req.body?.avatarUrl);
+      if (parsedAvatar.invalid) {
+        return res.status(400).json({ error: "Invalid avatar_url." });
+      }
+      params.push(parsedAvatar.value);
+      updates.push(`avatar_url = $${params.length}`);
+    }
+
+    const hasRecoveryPhone =
+      Object.prototype.hasOwnProperty.call(req.body || {}, "recovery_phone") ||
+      Object.prototype.hasOwnProperty.call(req.body || {}, "recoveryPhone");
+    if (hasRecoveryPhone) {
+      const digits = normalizeRecoveryPhoneDigits(
+        req.body?.recovery_phone ?? req.body?.recoveryPhone
+      );
+      if (!digits) {
+        return res
+          .status(400)
+          .json({ error: "A valid recovery phone number (7-15 digits) is required." });
+      }
+      const nextPhoneHash = await scryptHashSecret(digits);
+      params.push(nextPhoneHash);
+      updates.push(`recovery_phone_hash = $${params.length}`);
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({
+        error: "Provide display_name, avatar_url, or recovery_phone to update.",
+      });
+    }
+
+    const updated = await pool.query(
+      `UPDATE feed_users
+       SET ${updates.join(", ")}
+       WHERE id = $1
+       RETURNING id, handle, display_name, avatar_url, recovery_phone_hash, created_at`,
+      params
+    );
+    if (updated.rows.length === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+
+    return res.json({
+      ok: true,
+      user: serializeFeedUser(updated.rows[0]),
+    });
+  } catch (err) {
+    console.error("PATCH /feed/me error:", err);
+    return res.status(500).json({ error: "Unable to update profile." });
+  }
+});
+
+// GET /feed — global posts newest-first (auth required) with pagination, 5 reaction counts, myReaction, and comment count
+app.get("/feed", requireFeedAuth, async (req, res) => {
   try {
     const rawLimit = Number(req.query?.limit);
     const rawOffset = Number(req.query?.offset);
@@ -2314,12 +3191,15 @@ app.get("/feed", async (req, res) => {
     const offset = Number.isFinite(rawOffset)
       ? Math.max(0, Math.floor(rawOffset))
       : 0;
-    const callerUserId = extractFeedUserId(null, req.query, req.headers);
+    const callerUserId = req.feedUser.id;
 
     const postsRes = await pool.query(
-      `SELECT id, author_id, author_name, caption, media_url, media_type, report_count, created_at
-       FROM feed_posts
-       ORDER BY created_at DESC, id DESC
+      `SELECT p.id, p.author_id, p.author_name, p.caption, p.media_url, p.media_type,
+              p.report_count, p.created_at,
+              u.handle AS author_handle, u.avatar_url AS author_avatar_url
+       FROM feed_posts p
+       LEFT JOIN feed_users u ON u.id::text = p.author_id
+       ORDER BY p.created_at DESC, p.id DESC
        LIMIT $1 OFFSET $2`,
       [limit + 1, offset]
     );
@@ -2333,7 +3213,7 @@ app.get("/feed", async (req, res) => {
     const myReactionByPost = new Map();
 
     if (postIds.length > 0) {
-      const queries = [
+      const [reactionRowsRes, commentRowsRes, myReactionRowsRes] = await Promise.all([
         pool.query(
           `SELECT post_id, reaction_type, COUNT(*)::int AS cnt
            FROM feed_reactions
@@ -2348,19 +3228,13 @@ app.get("/feed", async (req, res) => {
            GROUP BY post_id`,
           [postIds]
         ),
-      ];
-      if (callerUserId) {
-        queries.push(
-          pool.query(
-            `SELECT post_id, reaction_type
-             FROM feed_reactions
-             WHERE post_id = ANY($1::uuid[]) AND LOWER(user_id) = LOWER($2)`,
-            [postIds, callerUserId]
-          )
-        );
-      }
-
-      const [reactionRowsRes, commentRowsRes, myReactionRowsRes] = await Promise.all(queries);
+        pool.query(
+          `SELECT post_id, reaction_type
+           FROM feed_reactions
+           WHERE post_id = ANY($1::uuid[]) AND LOWER(user_id) = LOWER($2)`,
+          [postIds, callerUserId]
+        ),
+      ]);
 
       for (const r of reactionRowsRes.rows) {
         let counts = reactionsByPost.get(r.post_id);
@@ -2377,10 +3251,8 @@ app.get("/feed", async (req, res) => {
         commentCountByPost.set(r.post_id, Number(r.cnt || 0));
       }
 
-      if (myReactionRowsRes) {
-        for (const r of myReactionRowsRes.rows) {
-          myReactionByPost.set(r.post_id, r.reaction_type || null);
-        }
+      for (const r of myReactionRowsRes.rows) {
+        myReactionByPost.set(r.post_id, r.reaction_type || null);
       }
     }
 
@@ -2409,16 +3281,13 @@ app.get("/feed", async (req, res) => {
   }
 });
 
-// POST /feed — create a global feed post with caption and optional R2 media_url + media_type
-app.post("/feed", async (req, res) => {
+// POST /feed — create a global feed post (auth required) with caption and optional R2 media_url + media_type
+app.post("/feed", requireFeedAuth, async (req, res) => {
   try {
-    const authorId = extractFeedUserId(req.body, null, req.headers);
-    const authorName = extractFeedAuthorName(req.body, req.headers, authorId);
+    const authorId = req.feedUser.id;
+    const authorName = req.feedUser.display_name || req.feedUser.handle;
     const caption = String(req.body?.caption ?? "").trim();
 
-    if (!authorId || !authorName) {
-      return res.status(400).json({ error: "Valid author_id and author_name are required." });
-    }
     if (caption.length > MAX_FEED_CAPTION_LENGTH) {
       return res
         .status(400)
@@ -2451,7 +3320,16 @@ app.post("/feed", async (req, res) => {
       [id, authorId, authorName, caption, mediaUrl, mediaType]
     );
 
-    const post = serializeFeedPost(inserted.rows[0], emptyFeedReactionCounts(), null, 0);
+    const post = serializeFeedPost(
+      {
+        ...inserted.rows[0],
+        author_handle: req.feedUser.handle,
+        author_avatar_url: req.feedUser.avatar_url || null,
+      },
+      emptyFeedReactionCounts(),
+      null,
+      0
+    );
     io.emit("feed_post_created", { post });
     return res.status(201).json({ ok: true, post });
   } catch (err) {
@@ -2460,22 +3338,19 @@ app.post("/feed", async (req, res) => {
   }
 });
 
-// POST /feed/:id/react — toggle off if same, switch if different, return updated counts + myReaction
-app.post("/feed/:id/react", async (req, res) => {
+// POST /feed/:id/react — auth required; toggle off if same, switch if different, return updated counts + myReaction
+app.post("/feed/:id/react", requireFeedAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!UUID_RE.test(id)) {
       return res.status(400).json({ error: "Invalid post id." });
     }
 
-    const userId = extractFeedUserId(req.body, null, req.headers);
+    const userId = req.feedUser.id;
     const reactionType = String(req.body?.reaction_type ?? req.body?.reactionType ?? "")
       .trim()
       .toLowerCase();
 
-    if (!userId) {
-      return res.status(400).json({ error: "Valid user_id is required." });
-    }
     if (!VALID_FEED_REACTIONS.has(reactionType)) {
       return res.status(400).json({
         error: "Invalid reaction_type.",
@@ -2559,8 +3434,8 @@ app.post("/feed/:id/react", async (req, res) => {
   }
 });
 
-// GET /feed/:id/comments — list preset comments for a feed post
-app.get("/feed/:id/comments", async (req, res) => {
+// GET /feed/:id/comments — list preset comments for a feed post (auth required)
+app.get("/feed/:id/comments", requireFeedAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!UUID_RE.test(id)) {
@@ -2583,10 +3458,12 @@ app.get("/feed/:id/comments", async (req, res) => {
 
     const [commentsRes, countRes] = await Promise.all([
       pool.query(
-        `SELECT id, post_id, author_id, author_name, comment_key, created_at
-         FROM feed_comments
-         WHERE post_id = $1
-         ORDER BY created_at ASC, id ASC
+        `SELECT c.id, c.post_id, c.author_id, c.author_name, c.comment_key, c.created_at,
+                u.handle AS author_handle, u.avatar_url AS author_avatar_url
+         FROM feed_comments c
+         LEFT JOIN feed_users u ON u.id::text = c.author_id
+         WHERE c.post_id = $1
+         ORDER BY c.created_at ASC, c.id ASC
          LIMIT $2 OFFSET $3`,
         [id, limit, offset]
       ),
@@ -2616,8 +3493,8 @@ app.get("/feed/:id/comments", async (req, res) => {
   }
 });
 
-// POST /feed/:id/comments — strictly preset comment_key only (reject unknown keys with 400)
-app.post("/feed/:id/comments", async (req, res) => {
+// POST /feed/:id/comments — auth required; strictly preset comment_key only (reject unknown keys with 400)
+app.post("/feed/:id/comments", requireFeedAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!UUID_RE.test(id)) {
@@ -2634,11 +3511,8 @@ app.post("/feed/:id/comments", async (req, res) => {
       });
     }
 
-    const authorId = extractFeedUserId(req.body, null, req.headers);
-    const authorName = extractFeedAuthorName(req.body, req.headers, authorId);
-    if (!authorId || !authorName) {
-      return res.status(400).json({ error: "Valid author_id and author_name are required." });
-    }
+    const authorId = req.feedUser.id;
+    const authorName = req.feedUser.display_name || req.feedUser.handle;
 
     const postCheck = await pool.query(`SELECT id FROM feed_posts WHERE id = $1`, [id]);
     if (postCheck.rows.length === 0) {
@@ -2657,7 +3531,11 @@ app.post("/feed/:id/comments", async (req, res) => {
       [id]
     );
 
-    const comment = serializeFeedComment(inserted.rows[0]);
+    const comment = serializeFeedComment({
+      ...inserted.rows[0],
+      author_handle: req.feedUser.handle,
+      author_avatar_url: req.feedUser.avatar_url || null,
+    });
     const commentCount = Number(countRes.rows[0]?.cnt || 0);
 
     io.emit("feed_comment_added", {
@@ -2682,8 +3560,8 @@ app.post("/feed/:id/comments", async (req, res) => {
   }
 });
 
-// POST /feed/:id/report — increment report_count for moderation review
-app.post("/feed/:id/report", async (req, res) => {
+// POST /feed/:id/report — auth required; increment report_count for moderation review
+app.post("/feed/:id/report", requireFeedAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!UUID_RE.test(id)) {
@@ -2715,17 +3593,12 @@ app.post("/feed/:id/report", async (req, res) => {
   }
 });
 
-// DELETE /feed/:id — author only (returns 403 otherwise)
-app.delete("/feed/:id", async (req, res) => {
+// DELETE /feed/:id — auth required; author only (returns 403 otherwise)
+app.delete("/feed/:id", requireFeedAuth, async (req, res) => {
   try {
     const { id } = req.params;
     if (!UUID_RE.test(id)) {
       return res.status(400).json({ error: "Invalid post id." });
-    }
-
-    const callerId = extractFeedUserId(req.body, req.query, req.headers);
-    if (!callerId) {
-      return res.status(400).json({ error: "Valid user_id / author_id is required." });
     }
 
     const existing = await pool.query(
@@ -2736,8 +3609,11 @@ app.delete("/feed/:id", async (req, res) => {
       return res.status(404).json({ error: "Post not found." });
     }
 
-    const postAuthorId = String(existing.rows[0].author_id || "").trim();
-    if (postAuthorId.toLowerCase() !== callerId.toLowerCase()) {
+    const postAuthorId = String(existing.rows[0].author_id || "").trim().toLowerCase();
+    const isAuthor =
+      postAuthorId === String(req.feedUser.id || "").toLowerCase() ||
+      postAuthorId === String(req.feedUser.handle || "").toLowerCase();
+    if (!isAuthor) {
       return res.status(403).json({ error: "Only the post author can delete this post." });
     }
 
@@ -2820,6 +3696,8 @@ async function executeAddGroupMember(
     [room.id, JSON.stringify(nextMembers), JSON.stringify(nextBanned)]
   );
   const updatedRoom = updatedRes.rows[0];
+  // Re-invited/unbanned member: restore user_rooms status to 'active' if previously marked 'removed'
+  await setUserRoomsStatusForMember(updatedRoom.code_hash, resolvedId, resolvedName, "active");
   const meta = serializeGroupMeta(updatedRoom, callerAdminId, callerSender);
   const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
 
@@ -2901,6 +3779,8 @@ async function executeRemoveGroupMember(
     [room.id, JSON.stringify(nextMembers), JSON.stringify(nextBanned)]
   );
   const updatedRoom = updatedRes.rows[0];
+  // Mark removed member as 'removed' in user_rooms so they cannot rejoin with the old code unless re-invited
+  await setUserRoomsStatusForMember(updatedRoom.code_hash, resolvedId, resolvedName, "removed");
   const meta = serializeGroupMeta(updatedRoom, callerAdminId, callerSender);
   const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
 
@@ -2909,10 +3789,19 @@ async function executeRemoveGroupMember(
   for (const s of roomSockets) {
     const sUserId = String(s.data.userId || "").toLowerCase();
     const sSender = String(s.data.sender || "").toLowerCase();
+    const sFeedUserId = String(s.data.feedUserId || "").toLowerCase();
     const isTarget =
-      (resolvedId && (sUserId === resolvedId.toLowerCase() || sSender === resolvedId.toLowerCase())) ||
+      (resolvedId && (sUserId === resolvedId.toLowerCase() || sSender === resolvedId.toLowerCase() || sFeedUserId === resolvedId.toLowerCase())) ||
       (resolvedName && (sSender === resolvedName.toLowerCase() || sUserId === resolvedName.toLowerCase()));
     if (isTarget) {
+      if (s.data.feedUserId && updatedRoom.code_hash) {
+        await setUserRoomsStatusForMember(
+          updatedRoom.code_hash,
+          s.data.feedUserId,
+          "",
+          "removed"
+        );
+      }
       s.leave(room.id);
       removeSocketPresence(room.id, s.id);
       s.data.roomId = null;
@@ -2972,6 +3861,9 @@ async function executeDeleteGroup(room, callerAdminId, callerSender = "") {
 
     // Permanently delete the group row (cascades messages, notes/pins, and stickers atomically)
     await client.query(`DELETE FROM rooms WHERE id = $1`, [room.id]);
+    if (room.code_hash) {
+      await client.query(`DELETE FROM user_rooms WHERE LOWER(room_code) = LOWER($1)`, [room.code_hash]);
+    }
     await client.query("COMMIT");
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -3023,6 +3915,7 @@ async function executeLeaveGroup(room, userId, sender, activeSocket) {
     [room.id, JSON.stringify(nextMembers)]
   );
   const updatedRoom = updatedRes.rows[0];
+  await setUserRoomsStatusForMember(updatedRoom.code_hash, cleanId, cleanName, "left");
   const meta = serializeGroupMeta(updatedRoom, cleanId, cleanName);
   const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
 
@@ -3088,6 +3981,14 @@ io.on("connection", (socket) => {
       }
 
       const room = created.room;
+      const sockToken = extractAuthTokenFromSocket(socket, payload);
+      if (sockToken) {
+        const authUser = await resolveFeedUserByToken(sockToken).catch(() => null);
+        if (authUser) {
+          socket.data.feedUserId = authUser.id;
+          await linkUserToRoom(authUser.id, room.code_hash).catch(() => {});
+        }
+      }
       if (typeof ack === "function") {
         ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room) });
       }
@@ -3154,6 +4055,14 @@ io.on("connection", (socket) => {
         throw insertErr;
       }
       const room = inserted.rows[0];
+      const sockToken = extractAuthTokenFromSocket(socket, payload);
+      if (sockToken) {
+        const authUser = await resolveFeedUserByToken(sockToken).catch(() => null);
+        if (authUser) {
+          socket.data.feedUserId = authUser.id;
+          await linkUserToRoom(authUser.id, room.code_hash).catch(() => {});
+        }
+      }
       if (typeof ack === "function") {
         ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room, creatorId, creatorName) });
       }
@@ -3192,6 +4101,32 @@ io.on("connection", (socket) => {
           ack({ error: "You have been removed from this group.", code: "BANNED" });
         }
         return;
+      }
+
+      // Auto-link room in user_rooms when socket carries a Feed profile auth token
+      const sockToken = extractAuthTokenFromSocket(socket, payload);
+      if (sockToken) {
+        const authUser = await resolveFeedUserByToken(sockToken).catch(() => null);
+        if (authUser) {
+          socket.data.feedUserId = authUser.id;
+          if (
+            room.is_group &&
+            (isMemberBanned(room, authUser.id, authUser.handle) ||
+              isMemberBanned(room, authUser.id, authUser.display_name))
+          ) {
+            if (typeof ack === "function") {
+              ack({ error: "You have been removed from this group.", code: "BANNED", status: 403 });
+            }
+            return;
+          }
+          const link = await linkUserToRoom(authUser.id, room.code_hash);
+          if (link.blocked) {
+            if (typeof ack === "function") {
+              ack({ error: "You have been removed from this group.", code: "BANNED", status: 403 });
+            }
+            return;
+          }
+        }
       }
 
       // Leave previous room cleanly if switching rooms (e.g., after Change Secret Code)
