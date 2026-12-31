@@ -26,7 +26,7 @@ const MEDIA_KEY_RE =
 const SENDER_RE = /^[\p{L}\p{N}_ .-]{1,48}$/u;
 const MEMBER_ID_RE = /^[a-zA-Z0-9_.:@ -]{1,80}$/;
 const ROOM_SELECT_COLS =
-  "id, code_hash, created_at, receipts, moods, nicknames, last_seen, is_group, group_name, creator_id, members, banned_members";
+  "id, code_hash, created_at, receipts, moods, nicknames, last_seen, is_group, group_name, creator_id, admin_id, members, banned_members";
 const VALID_TYPES = new Set([
   "text",
   "image",
@@ -79,6 +79,7 @@ async function initDb() {
       is_group BOOLEAN NOT NULL DEFAULT FALSE,
       group_name TEXT,
       creator_id TEXT,
+      admin_id TEXT,
       members JSONB NOT NULL DEFAULT '[]'::jsonb,
       banned_members JSONB NOT NULL DEFAULT '[]'::jsonb
     );
@@ -89,8 +90,16 @@ async function initDb() {
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_group BOOLEAN NOT NULL DEFAULT FALSE;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS group_name TEXT;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS creator_id TEXT;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS admin_id TEXT;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS members JSONB NOT NULL DEFAULT '[]'::jsonb;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS banned_members JSONB NOT NULL DEFAULT '[]'::jsonb;`);
+
+  // Safe backfill: preserve existing group creators as admin_id without touching 1-on-1 rooms
+  await pool.query(`
+    UPDATE rooms
+    SET admin_id = creator_id
+    WHERE is_group = TRUE AND admin_id IS NULL AND creator_id IS NOT NULL;
+  `);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS messages (
@@ -574,20 +583,56 @@ function isMemberBanned(room, userId, sender) {
   });
 }
 
-function serializeGroupMeta(room) {
+function resolveRoomAdminId(room) {
+  if (!room || !room.is_group) return null;
+  const explicit = normalizeMemberId(room.admin_id || room.creator_id || "");
+  if (explicit) return explicit;
+  const members = parseMembersList(room.members);
+  if (members.length === 0) return null;
+  // Safe fallback for legacy group rooms without an admin set: earliest/first member
+  const ordered = [...members].sort((a, b) => (a.joined_at || 0) - (b.joined_at || 0));
+  return ordered[0]?.id || ordered[0]?.name || null;
+}
+
+function isRoomAdmin(room, callerUserId, callerSender = "") {
+  if (!room || !room.is_group) return false;
+  const adminId = resolveRoomAdminId(room);
+  if (!adminId) return false;
+  const adminNorm = adminId.toLowerCase();
+  const cleanId = normalizeMemberId(callerUserId || "").toLowerCase();
+  const cleanSender = normalizeSender(callerSender || "").toLowerCase();
+  return Boolean(
+    (cleanId && cleanId === adminNorm) ||
+      (cleanSender && cleanSender === adminNorm)
+  );
+}
+
+function serializeGroupMeta(room, callerUserId = "", callerSender = "", includeCallerRole = true) {
   const members = parseMembersList(room.members);
   const bannedMembers = parseBannedList(room.banned_members);
-  return {
+  const adminId = resolveRoomAdminId(room);
+  const createdBy = room.creator_id || adminId || null;
+  const meta = {
     is_group: Boolean(room.is_group),
     isGroup: Boolean(room.is_group),
     group_name: room.group_name || null,
     groupName: room.group_name || null,
-    creator_id: room.creator_id || null,
-    creatorId: room.creator_id || null,
+    creator_id: createdBy,
+    creatorId: createdBy,
+    created_by: createdBy,
+    createdBy,
+    admin_id: adminId,
+    adminId,
     members,
     banned_members: bannedMembers,
     bannedMembers,
   };
+  if (includeCallerRole) {
+    const isAdmin = isRoomAdmin(room, callerUserId, callerSender);
+    meta.is_admin = isAdmin;
+    meta.isAdmin = isAdmin;
+  }
+  return meta;
 }
 
 function upsertGroupMember(room, userId, sender) {
@@ -1098,7 +1143,7 @@ app.post("/api/rooms/open", async (req, res) => {
         online: presence.online,
         online_members: presence.online_members,
         online_count: presence.online_count,
-        ...serializeGroupMeta(room),
+        ...serializeGroupMeta(room, callerUserId, callerSender),
       },
       messages: msgRes.rows.map(serializeMessage),
       notes: noteRes.rows.map(serializeNote),
@@ -1110,12 +1155,20 @@ app.post("/api/rooms/open", async (req, res) => {
   }
 });
 
-// Create a new Group Room with creator permissions (never touches existing rooms)
+// Create a new Group Room with creator/admin permissions (never touches existing rooms)
 app.post("/api/groups/create", async (req, res) => {
   try {
     const codeHash = extractRoomKey(req.body, req.headers);
     const groupName = normalizeGroupName(req.body?.groupName || req.body?.group_name || "");
-    const rawCreatorId = req.body?.creatorId || req.body?.creator_id || req.body?.userId || req.body?.sender || "";
+    const rawCreatorId =
+      req.body?.adminId ||
+      req.body?.admin_id ||
+      req.body?.creatorId ||
+      req.body?.creator_id ||
+      req.body?.userId ||
+      req.headers["x-user-id"] ||
+      req.body?.sender ||
+      "";
     const creatorId = normalizeMemberId(rawCreatorId);
     const creatorName = normalizeSender(req.body?.sender || req.body?.creatorName || req.body?.memberName || creatorId);
 
@@ -1140,8 +1193,8 @@ app.post("/api/groups/create", async (req, res) => {
     const newId = crypto.randomUUID();
     const initialMembers = [{ id: creatorId, name: creatorName, joined_at: Date.now() }];
     const inserted = await pool.query(
-      `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, members, banned_members)
-       VALUES ($1, $2, TRUE, $3, $4, $5, '[]'::jsonb)
+      `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, admin_id, members, banned_members)
+       VALUES ($1, $2, TRUE, $3, $4, $4, $5, '[]'::jsonb)
        RETURNING ${ROOM_SELECT_COLS}`,
       [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
     );
@@ -1150,7 +1203,7 @@ app.post("/api/groups/create", async (req, res) => {
       ok: true,
       room: {
         id: room.id,
-        ...serializeGroupMeta(room),
+        ...serializeGroupMeta(room, creatorId, creatorName),
       },
     });
   } catch (err) {
@@ -1159,15 +1212,147 @@ app.post("/api/groups/create", async (req, res) => {
   }
 });
 
-// Creator-only: Remove & ban a member from a group (REST endpoint mirroring Socket.IO remove_member)
+// Batch metadata & admin-role lookup strictly for codeHashes already known to the client
+app.post("/api/rooms/list", async (req, res) => {
+  try {
+    const rawList = Array.isArray(req.body?.codeHashes)
+      ? req.body.codeHashes
+      : Array.isArray(req.body?.roomIds)
+        ? req.body.roomIds
+        : [];
+    const uniqueHashes = [...new Set(
+      rawList
+        .map((v) => String(v || "").trim().toLowerCase())
+        .filter((h) => isValidHash(h))
+    )].slice(0, 50);
+
+    const callerUserId = normalizeMemberId(
+      req.body?.userId || req.body?.adminId || req.body?.memberId || req.headers["x-user-id"] || ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || req.body?.memberName || "");
+
+    if (uniqueHashes.length === 0) {
+      return res.json({ ok: true, rooms: [] });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE code_hash = ANY($1::text[])`,
+      [uniqueHashes]
+    );
+
+    const rooms = [];
+    for (const room of rows) {
+      if (room.is_group && isMemberBanned(room, callerUserId, callerSender)) {
+        continue;
+      }
+      const presence = getPresenceSnapshot(room.id);
+      rooms.push({
+        id: room.id,
+        code_hash: room.code_hash,
+        codeHash: room.code_hash,
+        online: presence.online,
+        online_members: presence.online_members,
+        online_count: presence.online_count,
+        ...serializeGroupMeta(room, callerUserId, callerSender),
+      });
+    }
+
+    return res.json({ ok: true, rooms });
+  } catch (err) {
+    console.error("POST /api/rooms/list error:", err);
+    return res.status(500).json({ error: "Unable to list rooms." });
+  }
+});
+
+// Group room metadata & admin status lookup (lightweight, no message history)
+app.post("/api/groups/info", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const callerUserId = normalizeMemberId(
+      req.body?.userId || req.body?.adminId || req.body?.memberId || req.headers["x-user-id"] || ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || req.body?.memberName || "");
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid room hash." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+    if (isMemberBanned(room, callerUserId, callerSender)) {
+      return res.status(403).json({ error: "You have been removed from this group.", code: "BANNED" });
+    }
+    const presence = getPresenceSnapshot(room.id);
+    return res.json({
+      ok: true,
+      room: {
+        id: room.id,
+        online: presence.online,
+        online_members: presence.online_members,
+        online_count: presence.online_count,
+        ...serializeGroupMeta(room, callerUserId, callerSender),
+      },
+    });
+  } catch (err) {
+    console.error("POST /api/groups/info error:", err);
+    return res.status(500).json({ error: "Unable to fetch group info." });
+  }
+});
+
+// Admin-only: Add a member to a group (REST endpoint mirroring Socket.IO add_member)
+app.post("/api/groups/add-member", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const callerAdminId = normalizeMemberId(
+      req.body?.adminId ||
+        req.body?.admin_id ||
+        req.body?.creatorId ||
+        req.body?.creator_id ||
+        req.body?.userId ||
+        req.headers["x-user-id"] ||
+        ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || "");
+    const targetId = normalizeMemberId(req.body?.targetId || req.body?.targetUserId || req.body?.memberId || "");
+    const targetName = normalizeSender(req.body?.targetName || req.body?.memberName || req.body?.name || "");
+
+    if (!isValidHash(codeHash) || (!callerAdminId && !callerSender) || (!targetId && !targetName)) {
+      return res.status(400).json({ error: "Invalid add member request." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+
+    const result = await executeAddGroupMember(room, callerAdminId, callerSender, targetId, targetName);
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    return res.json({ ok: true, ...result.meta });
+  } catch (err) {
+    console.error("POST /api/groups/add-member error:", err);
+    return res.status(500).json({ error: "Unable to add member." });
+  }
+});
+
+// Admin-only: Remove & ban a member from a group (REST endpoint mirroring Socket.IO remove_member)
 app.post("/api/groups/remove-member", async (req, res) => {
   try {
     const codeHash = extractRoomKey(req.body, req.headers);
-    const creatorId = normalizeMemberId(req.body?.creatorId || req.body?.creator_id || req.body?.userId || "");
+    const callerAdminId = normalizeMemberId(
+      req.body?.adminId ||
+        req.body?.admin_id ||
+        req.body?.creatorId ||
+        req.body?.creator_id ||
+        req.body?.userId ||
+        req.headers["x-user-id"] ||
+        ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || "");
     const targetId = normalizeMemberId(req.body?.targetId || req.body?.targetUserId || req.body?.memberId || "");
     const targetName = normalizeSender(req.body?.targetName || req.body?.memberName || req.body?.targetMember || "");
 
-    if (!isValidHash(codeHash) || !creatorId || (!targetId && !targetName)) {
+    if (!isValidHash(codeHash) || (!callerAdminId && !callerSender) || (!targetId && !targetName)) {
       return res.status(400).json({ error: "Invalid remove member request." });
     }
     const room = await findRoomByHash(codeHash);
@@ -1175,7 +1360,7 @@ app.post("/api/groups/remove-member", async (req, res) => {
       return res.status(404).json({ error: "Group not found." });
     }
 
-    const result = await executeRemoveGroupMember(room, creatorId, targetId, targetName);
+    const result = await executeRemoveGroupMember(room, callerAdminId, callerSender, targetId, targetName);
     if (result.error) {
       return res.status(result.status || 400).json({ error: result.error });
     }
@@ -1186,12 +1371,21 @@ app.post("/api/groups/remove-member", async (req, res) => {
   }
 });
 
-// Creator-only: Permanently delete a group and disconnect everyone (REST endpoint mirroring delete_group)
-app.post("/api/groups/delete", async (req, res) => {
+// Admin-only: Permanently delete a group and disconnect everyone (REST endpoint mirroring delete_group)
+async function handleDeleteGroupRequest(req, res) {
   try {
     const codeHash = extractRoomKey(req.body, req.headers);
-    const creatorId = normalizeMemberId(req.body?.creatorId || req.body?.creator_id || req.body?.userId || "");
-    if (!isValidHash(codeHash) || !creatorId) {
+    const callerAdminId = normalizeMemberId(
+      req.body?.adminId ||
+        req.body?.admin_id ||
+        req.body?.creatorId ||
+        req.body?.creator_id ||
+        req.body?.userId ||
+        req.headers["x-user-id"] ||
+        ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || "");
+    if (!isValidHash(codeHash) || (!callerAdminId && !callerSender)) {
       return res.status(400).json({ error: "Invalid delete group request." });
     }
     const room = await findRoomByHash(codeHash);
@@ -1199,16 +1393,19 @@ app.post("/api/groups/delete", async (req, res) => {
       return res.status(404).json({ error: "Group not found." });
     }
 
-    const result = await executeDeleteGroup(room, creatorId);
+    const result = await executeDeleteGroup(room, callerAdminId, callerSender);
     if (result.error) {
       return res.status(result.status || 400).json({ error: result.error });
     }
     return res.json({ ok: true });
   } catch (err) {
-    console.error("POST /api/groups/delete error:", err);
+    console.error("DELETE group error:", err);
     return res.status(500).json({ error: "Unable to delete group." });
   }
-});
+}
+
+app.post("/api/groups/delete", handleDeleteGroupRequest);
+app.delete("/api/groups", handleDeleteGroupRequest);
 
 // Member exit: Leave a group cleanly (REST endpoint mirroring leave_group)
 app.post("/api/groups/leave", async (req, res) => {
@@ -1721,13 +1918,84 @@ app.use((_req, res) => {
   return res.status(404).json({ error: "Not found." });
 });
 
-// ---------- Group Management Helpers (Creator Controls & Member Exit) ----------
-async function executeRemoveGroupMember(room, callerCreatorId, rawTargetId, rawTargetName) {
+// ---------- Group Management Helpers (Admin Controls & Member Exit) ----------
+async function executeAddGroupMember(
+  room,
+  callerAdminId,
+  callerSender,
+  rawTargetId,
+  rawTargetName
+) {
   if (!room || !room.is_group) {
     return { status: 404, error: "Group not found." };
   }
-  if (!room.creator_id || callerCreatorId !== room.creator_id) {
-    return { status: 403, error: "Only the group creator can remove members." };
+  if (!isRoomAdmin(room, callerAdminId, callerSender)) {
+    return { status: 403, error: "Only the group admin can add members." };
+  }
+
+  const cleanTargetId = normalizeMemberId(rawTargetId || "");
+  const cleanTargetName = normalizeSender(rawTargetName || "");
+  const resolvedName = cleanTargetName || cleanTargetId;
+  const resolvedId = cleanTargetId || cleanTargetName;
+
+  if (!resolvedId && !resolvedName) {
+    return { status: 400, error: "Target member not specified." };
+  }
+
+  const members = parseMembersList(room.members);
+  const banned = parseBannedList(room.banned_members);
+
+  const alreadyMember = members.some(
+    (m) =>
+      m.id.toLowerCase() === resolvedId.toLowerCase() ||
+      m.name.toLowerCase() === resolvedName.toLowerCase()
+  );
+  const nextMembers = alreadyMember
+    ? members
+    : [...members, { id: resolvedId, name: resolvedName, joined_at: Date.now() }];
+
+  // Unban if the admin is explicitly re-adding a previously removed member
+  const nextBanned = banned.filter(
+    (b) =>
+      b.id.toLowerCase() !== resolvedId.toLowerCase() &&
+      b.name.toLowerCase() !== resolvedName.toLowerCase()
+  );
+
+  const updatedRes = await pool.query(
+    `UPDATE rooms SET members = $2, banned_members = $3 WHERE id = $1 RETURNING ${ROOM_SELECT_COLS}`,
+    [room.id, JSON.stringify(nextMembers), JSON.stringify(nextBanned)]
+  );
+  const updatedRoom = updatedRes.rows[0];
+  const meta = serializeGroupMeta(updatedRoom, callerAdminId, callerSender);
+  const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
+
+  io.to(room.id).emit("group_member_added", {
+    room_id: room.id,
+    memberId: resolvedId,
+    memberName: resolvedName,
+    ...broadcastMeta,
+  });
+  io.to(room.id).emit("group_updated", {
+    room_id: room.id,
+    ...broadcastMeta,
+  });
+
+  return { ok: true, meta };
+}
+
+async function executeRemoveGroupMember(
+  room,
+  callerAdminId,
+  callerSender,
+  rawTargetId,
+  rawTargetName
+) {
+  if (!room || !room.is_group) {
+    return { status: 404, error: "Group not found." };
+  }
+  const adminId = resolveRoomAdminId(room);
+  if (!adminId || !isRoomAdmin(room, callerAdminId, callerSender)) {
+    return { status: 403, error: "Only the group admin can remove members." };
   }
 
   const members = parseMembersList(room.members);
@@ -1750,8 +2018,13 @@ async function executeRemoveGroupMember(room, callerCreatorId, rawTargetId, rawT
   if (!resolvedId && !resolvedName) {
     return { status: 400, error: "Target member not specified." };
   }
-  if (resolvedId.toLowerCase() === room.creator_id.toLowerCase()) {
-    return { status: 400, error: "The group creator cannot remove themselves." };
+  if (
+    resolvedId.toLowerCase() === adminId.toLowerCase() ||
+    resolvedName.toLowerCase() === adminId.toLowerCase() ||
+    (callerAdminId && resolvedId.toLowerCase() === callerAdminId.toLowerCase()) ||
+    (callerSender && resolvedName.toLowerCase() === callerSender.toLowerCase())
+  ) {
+    return { status: 400, error: "The group admin cannot remove themselves." };
   }
 
   const nextMembers = members.filter(
@@ -1774,7 +2047,8 @@ async function executeRemoveGroupMember(room, callerCreatorId, rawTargetId, rawT
     [room.id, JSON.stringify(nextMembers), JSON.stringify(nextBanned)]
   );
   const updatedRoom = updatedRes.rows[0];
-  const meta = serializeGroupMeta(updatedRoom);
+  const meta = serializeGroupMeta(updatedRoom, callerAdminId, callerSender);
+  const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
 
   // Evict & disconnect all active sockets for the removed member in this room
   const roomSockets = await io.in(room.id).fetchSockets();
@@ -1791,7 +2065,7 @@ async function executeRemoveGroupMember(room, callerCreatorId, rawTargetId, rawT
       s.emit("group_removed", {
         room_id: room.id,
         groupName: updatedRoom.group_name,
-        reason: "You have been removed from this group by the creator.",
+        reason: "You have been removed from this group by the admin.",
       });
       setTimeout(() => {
         try {
@@ -1806,41 +2080,53 @@ async function executeRemoveGroupMember(room, callerCreatorId, rawTargetId, rawT
     room_id: room.id,
     memberId: resolvedId,
     memberName: resolvedName,
-    ...meta,
+    ...broadcastMeta,
   });
   io.to(room.id).emit("group_updated", {
     room_id: room.id,
-    ...meta,
+    ...broadcastMeta,
   });
   io.to(room.id).emit("presence_update", presence);
 
   return { ok: true, meta };
 }
 
-async function executeDeleteGroup(room, callerCreatorId) {
+async function executeDeleteGroup(room, callerAdminId, callerSender = "") {
   if (!room || !room.is_group) {
     return { status: 404, error: "Group not found." };
   }
-  if (!room.creator_id || callerCreatorId !== room.creator_id) {
-    return { status: 403, error: "Only the group creator can delete this group." };
+  if (!isRoomAdmin(room, callerAdminId, callerSender)) {
+    return { status: 403, error: "Only the group admin can delete this group." };
   }
 
-  const [msgMedia, stickerMedia] = await Promise.all([
-    pool.query(
+  const client = await pool.connect();
+  let mediaKeys = [];
+  try {
+    await client.query("BEGIN");
+    const msgMedia = await client.query(
       `SELECT media_key FROM messages WHERE room_id = $1 AND media_key IS NOT NULL`,
       [room.id]
-    ),
-    pool.query(
+    );
+    const stickerMedia = await client.query(
       `SELECT media_key FROM stickers WHERE room_id = $1 AND media_key IS NOT NULL`,
       [room.id]
-    ),
-  ]);
+    );
+    mediaKeys = [
+      ...msgMedia.rows.map((r) => r.media_key),
+      ...stickerMedia.rows.map((r) => r.media_key),
+    ];
 
-  // Permanently delete the group row (cascades messages, notes/pins, and stickers)
-  await pool.query(`DELETE FROM rooms WHERE id = $1`, [room.id]);
+    // Permanently delete the group row (cascades messages, notes/pins, and stickers atomically)
+    await client.query(`DELETE FROM rooms WHERE id = $1`, [room.id]);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 
-  for (const r of msgMedia.rows) deleteR2ObjectSafe(r.media_key);
-  for (const r of stickerMedia.rows) deleteR2ObjectSafe(r.media_key);
+  for (const key of mediaKeys) deleteR2ObjectSafe(key);
 
   // Notify and disconnect all connected members in this group
   const roomSockets = await io.in(room.id).fetchSockets();
@@ -1851,7 +2137,7 @@ async function executeDeleteGroup(room, callerCreatorId) {
     s.emit("group_deleted", {
       room_id: room.id,
       groupName: room.group_name,
-      reason: "This group was permanently deleted by the creator.",
+      reason: "This group was permanently deleted by the admin.",
     });
     setTimeout(() => {
       try {
@@ -1883,7 +2169,8 @@ async function executeLeaveGroup(room, userId, sender, activeSocket) {
     [room.id, JSON.stringify(nextMembers)]
   );
   const updatedRoom = updatedRes.rows[0];
-  const meta = serializeGroupMeta(updatedRoom);
+  const meta = serializeGroupMeta(updatedRoom, cleanId, cleanName);
+  const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
 
   if (activeSocket) {
     activeSocket.leave(room.id);
@@ -1908,11 +2195,11 @@ async function executeLeaveGroup(room, userId, sender, activeSocket) {
     room_id: room.id,
     memberId: cleanId,
     memberName: cleanName,
-    ...meta,
+    ...broadcastMeta,
   });
   io.to(room.id).emit("group_updated", {
     room_id: room.id,
-    ...meta,
+    ...broadcastMeta,
   });
   io.to(room.id).emit("presence_update", presence);
 
@@ -1931,7 +2218,13 @@ io.on("connection", (socket) => {
       const codeHash = extractRoomKey(payload, null);
       const groupName = normalizeGroupName(payload?.groupName || payload?.group_name || "");
       const creatorId = normalizeMemberId(
-        payload?.creatorId || payload?.creator_id || payload?.userId || payload?.sender || ""
+        payload?.adminId ||
+          payload?.admin_id ||
+          payload?.creatorId ||
+          payload?.creator_id ||
+          payload?.userId ||
+          payload?.sender ||
+          ""
       );
       const creatorName = normalizeSender(
         payload?.sender || payload?.creatorName || payload?.memberName || creatorId
@@ -1952,14 +2245,14 @@ io.on("connection", (socket) => {
       const newId = crypto.randomUUID();
       const initialMembers = [{ id: creatorId, name: creatorName, joined_at: Date.now() }];
       const inserted = await pool.query(
-        `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, members, banned_members)
-         VALUES ($1, $2, TRUE, $3, $4, $5, '[]'::jsonb)
+        `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, admin_id, members, banned_members)
+         VALUES ($1, $2, TRUE, $3, $4, $4, $5, '[]'::jsonb)
          RETURNING ${ROOM_SELECT_COLS}`,
         [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
       );
       const room = inserted.rows[0];
       if (typeof ack === "function") {
-        ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room) });
+        ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room, creatorId, creatorName) });
       }
     } catch (err) {
       console.error("create_group error:", err);
@@ -2049,7 +2342,7 @@ io.on("connection", (socket) => {
       if (groupMembersChanged) {
         io.to(room.id).emit("group_updated", {
           room_id: room.id,
-          ...serializeGroupMeta(room),
+          ...serializeGroupMeta(room, "", "", false),
         });
       }
 
@@ -2058,7 +2351,7 @@ io.on("connection", (socket) => {
           ok: true,
           room_id: room.id,
           ...presencePayload,
-          ...serializeGroupMeta(room),
+          ...serializeGroupMeta(room, userId, sender),
         });
       }
     } catch (err) {
@@ -2067,27 +2360,55 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("add_member", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const callerAdminId = normalizeMemberId(socket.data.userId || "");
+      const callerSender = normalizeSender(socket.data.sender || "");
+      const targetId = normalizeMemberId(
+        payload?.targetId || payload?.targetUserId || payload?.memberId || ""
+      );
+      const targetName = normalizeSender(
+        payload?.targetName || payload?.memberName || payload?.name || ""
+      );
+      if (!roomId || (!callerAdminId && !callerSender) || (!targetId && !targetName)) {
+        if (typeof ack === "function") ack({ error: "Invalid add_member request.", status: 400 });
+        return;
+      }
+
+      const room = await findRoomById(roomId);
+      const result = await executeAddGroupMember(room, callerAdminId, callerSender, targetId, targetName);
+      if (result.error) {
+        if (typeof ack === "function") ack({ error: result.error, status: result.status || 400 });
+        return;
+      }
+      if (typeof ack === "function") ack({ ok: true, ...result.meta });
+    } catch (err) {
+      console.error("add_member error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to add member." });
+    }
+  });
+
   socket.on("remove_member", async (payload, ack) => {
     try {
       const roomId = socket.data.roomId;
-      const callerCreatorId = normalizeMemberId(
-        payload?.creatorId || payload?.creator_id || socket.data.userId || ""
-      );
+      const callerAdminId = normalizeMemberId(socket.data.userId || "");
+      const callerSender = normalizeSender(socket.data.sender || "");
       const targetId = normalizeMemberId(
         payload?.targetId || payload?.targetUserId || payload?.memberId || ""
       );
       const targetName = normalizeSender(
         payload?.targetName || payload?.memberName || payload?.targetMember || ""
       );
-      if (!roomId || !callerCreatorId || (!targetId && !targetName)) {
-        if (typeof ack === "function") ack({ error: "Invalid remove_member request." });
+      if (!roomId || (!callerAdminId && !callerSender) || (!targetId && !targetName)) {
+        if (typeof ack === "function") ack({ error: "Invalid remove_member request.", status: 400 });
         return;
       }
 
       const room = await findRoomById(roomId);
-      const result = await executeRemoveGroupMember(room, callerCreatorId, targetId, targetName);
+      const result = await executeRemoveGroupMember(room, callerAdminId, callerSender, targetId, targetName);
       if (result.error) {
-        if (typeof ack === "function") ack({ error: result.error });
+        if (typeof ack === "function") ack({ error: result.error, status: result.status || 400 });
         return;
       }
       if (typeof ack === "function") ack({ ok: true, ...result.meta });
@@ -2100,18 +2421,17 @@ io.on("connection", (socket) => {
   socket.on("delete_group", async (payload, ack) => {
     try {
       const roomId = socket.data.roomId;
-      const callerCreatorId = normalizeMemberId(
-        payload?.creatorId || payload?.creator_id || socket.data.userId || ""
-      );
-      if (!roomId || !callerCreatorId) {
-        if (typeof ack === "function") ack({ error: "Invalid delete_group request." });
+      const callerAdminId = normalizeMemberId(socket.data.userId || "");
+      const callerSender = normalizeSender(socket.data.sender || "");
+      if (!roomId || (!callerAdminId && !callerSender)) {
+        if (typeof ack === "function") ack({ error: "Invalid delete_group request.", status: 400 });
         return;
       }
 
       const room = await findRoomById(roomId);
-      const result = await executeDeleteGroup(room, callerCreatorId);
+      const result = await executeDeleteGroup(room, callerAdminId, callerSender);
       if (result.error) {
-        if (typeof ack === "function") ack({ error: result.error });
+        if (typeof ack === "function") ack({ error: result.error, status: result.status || 400 });
         return;
       }
       if (typeof ack === "function") ack({ ok: true });
