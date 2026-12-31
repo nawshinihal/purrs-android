@@ -171,4 +171,9 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         viewModel.onAppForegroundChanged(false)
     }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppForegroundChanged(false)
+    }
 }

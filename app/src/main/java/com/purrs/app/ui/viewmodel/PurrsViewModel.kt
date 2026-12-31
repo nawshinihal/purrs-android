@@ -63,6 +63,13 @@ data class LightboxMedia(
     val localMediaPath: String?,
 )
 
+sealed interface MediaSaveState {
+    data object Idle : MediaSaveState
+    data object Saving : MediaSaveState
+    data object Saved : MediaSaveState
+    data class Failed(val message: String) : MediaSaveState
+}
+
 data class PurrsUiState(
     val isAuthenticated: Boolean = false,
     val showWelcome: Boolean = false,
@@ -122,6 +129,7 @@ data class PurrsUiState(
     val recordingElapsedSec: Int = 0,
     val lightboxItems: List<LightboxMedia> = emptyList(),
     val lightboxInitialIndex: Int = 0,
+    val mediaSaveStates: Map<String, MediaSaveState> = emptyMap(),
     val toastMessage: String? = null,
     val toastIsError: Boolean = false,
     val purrShakeNonce: Int = 0,
@@ -873,6 +881,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (activeSession?.roomHash != session.roomHash) return@launch
 
+                val prevIds = _uiState.value.messages.map { it.id }.toHashSet()
+                val hadLoadedBefore = prevIds.isNotEmpty()
+                val newlySyncedIncoming = if (hadLoadedBefore) {
+                    snapshot.messages.filter { m ->
+                        m.sender != session.activeSender && m.id !in prevIds
+                    }
+                } else {
+                    emptyList()
+                }
+
                 _uiState.update { state ->
                     // Preserve any currently in-flight optimistic messages alongside fresh server history
                     val serverById = snapshot.messages.associateBy { it.id }
@@ -930,6 +948,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     if (showStatusOnSuccess) {
                         val roomTag = snapshot.roomId.take(8).ifEmpty { session.roomHash.take(8) }
                         showToast("Synced room #$roomTag · ${snapshot.messages.size} msgs")
+                    }
+                }
+                if (newlySyncedIncoming.isNotEmpty() && (!isAppForeground || notificationManager.isScreenLockedOrOff())) {
+                    var added = false
+                    newlySyncedIncoming.forEach { msg ->
+                        if (unreadMessageIds.add(msg.id)) added = true
+                    }
+                    if (added) {
+                        unreadCount = unreadMessageIds.size
+                        notificationManager.postUnreadBadgeNotification(unreadCount)
                     }
                 }
                 markRoomAsSeen()
@@ -1017,7 +1045,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegroundChanged(foreground: Boolean) {
         isAppForeground = foreground
-        if (foreground) {
+        if (foreground && !notificationManager.isScreenLockedOrOff()) {
             clearUnreadNotifications()
         }
         val session = activeSession ?: return
@@ -2059,23 +2087,58 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                // Resize to max 512x512 sRGB WebP BEFORE encrypting & uploading to R2
-                val processed = ImageProcessor.resizeToWebp(
-                    context = app,
-                    uri = uri,
-                    maxDimension = PurrsConstants.MAX_IMAGE_DIM,
-                    preserveAlpha = asSticker || saveToStickers,
-                )
-                _uiState.update { it.copy(isProcessingImage = false) }
+                if (asSticker || saveToStickers) {
+                    // Stickers stay compact transparent WebP (512x512 max)
+                    val processed = ImageProcessor.resizeToWebp(
+                        context = app,
+                        uri = uri,
+                        maxDimension = PurrsConstants.MAX_IMAGE_DIM,
+                        preserveAlpha = true,
+                    )
+                    _uiState.update { it.copy(isProcessingImage = false) }
 
-                if (saveToStickers) {
-                    saveMediaAsCustomSticker(session, processed.bytes, processed.mimeType, "sticker")
+                    if (saveToStickers) {
+                        saveMediaAsCustomSticker(session, processed.bytes, processed.mimeType, "sticker")
+                    } else {
+                        sendBinaryMediaOptimistically(
+                            type = "sticker",
+                            plainBytes = processed.bytes,
+                            mimeType = processed.mimeType,
+                            extension = if (processed.mimeType.contains("jpeg")) "jpg" else "webp",
+                        )
+                        if (optionalCaption.isNotEmpty()) {
+                            sendTextCaptionAfterMedia(session, optionalCaption)
+                        }
+                    }
                 } else {
-                    sendBinaryMediaOptimistically(
-                        type = if (asSticker) "sticker" else "image",
-                        plainBytes = processed.bytes,
-                        mimeType = processed.mimeType,
-                        extension = if (processed.mimeType.contains("jpeg")) "jpg" else "webp",
+                    // Raw/original quality photo (gallery or camera) up to 25 MB, streamed direct to R2
+                    val (plainFile, mimeType, ext, fileName, fileSize) = withContext(Dispatchers.IO) {
+                        val info = queryUriMeta(uri)
+                        val resolvedMime = (info.mimeType?.takeIf { it.startsWith("image/") } ?: "image/jpeg").take(120)
+                        val resolvedExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: info.displayName?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.length in 1..6 }
+                            ?: "jpg"
+                        val resolvedName = info.displayName?.takeIf { it.isNotBlank() }
+                            ?: "Photo_${System.currentTimeMillis()}.$resolvedExt"
+                        val copied = copyUriToTempFileWithLimit(
+                            uri = uri,
+                            maxBytes = PurrsConstants.MAX_IMAGE_BYTES,
+                            label = "Image",
+                            extension = resolvedExt,
+                        )
+                        Quintuple(copied, resolvedMime, resolvedExt, resolvedName, copied.length())
+                    }
+                    _uiState.update { it.copy(isProcessingImage = false) }
+
+                    sendFileMediaOptimistically(
+                        type = "image",
+                        plainSourceFile = plainFile,
+                        mimeType = mimeType,
+                        extension = ext,
+                        durationSec = null,
+                        fileName = fileName,
+                        fileSize = fileSize,
                     )
                     if (optionalCaption.isNotEmpty()) {
                         sendTextCaptionAfterMedia(session, optionalCaption)
@@ -2302,6 +2365,123 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Streams a raw media file through AES-GCM-256 encryption and directly to Cloudflare R2
+     * via a short-lived presigned PUT URL (with fallback to /api/media/upload for files <= 24 MB).
+     */
+    private fun sendFileMediaOptimistically(
+        type: String,
+        plainSourceFile: File,
+        mimeType: String,
+        extension: String,
+        durationSec: Int? = null,
+        fileName: String? = null,
+        fileSize: Long = plainSourceFile.length(),
+    ) {
+        val session = activeSession ?: run {
+            runCatching { plainSourceFile.delete() }
+            return
+        }
+        if (!socketClient.isReadyForRoom) {
+            runCatching { plainSourceFile.delete() }
+            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+            showErrorToast("Not connected to room yet — reconnecting…")
+            return
+        }
+
+        val replySnapshot = _uiState.value.replyTarget
+        setLocalTyping(false)
+
+        val tempId = "opt-${UUID.randomUUID()}"
+        val optimistic = ChatMessage(
+            id = tempId,
+            sender = session.activeSender,
+            type = type,
+            replyTo = replySnapshot,
+            mediaKey = tempId,
+            iv = "",
+            mimeType = mimeType,
+            fileName = fileName,
+            fileSize = fileSize,
+            durationSec = durationSec ?: 0,
+            ts = System.currentTimeMillis(),
+            isOptimistic = true,
+            localMediaPath = plainSourceFile.absolutePath,
+        )
+
+        _uiState.update {
+            it.copy(
+                replyTarget = null,
+                messages = it.messages + optimistic,
+            )
+        }
+
+        viewModelScope.launch {
+            val encTempFile = mediaRepository.createTempFile("enc_upload", "bin")
+            try {
+                val iv = withContext(Dispatchers.Default) {
+                    PurrsCrypto.encryptFileStreaming(plainSourceFile, encTempFile, session.encryptionKey)
+                }
+                val mediaKey = apiClient.uploadEncryptedMediaFile(encTempFile, session.roomHash)
+                val cachedFile = mediaRepository.cachePlainFile(mediaKey, plainSourceFile)
+
+                _uiState.update { state ->
+                    state.copy(
+                        messages = state.messages.map { m ->
+                            if (m.id == tempId) {
+                                m.copy(
+                                    mediaKey = mediaKey,
+                                    iv = iv,
+                                    localMediaPath = cachedFile.absolutePath,
+                                )
+                            } else {
+                                m
+                            }
+                        }
+                    )
+                }
+
+                val metaCiphertext = withContext(Dispatchers.Default) {
+                    PurrsCrypto.encodeMediaMetadata(
+                        replyTo = replySnapshot,
+                        fileName = fileName,
+                        fileSize = if (type == "file" || type == "video") fileSize else 0L,
+                        key = session.encryptionKey,
+                    )
+                }
+
+                val result = socketClient.emitMediaMessage(
+                    type = type,
+                    ciphertext = metaCiphertext,
+                    iv = iv,
+                    mediaKey = mediaKey,
+                    mimeType = mimeType,
+                    durationSec = durationSec,
+                )
+                result.fold(
+                    onSuccess = { serverMsgJson ->
+                        val decoded = withContext(Dispatchers.Default) {
+                            PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
+                        }
+                        reconcileServerMessage(decoded = decoded, preferredOptimisticId = tempId)
+                    },
+                    onFailure = { err ->
+                        rollbackOptimisticMessage(tempId)
+                        showErrorToast(err.message ?: "Unable to send media")
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                rollbackOptimisticMessage(tempId)
+                showErrorToast(t.message ?: "Unable to upload media")
+            } finally {
+                runCatching { encTempFile.delete() }
+                runCatching { plainSourceFile.delete() }
+            }
+        }
+    }
+
     // ---------- Video & Document Attachments ----------
 
     fun sendVideoAttachment(uri: Uri?) {
@@ -2317,13 +2497,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 draftText = if (optionalCaption.isNotEmpty()) "" else it.draftText,
-                processingAttachmentLabel = "Preparing & encrypting video…",
+                processingAttachmentLabel = "Preparing raw video…",
             )
         }
 
         viewModelScope.launch {
             try {
-                val (fileName, mimeType, bytes, durationSec) = withContext(Dispatchers.IO) {
+                val (fileName, mimeType, tempFile, durationSec) = withContext(Dispatchers.IO) {
                     val info = queryUriMeta(uri)
                     val resolvedMime = (info.mimeType?.takeIf { it.startsWith("video/") } ?: "video/mp4")
                         .take(120)
@@ -2331,22 +2511,27 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         ?.takeIf { it.isNotBlank() } ?: "mp4"
                     val resolvedName = info.displayName?.takeIf { it.isNotBlank() }
                         ?: "Video_${System.currentTimeMillis()}.$ext"
-                    val rawBytes = readUriBytesWithLimit(uri, PurrsConstants.MAX_ATTACHMENT_BYTES)
+                    val copied = copyUriToTempFileWithLimit(
+                        uri = uri,
+                        maxBytes = PurrsConstants.MAX_VIDEO_BYTES,
+                        label = "Video",
+                        extension = ext,
+                    )
                     val durSec = extractVideoDurationSec(uri)
-                    Quadruple(resolvedName, resolvedMime, rawBytes, durSec)
+                    Quadruple(resolvedName, resolvedMime, copied, durSec)
                 }
 
                 _uiState.update { it.copy(processingAttachmentLabel = null) }
 
                 val ext = fileName.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..6 } ?: "mp4"
-                sendBinaryMediaOptimistically(
+                sendFileMediaOptimistically(
                     type = "video",
-                    plainBytes = bytes,
+                    plainSourceFile = tempFile,
                     mimeType = mimeType,
                     extension = ext,
                     durationSec = durationSec,
                     fileName = fileName,
-                    fileSize = bytes.size.toLong(),
+                    fileSize = tempFile.length(),
                 )
                 if (optionalCaption.isNotEmpty()) {
                     sendTextCaptionAfterMedia(session, optionalCaption)
@@ -2378,33 +2563,39 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 draftText = if (optionalCaption.isNotEmpty()) "" else it.draftText,
-                processingAttachmentLabel = "Encrypting document…",
+                processingAttachmentLabel = "Preparing document…",
             )
         }
 
         viewModelScope.launch {
             try {
-                val (fileName, mimeType, bytes) = withContext(Dispatchers.IO) {
+                val (fileName, mimeType, tempFile) = withContext(Dispatchers.IO) {
                     val info = queryUriMeta(uri)
                     val resolvedMime = (info.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream")
                         .take(120)
                     val resolvedName = info.displayName?.takeIf { it.isNotBlank() }
                         ?: "Document_${System.currentTimeMillis()}"
-                    val rawBytes = readUriBytesWithLimit(uri, PurrsConstants.MAX_ATTACHMENT_BYTES)
-                    Triple(resolvedName, resolvedMime, rawBytes)
+                    val ext = resolvedName.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..8 } ?: "bin"
+                    val copied = copyUriToTempFileWithLimit(
+                        uri = uri,
+                        maxBytes = PurrsConstants.MAX_DOCUMENT_BYTES,
+                        label = "Document",
+                        extension = ext,
+                    )
+                    Triple(resolvedName, resolvedMime, copied)
                 }
 
                 _uiState.update { it.copy(processingAttachmentLabel = null) }
 
                 val ext = fileName.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..8 } ?: "bin"
-                sendBinaryMediaOptimistically(
+                sendFileMediaOptimistically(
                     type = "file",
-                    plainBytes = bytes,
+                    plainSourceFile = tempFile,
                     mimeType = mimeType,
                     extension = ext,
                     durationSec = null,
                     fileName = fileName,
-                    fileSize = bytes.size.toLong(),
+                    fileSize = tempFile.length(),
                 )
                 if (optionalCaption.isNotEmpty()) {
                     sendTextCaptionAfterMedia(session, optionalCaption)
@@ -2448,6 +2639,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveVideoToGallery(message: ChatMessage) {
+        val key = message.id
+        if (_uiState.value.mediaSaveStates[key] is MediaSaveState.Saving) return
+        _uiState.update { it.copy(mediaSaveStates = it.mediaSaveStates + (key to MediaSaveState.Saving)) }
+
         viewModelScope.launch {
             try {
                 val sourceFile = withContext(Dispatchers.IO) { resolveDecryptedMediaFile(message) }
@@ -2485,11 +2680,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         MediaScannerConnection.scanFile(app, arrayOf(dest.absolutePath), arrayOf(mime), null)
                     }
                 }
+                _uiState.update { it.copy(mediaSaveStates = it.mediaSaveStates + (key to MediaSaveState.Saved)) }
                 showToast("Video saved to Gallery")
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                showErrorToast("Save failed: ${t.message ?: "Unable to save video"}")
+                val err = t.message ?: "Unable to save video"
+                _uiState.update { it.copy(mediaSaveStates = it.mediaSaveStates + (key to MediaSaveState.Failed(err))) }
+                showErrorToast("Save failed: $err")
             }
         }
     }
@@ -2536,21 +2734,70 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private data class UriMetaInfo(val displayName: String?, val mimeType: String?)
+    private data class UriMetaInfo(val displayName: String?, val mimeType: String?, val sizeBytes: Long = -1L)
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class Quintuple<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
 
     private fun queryUriMeta(uri: Uri): UriMetaInfo {
         var displayName: String? = null
+        var sizeBytes = -1L
         val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull()
         runCatching {
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            app.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { c ->
                 if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) displayName = c.getString(idx)
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) displayName = c.getString(nameIdx)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) sizeBytes = c.getLong(sizeIdx)
                 }
             }
         }
-        return UriMetaInfo(displayName = displayName, mimeType = mime)
+        return UriMetaInfo(displayName = displayName, mimeType = mime, sizeBytes = sizeBytes)
+    }
+
+    private fun copyUriToTempFileWithLimit(
+        uri: Uri,
+        maxBytes: Long,
+        label: String,
+        extension: String,
+    ): File {
+        val maxMb = maxBytes / (1024L * 1024L)
+        val reportedSize = queryUriMeta(uri).sizeBytes
+        if (reportedSize > maxBytes) {
+            throw IllegalStateException("$label exceeds ${maxMb} MB limit")
+        }
+
+        val tempFile = mediaRepository.createTempFile("raw_upload", extension)
+        try {
+            val input = app.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Unable to read selected $label")
+            input.use { stream ->
+                tempFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalStateException("$label exceeds ${maxMb} MB limit")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    if (total == 0L) throw IllegalStateException("Selected $label is empty")
+                }
+            }
+            return tempFile
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            throw t
+        }
     }
 
     private fun readUriBytesWithLimit(uri: Uri, maxBytes: Long): ByteArray {
@@ -2756,10 +3003,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val normalizedGame = when (gameType) {
-            "rps", "c4", "gma", "queens", "hangman", "tango", "ttt" -> gameType
-            else -> "ttt"
-        }
+        val normalizedGame = PurrsConstants.normalizeGameType(gameType).ifEmpty { "ttt" }
         val label = when (normalizedGame) {
             "rps" -> "Rock Paper Scissors"
             "c4" -> "Connect Four"
@@ -3634,13 +3878,17 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveLightboxImageToGallery(media: LightboxMedia) {
         val session = activeSession ?: return
+        val key = media.messageId.ifEmpty { media.mediaKey ?: media.localMediaPath ?: "photo" }
+        if (_uiState.value.mediaSaveStates[key] is MediaSaveState.Saving) return
+        _uiState.update { it.copy(mediaSaveStates = it.mediaSaveStates + (key to MediaSaveState.Saving)) }
+
         viewModelScope.launch {
             try {
                 val sourceFile = withContext(Dispatchers.IO) {
                     val local = media.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
                     local ?: run {
-                        val key = media.mediaKey ?: throw IllegalStateException("Missing image data")
-                        mediaRepository.getOrFetchDecryptedFile(key, media.iv, session)
+                        val mKey = media.mediaKey ?: throw IllegalStateException("Missing image data")
+                        mediaRepository.getOrFetchDecryptedFile(mKey, media.iv, session)
                     }
                 }
                 val mime = media.mimeType?.takeIf { it.startsWith("image/") } ?: "image/webp"
@@ -3680,11 +3928,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         MediaScannerConnection.scanFile(app, arrayOf(dest.absolutePath), arrayOf(mime), null)
                     }
                 }
+                _uiState.update { it.copy(mediaSaveStates = it.mediaSaveStates + (key to MediaSaveState.Saved)) }
                 showToast("Saved to Gallery")
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                showErrorToast("Save failed: ${t.message ?: "Unable to save photo"}")
+                val err = t.message ?: "Unable to save photo"
+                _uiState.update { it.copy(mediaSaveStates = it.mediaSaveStates + (key to MediaSaveState.Failed(err))) }
+                showErrorToast("Save failed: $err")
             }
         }
     }

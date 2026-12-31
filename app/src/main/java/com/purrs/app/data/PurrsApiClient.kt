@@ -6,11 +6,15 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import javax.crypto.SecretKey
 
 private fun JSONObject.optNonNullString(key: String): String? {
@@ -196,10 +200,127 @@ class PurrsApiClient(
         }
     }
 
+    private val streamingClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.MINUTES)
+            .writeTimeout(10, TimeUnit.MINUTES)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    data class PresignedUpload(
+        val mediaKey: String,
+        val uploadUrl: String,
+    )
+
+    suspend fun requestPresignedUpload(
+        codeHash: String,
+        encryptedByteLength: Long,
+    ): PresignedUpload = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("size", encryptedByteLength)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/media/presign")
+            .header("x-room-hash", codeHash)
+            .header("Cache-Control", "no-store")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            val mediaKey = json.optNonNullString("media_key")
+            val uploadUrl = json.optNonNullString("upload_url")
+            if (!res.isSuccessful || mediaKey.isNullOrBlank() || uploadUrl.isNullOrBlank()) {
+                val serverErr = json.optNonNullString("error")
+                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Presign failed"
+                throw IOException(msg)
+            }
+            PresignedUpload(mediaKey = mediaKey, uploadUrl = uploadUrl)
+        }
+    }
+
+    /**
+     * Streams an encrypted file directly to Cloudflare R2 via a short-lived presigned PUT URL,
+     * bypassing Railway for file bytes. Falls back to /api/media/upload for files <= 24 MB if presigning fails.
+     */
+    suspend fun uploadEncryptedMediaFile(
+        encryptedFile: File,
+        codeHash: String,
+    ): String = withContext(Dispatchers.IO) {
+        val fileLen = encryptedFile.length()
+        if (!encryptedFile.exists() || fileLen <= 0L) {
+            throw IOException("Encrypted media file is empty")
+        }
+
+        // Primary path: direct-to-R2 presigned PUT stream
+        val presignErr: Throwable? = try {
+            val presigned = requestPresignedUpload(codeHash, fileLen)
+            val putReq = Request.Builder()
+                .url(presigned.uploadUrl)
+                .put(encryptedFile.asRequestBody(octetMediaType))
+                .build()
+            streamingClient.newCall(putReq).execute().use { putRes ->
+                if (!putRes.isSuccessful) {
+                    throw IOException("R2 direct upload failed (HTTP ${putRes.code})")
+                }
+            }
+            return@withContext presigned.mediaKey
+        } catch (t: Throwable) {
+            t
+        }
+
+        // Fallback path: existing /api/media/upload endpoint (only within Railway 25 MB raw limit)
+        val fallbackLimit = 24L * 1024L * 1024L
+        if (fileLen > fallbackLimit) {
+            throw IOException(presignErr?.message ?: "Direct R2 upload failed for large file")
+        }
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/media/upload")
+            .header("x-room-hash", codeHash)
+            .header("Cache-Control", "no-store")
+            .post(encryptedFile.asRequestBody(octetMediaType))
+            .build()
+
+        streamingClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            val mediaKey = json.optNonNullString("media_key")
+            if (!res.isSuccessful || mediaKey == null) {
+                val serverErr = json.optNonNullString("error")
+                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Media upload failed"
+                throw IOException(msg)
+            }
+            mediaKey
+        }
+    }
+
     suspend fun uploadEncryptedMedia(
         encryptedBytes: ByteArray,
         codeHash: String,
     ): String = withContext(Dispatchers.IO) {
+        // Try direct-to-R2 presigned PUT first, falling back to /api/media/upload if unavailable
+        try {
+            val presigned = requestPresignedUpload(codeHash, encryptedBytes.size.toLong())
+            val putReq = Request.Builder()
+                .url(presigned.uploadUrl)
+                .put(encryptedBytes.toRequestBody(octetMediaType))
+                .build()
+            streamingClient.newCall(putReq).execute().use { putRes ->
+                if (!putRes.isSuccessful) {
+                    throw IOException("R2 direct upload failed (HTTP ${putRes.code})")
+                }
+            }
+            return@withContext presigned.mediaKey
+        } catch (_: Throwable) {
+            // Fall through to legacy /api/media/upload endpoint
+        }
+
         val req = Request.Builder()
             .url("$baseUrl/api/media/upload")
             .header("x-room-hash", codeHash)
@@ -217,6 +338,38 @@ class PurrsApiClient(
                 throw IOException(msg)
             }
             mediaKey
+        }
+    }
+
+    suspend fun downloadEncryptedMediaToFile(
+        mediaKey: String,
+        codeHash: String,
+        destFile: File,
+    ) = withContext(Dispatchers.IO) {
+        val safePath = mediaKey.split("/").joinToString("/") { segment ->
+            URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/api/media/$safePath")
+            .header("x-room-hash", codeHash)
+            .get()
+            .build()
+
+        streamingClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                throw IOException("HTTP ${res.code}: Media fetch failed")
+            }
+            val stream = res.body?.byteStream() ?: throw IOException("HTTP ${res.code}: Empty media body")
+            stream.use { inp ->
+                FileOutputStream(destFile).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = inp.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                }
+            }
         }
     }
 
@@ -557,7 +710,7 @@ class PurrsApiClient(
                 (!raw.isNull("edited_at") && raw.optLong("edited_at", 0L) > 0L)
 
             val msgType = raw.optNonNullString("type") ?: "text"
-            val gameType = raw.optNonNullString("game") ?: ""
+            val gameType = PurrsConstants.normalizeGameType(raw.optNonNullString("game"))
             val rawGameState = raw.optJSONObject("game_state")
             val parsedGameState = if (msgType == "game") {
                 decodeGameState(gameType, rawGameState, key)
@@ -600,7 +753,8 @@ class PurrsApiClient(
             key: SecretKey,
         ): GameStateData {
             if (rawState == null) return GameStateData()
-            if (gameType == "rps") {
+            val normalizedType = PurrsConstants.normalizeGameType(gameType)
+            if (normalizedType == "rps") {
                 val decodedPicks = mutableMapOf<String, String>()
                 for (player in listOf("me", "him")) {
                     val entry = rawState.optJSONObject(player) ?: continue
@@ -618,7 +772,7 @@ class PurrsApiClient(
                 )
             }
 
-            if (gameType == "c4") {
+            if (normalizedType == "c4") {
                 return try {
                     val boardRaw = rawState.optNonNullString("board")
                     val board = if (boardRaw != null && boardRaw.length == 42) boardRaw else "__________________________________________"
@@ -637,7 +791,7 @@ class PurrsApiClient(
                 }
             }
 
-            if (gameType == "gma") {
+            if (normalizedType == "gma") {
                 return try {
                     val answersObj = rawState.optJSONObject("answers")
                     val decodedAnswers = mutableMapOf<String, String>()
@@ -673,7 +827,7 @@ class PurrsApiClient(
                 }
             }
 
-            if (gameType == "queens") {
+            if (normalizedType == "queens") {
                 return try {
                     val seed = if (rawState.isNull("seed")) 1001L else rawState.optLong("seed", 1001L)
                     val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
@@ -702,7 +856,7 @@ class PurrsApiClient(
                 }
             }
 
-            if (gameType == "hangman") {
+            if (normalizedType == "hangman") {
                 return try {
                     val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)
                     val setter = rawState.optNonNullString("setter")?.ifBlank { "me" } ?: "me"
@@ -765,7 +919,7 @@ class PurrsApiClient(
                 }
             }
 
-            if (gameType == "tango") {
+            if (normalizedType == "tango") {
                 return try {
                     val seed = if (rawState.isNull("seed")) 2001L else rawState.optLong("seed", 2001L)
                     val round = if (rawState.isNull("round")) 1 else rawState.optInt("round", 1).coerceAtLeast(1)

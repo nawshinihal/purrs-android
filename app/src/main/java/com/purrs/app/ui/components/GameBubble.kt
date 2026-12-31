@@ -96,7 +96,7 @@ fun GameBubbleContent(
     onNewTangoBoard: () -> Unit = {},
 ) {
     val state = message.gameState ?: GameStateData()
-    when (message.game) {
+    when (PurrsConstants.normalizeGameType(message.game)) {
         "rps" -> RpsGameCard(
             state = state,
             activeSender = activeSender,

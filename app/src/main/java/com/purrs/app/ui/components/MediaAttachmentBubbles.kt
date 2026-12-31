@@ -32,12 +32,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -75,6 +77,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import com.purrs.app.ui.viewmodel.MediaSaveState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -537,6 +540,7 @@ private fun InlineExoVideoPlayer(
 fun FullscreenVideoDialog(
     message: ChatMessage,
     resolveMediaFile: suspend (ChatMessage) -> File,
+    saveState: MediaSaveState = MediaSaveState.Idle,
     onSaveToGallery: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -549,6 +553,23 @@ fun FullscreenVideoDialog(
         )
     }
     var errorMsg by remember(message.id) { mutableStateOf<String?>(null) }
+    var inlineBanner by remember(message.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    LaunchedEffect(message.id, saveState) {
+        when (saveState) {
+            is MediaSaveState.Saved -> {
+                inlineBanner = "Video saved to Gallery" to false
+                delay(2000L)
+                inlineBanner = null
+            }
+            is MediaSaveState.Failed -> {
+                inlineBanner = saveState.message to true
+                delay(3500L)
+                inlineBanner = null
+            }
+            else -> {}
+        }
+    }
 
     LaunchedEffect(message.id) {
         if (file != null) return@LaunchedEffect
@@ -745,6 +766,9 @@ fun FullscreenVideoDialog(
             }
 
             // Top bar: Save & Close
+            val isSaving = saveState is MediaSaveState.Saving
+            val isSaved = saveState is MediaSaveState.Saved
+            val isFailed = saveState is MediaSaveState.Failed
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -756,23 +780,71 @@ fun FullscreenVideoDialog(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0x88000000))
-                        .clickable(onClick = onSaveToGallery)
+                        .background(
+                            when {
+                                isSaved -> Color(0xCC2E5E42)
+                                isFailed -> Color(0xCC8F3D36)
+                                else -> Color(0x88000000)
+                            }
+                        )
+                        .clickable(enabled = !isSaving && !isSaved, onClick = onSaveToGallery)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "Save video",
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp),
-                    )
-                    Text(
-                        text = "Save",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = Color.White,
-                    )
+                    when {
+                        isSaving -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Saving…",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                            )
+                        }
+                        isSaved -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Saved",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Saved",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                            )
+                        }
+                        isFailed -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry save",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Save video",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Text(
+                                text = "Save",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                            )
+                        }
+                    }
                 }
 
                 Box(
@@ -788,6 +860,24 @@ fun FullscreenVideoDialog(
                         contentDescription = "Close video",
                         tint = Color.White,
                         modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+
+            inlineBanner?.let { (msg, isErr) ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 60.dp, start = 20.dp, end = 20.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isErr) Color(0xE68F3D36) else Color(0xE6262522))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
                     )
                 }
             }

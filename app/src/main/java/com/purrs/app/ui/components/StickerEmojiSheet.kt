@@ -121,28 +121,41 @@ fun StickerEmojiSheet(
 
             when (activeTab) {
                 0 -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(7),
-                        contentPadding = PaddingValues(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(240.dp),
-                    ) {
-                        items(PurrsConstants.QUICK_EMOJIS) { emoji ->
-                            Box(
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onSelectEmoji(emoji)
-                                        onDismiss()
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(text = emoji, fontSize = 24.sp)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(7),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                        ) {
+                            items(PurrsConstants.QUICK_EMOJIS) { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onSelectEmoji(emoji) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = emoji, fontSize = 24.sp)
+                                }
                             }
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = colors.border)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FlatChipButton(
+                                label = "Done",
+                                primary = true,
+                                onClick = onDismiss,
+                            )
                         }
                     }
                 }

@@ -24,8 +24,11 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,6 +60,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.purrs.app.media.EncryptedMediaRequest
 import com.purrs.app.ui.viewmodel.LightboxMedia
+import com.purrs.app.ui.viewmodel.MediaSaveState
+import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.abs
 
@@ -72,6 +77,7 @@ import kotlin.math.abs
 fun ImageLightbox(
     items: List<LightboxMedia>,
     initialIndex: Int,
+    saveStates: Map<String, MediaSaveState> = emptyMap(),
     onDismiss: () -> Unit,
     onSaveToGallery: (LightboxMedia) -> Unit,
 ) {
@@ -86,6 +92,27 @@ fun ImageLightbox(
     LaunchedEffect(pagerState.currentPage) {
         currentPageZoomed = false
         dismissDragY = 0f
+    }
+
+    val currentMedia = items.getOrNull(pagerState.currentPage)
+    val currentKey = currentMedia?.let { it.messageId.ifEmpty { it.mediaKey ?: it.localMediaPath ?: "photo" } } ?: "photo"
+    val currentSaveState = saveStates[currentKey] ?: MediaSaveState.Idle
+    var inlineBanner by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    LaunchedEffect(currentKey, currentSaveState) {
+        when (currentSaveState) {
+            is MediaSaveState.Saved -> {
+                inlineBanner = "Saved to Gallery" to false
+                delay(2000L)
+                inlineBanner = null
+            }
+            is MediaSaveState.Failed -> {
+                inlineBanner = currentSaveState.message to true
+                delay(3500L)
+                inlineBanner = null
+            }
+            else -> {}
+        }
     }
 
     val backdropAlpha = (1f - (abs(dismissDragY) / 700f)).coerceIn(0.25f, 1f)
@@ -156,12 +183,22 @@ fun ImageLightbox(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Save to Gallery button
+                    // Save to Gallery button with per-item Idle / Saving / Saved / Failed state
+                    val isSaving = currentSaveState is MediaSaveState.Saving
+                    val isSaved = currentSaveState is MediaSaveState.Saved
+                    val isFailed = currentSaveState is MediaSaveState.Failed
+                    val canTapSave = !isSaving && !isSaved
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0x88000000))
-                            .clickable {
+                            .background(
+                                when {
+                                    isSaved -> Color(0xCC2E5E42)
+                                    isFailed -> Color(0xCC8F3D36)
+                                    else -> Color(0x88000000)
+                                }
+                            )
+                            .clickable(enabled = canTapSave) {
                                 val current = items.getOrNull(pagerState.currentPage) ?: return@clickable
                                 onSaveToGallery(current)
                             }
@@ -169,17 +206,59 @@ fun ImageLightbox(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Save to gallery",
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Text(
-                            text = "Save",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White,
-                        )
+                        when {
+                            isSaving -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "Saving…",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White,
+                                )
+                            }
+                            isSaved -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Saved",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Saved",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White,
+                                )
+                            }
+                            isFailed -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Retry save",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Retry",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White,
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Save to gallery",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = "Save",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White,
+                                )
+                            }
+                        }
                     }
 
                     // Close button
@@ -198,6 +277,24 @@ fun ImageLightbox(
                             modifier = Modifier.size(19.dp),
                         )
                     }
+                }
+            }
+
+            // Brief flat toast inside the Dialog window so save feedback is always visible
+            inlineBanner?.let { (msg, isErr) ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 36.dp, start = 20.dp, end = 20.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isErr) Color(0xE68F3D36) else Color(0xE6262522))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                    )
                 }
             }
         }

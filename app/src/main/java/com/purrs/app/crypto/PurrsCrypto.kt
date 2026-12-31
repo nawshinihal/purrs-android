@@ -3,6 +3,9 @@ package com.purrs.app.crypto
 import android.util.Base64
 import com.purrs.app.data.ReplySnapshot
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -133,6 +136,52 @@ object PurrsCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, ivBytes))
         return cipher.doFinal(encryptedBytes)
+    }
+
+    /**
+     * Streams file-to-file AES-GCM-256 encryption using a 64 KB buffer so large raw photos,
+     * documents (up to 100 MB), and videos (up to 150 MB) never OOM the app heap.
+     */
+    fun encryptFileStreaming(sourceFile: File, destFile: File, key: SecretKey): String {
+        val iv = ByteArray(GCM_IV_BYTES).also(secureRandom::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(sourceFile).use { inp ->
+            FileOutputStream(destFile).use { out ->
+                while (true) {
+                    val read = inp.read(buf)
+                    if (read <= 0) break
+                    val chunk = cipher.update(buf, 0, read)
+                    if (chunk != null && chunk.isNotEmpty()) out.write(chunk)
+                }
+                val tail = cipher.doFinal()
+                if (tail != null && tail.isNotEmpty()) out.write(tail)
+            }
+        }
+        return Base64.encodeToString(iv, Base64.NO_WRAP)
+    }
+
+    /**
+     * Streams file-to-file AES-GCM-256 decryption using a 64 KB buffer with full GCM tag verification.
+     */
+    fun decryptFileStreaming(encryptedFile: File, destFile: File, ivB64: String, key: SecretKey) {
+        val ivBytes = Base64.decode(ivB64, Base64.DEFAULT)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, ivBytes))
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(encryptedFile).use { inp ->
+            FileOutputStream(destFile).use { out ->
+                while (true) {
+                    val read = inp.read(buf)
+                    if (read <= 0) break
+                    val chunk = cipher.update(buf, 0, read)
+                    if (chunk != null && chunk.isNotEmpty()) out.write(chunk)
+                }
+                val tail = cipher.doFinal()
+                if (tail != null && tail.isNotEmpty()) out.write(tail)
+            }
+        }
     }
 
     fun encodePlainPayload(text: String, replyTo: ReplySnapshot?): String {

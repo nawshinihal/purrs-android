@@ -955,6 +955,7 @@ fun ChatScreen(
         ImageLightbox(
             items = state.lightboxItems,
             initialIndex = state.lightboxInitialIndex,
+            saveStates = state.mediaSaveStates,
             onDismiss = onCloseLightbox,
             onSaveToGallery = onSaveLightboxImage,
         )
@@ -965,6 +966,7 @@ fun ChatScreen(
         FullscreenVideoDialog(
             message = videoMsg,
             resolveMediaFile = onResolveMediaFile,
+            saveState = state.mediaSaveStates[videoMsg.id] ?: com.purrs.app.ui.viewmodel.MediaSaveState.Idle,
             onSaveToGallery = { onSaveVideoToGallery(videoMsg) },
             onDismiss = { fullscreenVideoMessage = null },
         )

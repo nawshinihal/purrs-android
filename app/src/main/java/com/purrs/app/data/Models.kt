@@ -154,7 +154,10 @@ data class ReactionOption(
 object PurrsConstants {
     const val MAX_VOICE_SECONDS = 20
     const val MAX_IMAGE_DIM = 512
-    const val MAX_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+    const val MAX_IMAGE_BYTES = 25L * 1024L * 1024L // 25 MB (gallery & camera photos)
+    const val MAX_VIDEO_BYTES = 150L * 1024L * 1024L // 150 MB (gallery & camera videos)
+    const val MAX_DOCUMENT_BYTES = 100L * 1024L * 1024L // 100 MB (documents)
+    const val MAX_ATTACHMENT_BYTES = MAX_DOCUMENT_BYTES
     const val MAX_PINNED_MESSAGES = 10
     const val TYPING_TIMEOUT_MS = 2500L
     const val GROUP_WINDOW_MS = 120_000L
@@ -328,6 +331,17 @@ object PurrsConstants {
         return if (!nick.isNullOrEmpty()) nick else senderInitial(sender)
     }
 
+    fun normalizeGameType(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "ttt", "tictactoe", "tic_tac_toe" -> "ttt"
+        "rps" -> "rps"
+        "c4", "connect4", "connect_four" -> "c4"
+        "gma", "guess_my_answer", "guessmyanswer" -> "gma"
+        "queens" -> "queens"
+        "hangman" -> "hangman"
+        "tango" -> "tango"
+        else -> ""
+    }
+
     fun messagePreviewLabel(msg: ChatMessage): String = when (msg.type) {
         "image" -> if (msg.mimeType == "image/gif") "[GIF]" else "[Image]"
         "doodle" -> "[Doodle]"
@@ -336,7 +350,7 @@ object PurrsConstants {
         "voice" -> "[Voice note]"
         "video" -> "[Video]"
         "file" -> msg.fileName?.takeIf { it.isNotBlank() }?.let { "📄 $it" } ?: "[Document]"
-        "game" -> when (msg.game) {
+        "game" -> when (normalizeGameType(msg.game)) {
             "rps" -> "[Rock Paper Scissors]"
             "c4" -> "[Connect Four]"
             "gma" -> "[Guess My Answer]"

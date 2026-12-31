@@ -32,6 +32,8 @@ class PurrsNotificationManager(private val context: Context) {
         ).apply {
             description = "Discreet notifications and unread badge counts for Purrs messages"
             setShowBadge(true)
+            enableVibration(true)
+            enableLights(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -94,6 +96,8 @@ class PurrsNotificationManager(private val context: Context) {
             .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOnlyAlertOnce(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

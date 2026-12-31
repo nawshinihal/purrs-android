@@ -49,6 +49,30 @@ class MediaRepository(
     }
 
     /**
+     * Streams a local plaintext file into the decrypted cache without loading it into memory.
+     */
+    suspend fun cachePlainFile(mediaKey: String, sourceFile: File): File = withContext(Dispatchers.IO) {
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        val target = cacheFileFor(mediaKey)
+        val tmp = File(cacheDir, "${target.name}.tmp")
+        sourceFile.inputStream().use { inp ->
+            tmp.outputStream().use { out ->
+                inp.copyTo(out, bufferSize = 64 * 1024)
+            }
+        }
+        if (!tmp.renameTo(target)) {
+            sourceFile.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        target
+    }
+
+    fun createTempFile(prefix: String, suffix: String): File {
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        return File(cacheDir, "${prefix}_${System.nanoTime()}.$suffix")
+    }
+
+    /**
      * Saves temporary local bytes for an optimistic message before the server assigns a media_key.
      */
     suspend fun writeOptimisticFile(tempKey: String, bytes: ByteArray, extension: String): File =
@@ -99,9 +123,21 @@ class MediaRepository(
         roomHash: String,
         key: SecretKey,
     ): File = withContext(Dispatchers.IO) {
-        val encrypted = apiClient.downloadEncryptedMedia(mediaKey, roomHash)
-        val plain = PurrsCrypto.decryptBinaryBytes(encrypted, iv, key)
-        cachePlainBytes(mediaKey, plain)
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        val target = cacheFileFor(mediaKey)
+        val encTmp = File(cacheDir, "${target.name}.enc")
+        val decTmp = File(cacheDir, "${target.name}.dec")
+        try {
+            apiClient.downloadEncryptedMediaToFile(mediaKey, roomHash, encTmp)
+            PurrsCrypto.decryptFileStreaming(encTmp, decTmp, iv, key)
+            if (!decTmp.renameTo(target)) {
+                decTmp.copyTo(target, overwrite = true)
+            }
+            target
+        } finally {
+            runCatching { encTmp.delete() }
+            runCatching { decTmp.delete() }
+        }
     }
 
     fun clearCache() {
