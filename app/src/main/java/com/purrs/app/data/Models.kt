@@ -134,6 +134,7 @@ data class RoomSwitcherActions(
     val onJoinAnotherRoom: () -> Unit,
     val onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
     val onJoinGroup: (secretCode: String, displayName: String) -> Unit,
+    val onAddGroupMember: (memberName: String, memberId: String) -> Unit = { _, _ -> },
 )
 
 data class GroupMember(
@@ -171,6 +172,8 @@ data class RoomSnapshot(
     val isGroup: Boolean = false,
     val groupName: String = "",
     val creatorId: String = "",
+    val adminId: String = "",
+    val isAdmin: Boolean? = null,
     val groupMembers: List<GroupMember> = emptyList(),
     val decryptErrorCount: Int = 0,
     val lastDecryptError: String? = null,

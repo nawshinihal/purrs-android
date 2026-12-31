@@ -31,6 +31,8 @@ sealed interface PurrsSocketEvent {
         val isGroup: Boolean = false,
         val groupName: String = "",
         val creatorId: String = "",
+        val adminId: String = "",
+        val isAdmin: Boolean? = null,
         val members: List<GroupMember> = emptyList(),
     ) : PurrsSocketEvent
     data class JoinFailed(
@@ -59,26 +61,42 @@ sealed interface PurrsSocketEvent {
     data class NoteCreated(val raw: JSONObject) : PurrsSocketEvent
     data class NoteDeleted(val id: String) : PurrsSocketEvent
     data class GroupUpdated(
+        val roomId: String = "",
         val isGroup: Boolean,
         val groupName: String,
         val creatorId: String,
+        val adminId: String = "",
+        val isAdmin: Boolean? = null,
+        val members: List<GroupMember>,
+    ) : PurrsSocketEvent
+    data class GroupMemberAdded(
+        val roomId: String = "",
+        val memberId: String,
+        val memberName: String,
+        val adminId: String = "",
         val members: List<GroupMember>,
     ) : PurrsSocketEvent
     data class GroupMemberRemoved(
+        val roomId: String = "",
         val memberId: String,
         val memberName: String,
+        val adminId: String = "",
         val members: List<GroupMember>,
     ) : PurrsSocketEvent
     data class GroupMemberLeft(
+        val roomId: String = "",
         val memberId: String,
         val memberName: String,
+        val adminId: String = "",
         val members: List<GroupMember>,
     ) : PurrsSocketEvent
     data class GroupRemoved(
+        val roomId: String = "",
         val groupName: String,
         val reason: String,
     ) : PurrsSocketEvent
     data class GroupDeleted(
+        val roomId: String = "",
         val groupName: String,
         val reason: String,
     ) : PurrsSocketEvent
@@ -305,61 +323,114 @@ class PurrsSocketClient(
         }
 
         s.on("group_updated") { args ->
-            val obj = args.firstJsonObject() ?: return@on
-            _events.tryEmit(
-                PurrsSocketEvent.GroupUpdated(
-                    isGroup = obj.optBoolean("is_group", obj.optBoolean("isGroup", false)),
-                    groupName = obj.optString("group_name", obj.optString("groupName", "")),
-                    creatorId = obj.optString("creator_id", obj.optString("creatorId", "")),
-                    members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+            try {
+                val obj = args.firstJsonObject() ?: return@on
+                val adminId = obj.optSafeString("admin_id", "adminId", "creator_id", "creatorId", "created_by", "createdBy")
+                val creatorId = obj.optSafeString("creator_id", "creatorId", "created_by", "createdBy").ifEmpty { adminId }
+                _events.tryEmit(
+                    PurrsSocketEvent.GroupUpdated(
+                        roomId = obj.optSafeString("room_id", "roomId"),
+                        isGroup = obj.optBoolean("is_group", obj.optBoolean("isGroup", false)),
+                        groupName = obj.optSafeString("group_name", "groupName"),
+                        creatorId = creatorId,
+                        adminId = adminId,
+                        isAdmin = obj.optNullableBoolean("is_admin", "isAdmin"),
+                        members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+                    )
                 )
-            )
+            } catch (_: Throwable) {
+                // Ignore malformed group_updated event
+            }
+        }
+
+        s.on("group_member_added") { args ->
+            try {
+                val obj = args.firstJsonObject() ?: return@on
+                val adminId = obj.optSafeString("admin_id", "adminId", "creator_id", "creatorId")
+                _events.tryEmit(
+                    PurrsSocketEvent.GroupMemberAdded(
+                        roomId = obj.optSafeString("room_id", "roomId"),
+                        memberId = obj.optSafeString("memberId", "member_id"),
+                        memberName = obj.optSafeString("memberName", "member_name"),
+                        adminId = adminId,
+                        members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+                    )
+                )
+            } catch (_: Throwable) {
+                // Ignore malformed group_member_added event
+            }
         }
 
         s.on("group_member_removed") { args ->
-            val obj = args.firstJsonObject() ?: return@on
-            _events.tryEmit(
-                PurrsSocketEvent.GroupMemberRemoved(
-                    memberId = obj.optString("memberId", ""),
-                    memberName = obj.optString("memberName", ""),
-                    members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+            try {
+                val obj = args.firstJsonObject() ?: return@on
+                val adminId = obj.optSafeString("admin_id", "adminId", "creator_id", "creatorId")
+                _events.tryEmit(
+                    PurrsSocketEvent.GroupMemberRemoved(
+                        roomId = obj.optSafeString("room_id", "roomId"),
+                        memberId = obj.optSafeString("memberId", "member_id"),
+                        memberName = obj.optSafeString("memberName", "member_name"),
+                        adminId = adminId,
+                        members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+                    )
                 )
-            )
+            } catch (_: Throwable) {
+                // Ignore malformed group_member_removed event
+            }
         }
 
         s.on("group_member_left") { args ->
-            val obj = args.firstJsonObject() ?: return@on
-            _events.tryEmit(
-                PurrsSocketEvent.GroupMemberLeft(
-                    memberId = obj.optString("memberId", ""),
-                    memberName = obj.optString("memberName", ""),
-                    members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+            try {
+                val obj = args.firstJsonObject() ?: return@on
+                val adminId = obj.optSafeString("admin_id", "adminId", "creator_id", "creatorId")
+                _events.tryEmit(
+                    PurrsSocketEvent.GroupMemberLeft(
+                        roomId = obj.optSafeString("room_id", "roomId"),
+                        memberId = obj.optSafeString("memberId", "member_id"),
+                        memberName = obj.optSafeString("memberName", "member_name"),
+                        adminId = adminId,
+                        members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
+                    )
                 )
-            )
+            } catch (_: Throwable) {
+                // Ignore malformed group_member_left event
+            }
         }
 
         s.on("group_removed") { args ->
-            val obj = args.firstJsonObject()
-            isRoomJoined = false
-            cancelJoinTimers()
-            _events.tryEmit(
-                PurrsSocketEvent.GroupRemoved(
-                    groupName = obj?.optString("groupName", "") ?: "",
-                    reason = obj?.optString("reason", "You were removed from this group.") ?: "You were removed from this group.",
+            try {
+                val obj = args.firstJsonObject()
+                isRoomJoined = false
+                cancelJoinTimers()
+                _events.tryEmit(
+                    PurrsSocketEvent.GroupRemoved(
+                        roomId = obj?.optSafeString("room_id", "roomId").orEmpty(),
+                        groupName = obj?.optSafeString("groupName", "group_name").orEmpty(),
+                        reason = obj?.optSafeString("reason").orEmpty()
+                            .ifEmpty { "You were removed from this group." },
+                    )
                 )
-            )
+            } catch (_: Throwable) {
+                // Ignore malformed group_removed event
+            }
         }
 
         s.on("group_deleted") { args ->
-            val obj = args.firstJsonObject()
-            isRoomJoined = false
-            cancelJoinTimers()
-            _events.tryEmit(
-                PurrsSocketEvent.GroupDeleted(
-                    groupName = obj?.optString("groupName", "") ?: "",
-                    reason = obj?.optString("reason", "This group was deleted by the creator.") ?: "This group was deleted by the creator.",
+            try {
+                val obj = args.firstJsonObject()
+                isRoomJoined = false
+                cancelJoinTimers()
+                _events.tryEmit(
+                    PurrsSocketEvent.GroupDeleted(
+                        roomId = obj?.optSafeString("room_id", "roomId").orEmpty(),
+                        groupName = obj?.optSafeString("groupName", "group_name").orEmpty(),
+                        reason = obj?.optSafeString("reason").orEmpty()
+                            .ifEmpty { "This group was deleted by the admin." },
+                    )
                 )
-            )
+            } catch (_: Throwable) {
+                // Ignore malformed group_deleted event
+            }
         }
 
         s.on("room_cleared") {
@@ -457,15 +528,19 @@ class PurrsSocketClient(
             joinAttemptCount = 0
             cancelJoinTimers()
             val onlineMap = parseOnlineMap(res.optJSONObject("online"))
+            val adminId = res.optSafeString("admin_id", "adminId", "creator_id", "creatorId", "created_by", "createdBy")
+            val creatorId = res.optSafeString("creator_id", "creatorId", "created_by", "createdBy").ifEmpty { adminId }
             _events.tryEmit(
                 PurrsSocketEvent.JoinedRoom(
-                    roomId = res.optString("room_id", ""),
+                    roomId = res.optSafeString("room_id", "roomId"),
                     online = onlineMap,
                     onlineMembers = parseOnlineMembers(res, onlineMap),
                     lastSeen = parseLastSeenMap(res.optJSONObject("last_seen")),
                     isGroup = res.optBoolean("is_group", res.optBoolean("isGroup", false)),
-                    groupName = res.optString("group_name", res.optString("groupName", "")),
-                    creatorId = res.optString("creator_id", res.optString("creatorId", "")),
+                    groupName = res.optSafeString("group_name", "groupName"),
+                    creatorId = creatorId,
+                    adminId = adminId,
+                    isAdmin = res.optNullableBoolean("is_admin", "isAdmin"),
                     members = PurrsApiClient.parseGroupMembers(res.optJSONArray("members")),
                 )
             )
@@ -687,6 +762,25 @@ class PurrsSocketClient(
     private fun JSONObject.extractError(): String? {
         if (!has("error") || isNull("error")) return null
         return optString("error", "").takeIf { it.isNotEmpty() }
+    }
+
+    private fun JSONObject.optSafeString(vararg keys: String): String {
+        for (key in keys) {
+            if (has(key) && !isNull(key)) {
+                val value = optString(key, "").trim()
+                if (value.isNotEmpty()) return value
+            }
+        }
+        return ""
+    }
+
+    private fun JSONObject.optNullableBoolean(vararg keys: String): Boolean? {
+        for (key in keys) {
+            if (has(key) && !isNull(key)) {
+                return optBoolean(key, false)
+            }
+        }
+        return null
     }
 
     private fun parseOnlineMap(obj: JSONObject?): Map<String, Boolean> {

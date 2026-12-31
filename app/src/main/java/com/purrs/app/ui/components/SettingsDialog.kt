@@ -98,6 +98,7 @@ import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.GroupMember
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.RoomSwitcherActions
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.data.UserPreferences
@@ -145,8 +146,8 @@ fun SettingsDrawer(
     savedRooms: List<SavedRoom>,
     isCurrentRoomGroup: Boolean,
     currentGroupName: String,
-    currentGroupCreatorId: String,
-    isCurrentUserGroupCreator: Boolean,
+    currentGroupAdminId: String,
+    isCurrentUserGroupAdmin: Boolean,
     currentGroupMembers: List<GroupMember>,
     serverRoomId: String,
     roomHashPrefix: String,
@@ -164,10 +165,7 @@ fun SettingsDrawer(
     onDismiss: () -> Unit,
     appearanceActions: AppearanceActions,
     storageActions: StorageMediaActions,
-    onSwitchRoom: (SavedRoom) -> Unit,
-    onJoinAnotherRoom: () -> Unit,
-    onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
-    onJoinGroup: (secretCode: String, displayName: String) -> Unit,
+    roomActions: RoomSwitcherActions,
     onRemoveGroupMember: (GroupMember) -> Unit,
     onDeleteGroup: () -> Unit,
     onExitGroup: () -> Unit,
@@ -186,6 +184,7 @@ fun SettingsDrawer(
 
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showJoinGroupDialog by remember { mutableStateOf(false) }
+    var showAddMemberDialog by remember { mutableStateOf(false) }
     var confirmRemoveMember by remember { mutableStateOf<GroupMember?>(null) }
     var confirmDeleteGroup by remember { mutableStateOf(false) }
     var confirmExitGroup by remember { mutableStateOf(false) }
@@ -394,8 +393,8 @@ fun SettingsDrawer(
                                     savedRooms = savedRooms,
                                     isCurrentRoomGroup = isCurrentRoomGroup,
                                     currentGroupName = currentGroupName,
-                                    currentGroupCreatorId = currentGroupCreatorId,
-                                    isCurrentUserGroupCreator = isCurrentUserGroupCreator,
+                                    currentGroupAdminId = currentGroupAdminId,
+                                    isCurrentUserGroupAdmin = isCurrentUserGroupAdmin,
                                     currentGroupMembers = currentGroupMembers,
                                     revealGroupCode = revealGroupCode,
                                     onToggleRevealGroupCode = { revealGroupCode = !revealGroupCode },
@@ -405,6 +404,7 @@ fun SettingsDrawer(
                                             onShowToast(if (isCurrentRoomGroup) "Group code copied" else "Room code copied")
                                         }
                                     },
+                                    onRequestAddMember = { showAddMemberDialog = true },
                                     onRequestRemoveMember = { confirmRemoveMember = it },
                                     onRequestExitGroup = { confirmExitGroup = true },
                                     onRequestDeleteGroup = { confirmDeleteGroup = true },
@@ -583,7 +583,7 @@ fun SettingsDrawer(
             onConfirm = { groupName, code, displayName ->
                 showCreateGroupDialog = false
                 onDismiss()
-                onCreateGroup(groupName, code, displayName)
+                roomActions.onCreateGroup(groupName, code, displayName)
             },
         )
     }
@@ -596,7 +596,19 @@ fun SettingsDrawer(
             onConfirm = { code, displayName ->
                 showJoinGroupDialog = false
                 onDismiss()
-                onJoinGroup(code, displayName)
+                roomActions.onJoinGroup(code, displayName)
+            },
+        )
+    }
+
+    // ---------- Add Group Member Dialog (Admin Only) ----------
+    if (showAddMemberDialog && isCurrentRoomGroup && isCurrentUserGroupAdmin) {
+        AddGroupMemberDialog(
+            groupName = currentGroupName,
+            onDismiss = { showAddMemberDialog = false },
+            onConfirm = { memberName ->
+                showAddMemberDialog = false
+                roomActions.onAddGroupMember(memberName, "")
             },
         )
     }
@@ -651,7 +663,7 @@ fun SettingsDrawer(
             },
             text = {
                 Text(
-                    text = "This permanently deletes all group messages and pins for everyone and removes all members.",
+                    text = "This permanently deletes the group, its membership, and all messages & pins for everyone. This cannot be undone.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted,
                 )
@@ -664,7 +676,7 @@ fun SettingsDrawer(
                         onDeleteGroup()
                     },
                 ) {
-                    Text("Delete", color = colors.error)
+                    Text("Delete Group", color = colors.error)
                 }
             },
             dismissButton = {
@@ -834,12 +846,13 @@ private fun DrawerRoomsSection(
     savedRooms: List<SavedRoom>,
     isCurrentRoomGroup: Boolean,
     currentGroupName: String,
-    currentGroupCreatorId: String,
-    isCurrentUserGroupCreator: Boolean,
+    currentGroupAdminId: String,
+    isCurrentUserGroupAdmin: Boolean,
     currentGroupMembers: List<GroupMember>,
     revealGroupCode: Boolean,
     onToggleRevealGroupCode: () -> Unit,
     onCopyGroupCode: () -> Unit,
+    onRequestAddMember: () -> Unit,
     onRequestRemoveMember: (GroupMember) -> Unit,
     onRequestExitGroup: () -> Unit,
     onRequestDeleteGroup: () -> Unit,
@@ -847,7 +860,7 @@ private fun DrawerRoomsSection(
     val colors = PurrsThemeTokens.colors
 
     if (isCurrentRoomGroup) {
-        // Group name & role
+        // Group name & admin role
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -863,9 +876,9 @@ private fun DrawerRoomsSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (isCurrentUserGroupCreator) {
+            if (isCurrentUserGroupAdmin) {
                 Text(
-                    text = "Creator",
+                    text = "Admin",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.accent,
                 )
@@ -924,13 +937,32 @@ private fun DrawerRoomsSection(
             }
         }
 
-        // Members list
-        Text(
-            text = "Members (${currentGroupMembers.size})",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textMuted,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+        // Members header + Admin-only Add Member trigger
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Members (${currentGroupMembers.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+            )
+            if (isCurrentUserGroupAdmin) {
+                Text(
+                    text = "+ Add member",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onRequestAddMember)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         if (currentGroupMembers.isEmpty()) {
             Text(
                 text = PurrsConstants.senderInitial(activeSender),
@@ -940,8 +972,12 @@ private fun DrawerRoomsSection(
             )
         } else {
             currentGroupMembers.forEach { member ->
-                val isSelf = member.id == deviceUserId || member.name == activeSender
-                val isCreatorRow = currentGroupCreatorId.isNotEmpty() && member.id == currentGroupCreatorId
+                val isSelf = member.id.equals(deviceUserId, ignoreCase = true) ||
+                    member.name.equals(activeSender, ignoreCase = true)
+                val isAdminRow = currentGroupAdminId.isNotEmpty() && (
+                    member.id.equals(currentGroupAdminId, ignoreCase = true) ||
+                        member.name.equals(currentGroupAdminId, ignoreCase = true)
+                    )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -969,7 +1005,8 @@ private fun DrawerRoomsSection(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textMuted,
                             )
-                        } else if (isCreatorRow) {
+                        }
+                        if (isAdminRow) {
                             Text(
                                 text = "· Admin",
                                 style = MaterialTheme.typography.labelSmall,
@@ -978,12 +1015,13 @@ private fun DrawerRoomsSection(
                         }
                     }
 
-                    if (isCurrentUserGroupCreator && !isSelf && !isCreatorRow) {
+                    if (isCurrentUserGroupAdmin && !isSelf && !isAdminRow) {
                         Text(
                             text = "Remove",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.error,
                             modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable { onRequestRemoveMember(member) }
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                         )
@@ -1007,7 +1045,7 @@ private fun DrawerRoomsSection(
                     .clickable(onClick = onRequestExitGroup)
                     .padding(vertical = 4.dp),
             )
-            if (isCurrentUserGroupCreator) {
+            if (isCurrentUserGroupAdmin) {
                 Text(
                     text = "Delete Group",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -2374,6 +2412,70 @@ internal fun JoinGroupDialog(
                     onClick = {
                         if (secretCode.isNotBlank() && displayName.isNotBlank()) {
                             onConfirm(secretCode, displayName)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddGroupMemberDialog(
+    groupName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (memberName: String) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    var memberName by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Add Member",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.text,
+            )
+
+            Text(
+                text = "Add someone to ${groupName.ifEmpty { "this group" }} by name (also restores access if previously removed).",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted,
+            )
+
+            SettingsInputField(
+                label = "Member Name",
+                value = memberName,
+                placeholder = "e.g. Alex, Mom, Dad",
+                onValueChange = { memberName = it.take(48) },
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FlatChipButton(
+                    label = "Cancel",
+                    primary = false,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                FlatChipButton(
+                    label = "Add",
+                    primary = true,
+                    onClick = {
+                        val clean = memberName.trim()
+                        if (clean.isNotEmpty()) {
+                            onConfirm(clean)
                         }
                     },
                     modifier = Modifier.weight(1f),

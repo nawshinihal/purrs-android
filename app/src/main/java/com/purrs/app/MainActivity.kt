@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
                             onJoinAnotherRoom = viewModel::openJoinAnotherRoom,
                             onCreateGroup = viewModel::createGroupRoom,
                             onJoinGroup = viewModel::joinGroupRoom,
+                            onAddGroupMember = viewModel::addGroupMember,
                         ),
                         onRemoveGroupMember = viewModel::removeGroupMember,
                         onDeleteGroup = viewModel::deleteCurrentGroup,

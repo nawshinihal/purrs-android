@@ -108,6 +108,8 @@ data class PurrsUiState(
     val isCurrentRoomGroup: Boolean = false,
     val currentGroupName: String = "",
     val currentGroupCreatorId: String = "",
+    val currentGroupAdminId: String = "",
+    val currentGroupIsAdmin: Boolean? = null,
     val currentGroupMembers: List<GroupMember> = emptyList(),
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
@@ -165,10 +167,21 @@ data class PurrsUiState(
     val isGroupRoom: Boolean
         get() = isCurrentRoomGroup || knownMembers.size >= 3
 
+    val effectiveGroupAdminId: String
+        get() = currentGroupAdminId.ifEmpty { currentGroupCreatorId }
+
+    val isAdmin: Boolean
+        get() {
+            if (!isCurrentRoomGroup) return false
+            if (currentGroupIsAdmin != null) return currentGroupIsAdmin
+            val admin = effectiveGroupAdminId.trim()
+            if (admin.isEmpty()) return false
+            return admin.equals(deviceUserId, ignoreCase = true) ||
+                admin.equals(activeSender, ignoreCase = true)
+        }
+
     val isCurrentUserGroupCreator: Boolean
-        get() = isCurrentRoomGroup &&
-            currentGroupCreatorId.isNotEmpty() &&
-            (currentGroupCreatorId == deviceUserId || currentGroupCreatorId == activeSender)
+        get() = isAdmin
 
     /**
      * Effective display labels for mood row & mini-games:
@@ -226,6 +239,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<PurrsUiState> = _uiState.asStateFlow()
 
     private var activeSession: ActiveSession? = null
+    @Volatile
+    private var evictingRoomHash: String? = null
+    private var recentAdminActionKey: String? = null
+    private var recentAdminActionAtMs: Long = 0L
     private var hasCompletedInitialJoin: Boolean = false
     private var isAppForeground: Boolean = true
     private var unreadCount: Int = 0
@@ -629,21 +646,60 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addGroupMember(memberName: String, memberId: String = "") {
+        val session = activeSession ?: return
+        val cleanName = memberName.trim().take(48)
+        val cleanId = memberId.trim().take(80)
+        if (cleanName.isEmpty() && cleanId.isEmpty()) {
+            showErrorToast("Please enter a member name")
+            return
+        }
+        val displayLabel = cleanName.ifEmpty { cleanId }
+        viewModelScope.launch {
+            try {
+                recentAdminActionKey = "add:${displayLabel.lowercase()}"
+                recentAdminActionAtMs = System.currentTimeMillis()
+                val updatedMembers = apiClient.addGroupMember(
+                    codeHash = session.roomHash,
+                    adminId = deviceId,
+                    sender = session.activeSender,
+                    targetId = cleanId.ifEmpty { cleanName },
+                    targetName = displayLabel,
+                )
+                if (activeSession?.roomHash == session.roomHash) {
+                    _uiState.update { it.copy(currentGroupMembers = updatedMembers) }
+                }
+                showToast("Added $displayLabel")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                recentAdminActionKey = null
+                showErrorToast(t.message ?: "Unable to add member")
+            }
+        }
+    }
+
     fun removeGroupMember(member: GroupMember) {
         val session = activeSession ?: return
         viewModelScope.launch {
             try {
+                recentAdminActionKey = "remove:${member.id.lowercase()}|${member.name.lowercase()}"
+                recentAdminActionAtMs = System.currentTimeMillis()
                 val updatedMembers = apiClient.removeGroupMember(
                     codeHash = session.roomHash,
                     creatorId = deviceId,
+                    sender = session.activeSender,
                     targetId = member.id,
                     targetName = member.name,
                 )
-                _uiState.update { it.copy(currentGroupMembers = updatedMembers) }
+                if (activeSession?.roomHash == session.roomHash) {
+                    _uiState.update { it.copy(currentGroupMembers = updatedMembers) }
+                }
                 showToast("Removed ${member.name}")
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                recentAdminActionKey = null
                 showErrorToast(t.message ?: "Unable to remove member")
             }
         }
@@ -657,9 +713,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 apiClient.deleteGroup(
                     codeHash = session.roomHash,
                     creatorId = deviceId,
+                    sender = session.activeSender,
                 )
-                sessionStore.removeSavedRoom(session.roomHash)
-                returnToPreviousRoom("\"$groupLabel\" deleted")
+                handleEvictedFromActiveGroup(
+                    roomHash = session.roomHash,
+                    notice = "\"$groupLabel\" deleted",
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -681,8 +740,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         sender = session.activeSender,
                     )
                 }
-                sessionStore.removeSavedRoom(session.roomHash)
-                returnToPreviousRoom("Exited \"$groupLabel\"")
+                handleEvictedFromActiveGroup(
+                    roomHash = session.roomHash,
+                    notice = "Exited \"$groupLabel\"",
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -691,14 +752,64 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun returnToPreviousRoom(notice: String) {
-        val remaining = sessionStore.loadSavedRooms()
+    private fun isDuplicateRecentAdminToast(action: String, id: String, name: String): Boolean {
+        val key = recentAdminActionKey ?: return false
+        if (System.currentTimeMillis() - recentAdminActionAtMs > 4_000L) return false
+        return when (action) {
+            "add" -> key == "add:${name.lowercase()}" || key == "add:${id.lowercase()}"
+            "remove" -> key == "remove:${id.lowercase()}|${name.lowercase()}"
+            else -> false
+        }
+    }
+
+    private fun handleEvictedFromActiveGroup(roomHash: String, notice: String) {
+        if (roomHash.isEmpty()) return
+        if (evictingRoomHash == roomHash) return
+        val currentHash = activeSession?.roomHash
+        if (currentHash != null && currentHash != roomHash) {
+            // Stale event for a non-active room: just clean up saved room entry quietly
+            runCatching { sessionStore.removeSavedRoom(roomHash) }
+            val updatedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrElse { _uiState.value.savedRooms.filterNot { it.roomHash == roomHash } }
+            _uiState.update {
+                it.copy(
+                    savedRooms = updatedRooms,
+                    unreadRoomHashes = it.unreadRoomHashes - roomHash,
+                )
+            }
+            return
+        }
+
+        evictingRoomHash = roomHash
+        syncJob?.cancel()
+        pendingConnectErrorJob?.cancel()
+        runCatching { socketClient.disconnect() }
+        runCatching { sessionStore.removeSavedRoom(roomHash) }
+
+        val remaining = runCatching { sessionStore.loadSavedRooms() }
+            .getOrElse { _uiState.value.savedRooms.filterNot { it.roomHash == roomHash } }
+            .filterNot { it.roomHash == roomHash }
+
+        _uiState.update {
+            it.copy(
+                savedRooms = remaining,
+                unreadRoomHashes = it.unreadRoomHashes - roomHash,
+            )
+        }
+
+        returnToPreviousRoom(notice = notice, remainingRooms = remaining)
+    }
+
+    private fun returnToPreviousRoom(
+        notice: String,
+        remainingRooms: List<SavedRoom>? = null,
+    ) {
+        val remaining = remainingRooms ?: runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList())
         // Prefer returning to Room 1 or another 1-on-1 room first, else any other saved room
         val fallback = remaining.firstOrNull { !it.isGroup && it.isLegacyRoom }
             ?: remaining.firstOrNull { !it.isGroup }
             ?: remaining.firstOrNull()
 
-        if (fallback != null) {
+        if (fallback != null && fallback.secretCode.isNotBlank() && fallback.roomHash.isNotBlank()) {
             viewModelScope.launch {
                 try {
                     val key = withContext(Dispatchers.Default) {
@@ -711,6 +822,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isGroup = fallback.isGroup,
                         groupName = fallback.groupName,
                     )
+                    evictingRoomHash = null
                     enterRoom(
                         ActiveSession(
                             secretCode = fallback.secretCode,
@@ -724,11 +836,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
+                    evictingRoomHash = null
                     logout()
                     showToast(notice)
                 }
             }
         } else {
+            evictingRoomHash = null
             logout()
             showToast(notice)
         }
@@ -744,6 +858,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { socketClient.disconnect() }
         runCatching { voicePlayer.stop() }
         runCatching { voiceRecorder.cancel() }
+        evictingRoomHash = null
         activeSession = session
         hasCompletedInitialJoin = false
         runCatching { clearUnreadNotifications() }
@@ -766,6 +881,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 isCurrentRoomGroup = false,
                 currentGroupName = "",
                 currentGroupCreatorId = "",
+                currentGroupAdminId = "",
+                currentGroupIsAdmin = null,
                 currentGroupMembers = emptyList(),
                 isLoadingRoom = true,
                 roomError = null,
@@ -854,6 +971,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName,
                         currentGroupCreatorId = snapshot.creatorId,
+                        currentGroupAdminId = snapshot.adminId.ifEmpty { snapshot.creatorId },
+                        currentGroupIsAdmin = snapshot.isAdmin,
                         currentGroupMembers = snapshot.groupMembers,
                         lastSyncSummary = "HTTP 200 · ${snapshot.messages.size} msgs",
                         lastSyncError = if (snapshot.decryptErrorCount > 0) {
@@ -891,8 +1010,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 if (err.contains("removed from this group", ignoreCase = true) ||
                     err.contains("has been deleted", ignoreCase = true)
                 ) {
-                    sessionStore.removeSavedRoom(session.roomHash)
-                    returnToPreviousRoom(err)
+                    handleEvictedFromActiveGroup(session.roomHash, err)
                     return@launch
                 }
                 _uiState.update {
@@ -1014,6 +1132,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName.ifEmpty { state.currentGroupName },
                         currentGroupCreatorId = snapshot.creatorId.ifEmpty { state.currentGroupCreatorId },
+                        currentGroupAdminId = snapshot.adminId.ifEmpty {
+                            snapshot.creatorId.ifEmpty { state.currentGroupAdminId }
+                        },
+                        currentGroupIsAdmin = snapshot.isAdmin ?: state.currentGroupIsAdmin,
                         currentGroupMembers = snapshot.groupMembers.ifEmpty { state.currentGroupMembers },
                     )
                 }
@@ -1073,6 +1195,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             sessionStore.removeSavedRoom(prevRoomHash)
         }
         sessionStore.clearSession()
+        evictingRoomHash = null
         activeSession = null
         hasCompletedInitialJoin = false
         pinnedNoteToMessageId.clear()
@@ -1083,8 +1206,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             PurrsUiState(
                 showWelcome = false,
+                deviceUserId = deviceId,
                 preferences = it.preferences,
-                savedRooms = sessionStore.loadSavedRooms(),
+                savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )
@@ -1109,6 +1233,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { socketClient.disconnect() }
         runCatching { clearUnreadNotifications() }
 
+        evictingRoomHash = null
         activeSession = null
         hasCompletedInitialJoin = false
         pinnedNoteToMessageId.clear()
@@ -1285,6 +1410,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
                                     currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
                                     currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
+                                    currentGroupAdminId = event.adminId.ifEmpty {
+                                        event.creatorId.ifEmpty { state.currentGroupAdminId }
+                                    },
+                                    currentGroupIsAdmin = event.isAdmin ?: state.currentGroupIsAdmin,
                                     currentGroupMembers = event.members.ifEmpty { state.currentGroupMembers },
                                 )
                             }
@@ -1532,54 +1661,117 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         is PurrsSocketEvent.GroupUpdated -> {
-                            _uiState.update { state ->
-                                state.copy(
-                                    isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
-                                    currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
-                                    currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
-                                    currentGroupMembers = event.members,
-                                )
+                            val currentRoomId = _uiState.value.serverRoomId
+                            if (event.roomId.isEmpty() || currentRoomId.isEmpty() || event.roomId == currentRoomId) {
+                                _uiState.update { state ->
+                                    val nextAdminId = event.adminId.ifEmpty {
+                                        event.creatorId.ifEmpty { state.currentGroupAdminId }
+                                    }
+                                    val nextIsAdmin = when {
+                                        event.isAdmin != null -> event.isAdmin
+                                        nextAdminId.isNotEmpty() && !nextAdminId.equals(state.currentGroupAdminId, ignoreCase = true) -> null
+                                        else -> state.currentGroupIsAdmin
+                                    }
+                                    state.copy(
+                                        isCurrentRoomGroup = event.isGroup || state.isCurrentRoomGroup,
+                                        currentGroupName = event.groupName.ifEmpty { state.currentGroupName },
+                                        currentGroupCreatorId = event.creatorId.ifEmpty { state.currentGroupCreatorId },
+                                        currentGroupAdminId = nextAdminId,
+                                        currentGroupIsAdmin = nextIsAdmin,
+                                        currentGroupMembers = event.members,
+                                    )
+                                }
+                            }
+                        }
+
+                        is PurrsSocketEvent.GroupMemberAdded -> {
+                            val currentRoomId = _uiState.value.serverRoomId
+                            if (event.roomId.isEmpty() || currentRoomId.isEmpty() || event.roomId == currentRoomId) {
+                                _uiState.update { state ->
+                                    val nextAdminId = event.adminId.ifEmpty { state.currentGroupAdminId }
+                                    state.copy(
+                                        currentGroupAdminId = nextAdminId,
+                                        currentGroupMembers = event.members,
+                                    )
+                                }
+                                val isSelfTarget = event.memberId.equals(deviceId, ignoreCase = true) ||
+                                    event.memberName.equals(session.activeSender, ignoreCase = true)
+                                if (event.memberName.isNotEmpty() &&
+                                    !isSelfTarget &&
+                                    !isDuplicateRecentAdminToast("add", event.memberId, event.memberName)
+                                ) {
+                                    showToast("${event.memberName} was added to the group")
+                                }
                             }
                         }
 
                         is PurrsSocketEvent.GroupMemberRemoved -> {
-                            _uiState.update { state ->
-                                state.copy(currentGroupMembers = event.members)
-                            }
-                            if (event.memberName.isNotEmpty() && event.memberId != deviceId) {
-                                showToast("${event.memberName} was removed from the group")
+                            val currentRoomId = _uiState.value.serverRoomId
+                            if (event.roomId.isEmpty() || currentRoomId.isEmpty() || event.roomId == currentRoomId) {
+                                _uiState.update { state ->
+                                    val nextAdminId = event.adminId.ifEmpty { state.currentGroupAdminId }
+                                    state.copy(
+                                        currentGroupAdminId = nextAdminId,
+                                        currentGroupMembers = event.members,
+                                    )
+                                }
+                                val isSelfTarget = event.memberId.equals(deviceId, ignoreCase = true) ||
+                                    event.memberName.equals(session.activeSender, ignoreCase = true)
+                                if (event.memberName.isNotEmpty() &&
+                                    !isSelfTarget &&
+                                    !isDuplicateRecentAdminToast("remove", event.memberId, event.memberName)
+                                ) {
+                                    showToast("${event.memberName} was removed from the group")
+                                }
                             }
                         }
 
                         is PurrsSocketEvent.GroupMemberLeft -> {
-                            _uiState.update { state ->
-                                state.copy(currentGroupMembers = event.members)
-                            }
-                            if (event.memberName.isNotEmpty() && event.memberId != deviceId) {
-                                showToast("${event.memberName} left the group")
+                            val currentRoomId = _uiState.value.serverRoomId
+                            if (event.roomId.isEmpty() || currentRoomId.isEmpty() || event.roomId == currentRoomId) {
+                                _uiState.update { state ->
+                                    val nextAdminId = event.adminId.ifEmpty { state.currentGroupAdminId }
+                                    state.copy(
+                                        currentGroupAdminId = nextAdminId,
+                                        currentGroupMembers = event.members,
+                                    )
+                                }
+                                val isSelfTarget = event.memberId.equals(deviceId, ignoreCase = true) ||
+                                    event.memberName.equals(session.activeSender, ignoreCase = true)
+                                if (event.memberName.isNotEmpty() && !isSelfTarget) {
+                                    showToast("${event.memberName} left the group")
+                                }
                             }
                         }
 
                         is PurrsSocketEvent.GroupRemoved -> {
-                            val removedHash = session.roomHash
-                            sessionStore.removeSavedRoom(removedHash)
-                            val notice = if (event.groupName.isNotEmpty()) {
-                                "You were removed from \"${event.groupName}\""
-                            } else {
-                                event.reason.ifEmpty { "You were removed from the group" }
+                            val currentRoomId = _uiState.value.serverRoomId
+                            if (event.roomId.isEmpty() || currentRoomId.isEmpty() || event.roomId == currentRoomId) {
+                                val notice = if (event.groupName.isNotEmpty()) {
+                                    "You were removed from \"${event.groupName}\""
+                                } else {
+                                    event.reason.ifEmpty { "You were removed from this group" }
+                                }
+                                handleEvictedFromActiveGroup(
+                                    roomHash = session.roomHash,
+                                    notice = notice,
+                                )
                             }
-                            returnToPreviousRoom(notice)
                         }
 
                         is PurrsSocketEvent.GroupDeleted -> {
-                            val deletedHash = session.roomHash
-                            sessionStore.removeSavedRoom(deletedHash)
-                            val notice = if (event.groupName.isNotEmpty()) {
-                                "\"${event.groupName}\" was deleted by the creator"
-                            } else {
-                                event.reason.ifEmpty { "Group was deleted by the creator" }
+                            val currentRoomId = _uiState.value.serverRoomId
+                            if (event.roomId.isEmpty() || currentRoomId.isEmpty() || event.roomId == currentRoomId) {
+                                val notice = if (event.groupName.isNotEmpty()) {
+                                    "\"${event.groupName}\" was deleted by the admin"
+                                } else {
+                                    event.reason.ifEmpty { "Group was deleted by the admin" }
+                                }
+                                handleEvictedFromActiveGroup(
+                                    roomHash = session.roomHash,
+                                    notice = notice,
+                                )
                             }
-                            returnToPreviousRoom(notice)
                         }
 
                         PurrsSocketEvent.RoomCleared -> {

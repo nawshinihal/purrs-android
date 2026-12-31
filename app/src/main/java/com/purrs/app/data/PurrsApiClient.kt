@@ -193,7 +193,23 @@ class PurrsApiClient(
 
             val isGroup = room.optBoolean("is_group", room.optBoolean("isGroup", false))
             val groupName = room.optNonNullString("group_name") ?: room.optNonNullString("groupName") ?: ""
-            val creatorId = room.optNonNullString("creator_id") ?: room.optNonNullString("creatorId") ?: ""
+            val adminId = room.optNonNullString("admin_id")
+                ?: room.optNonNullString("adminId")
+                ?: room.optNonNullString("creator_id")
+                ?: room.optNonNullString("creatorId")
+                ?: room.optNonNullString("created_by")
+                ?: room.optNonNullString("createdBy")
+                ?: ""
+            val creatorId = room.optNonNullString("creator_id")
+                ?: room.optNonNullString("creatorId")
+                ?: room.optNonNullString("created_by")
+                ?: room.optNonNullString("createdBy")
+                ?: adminId
+            val isAdmin: Boolean? = when {
+                room.has("is_admin") && !room.isNull("is_admin") -> room.optBoolean("is_admin", false)
+                room.has("isAdmin") && !room.isNull("isAdmin") -> room.optBoolean("isAdmin", false)
+                else -> null
+            }
             val groupMembers = parseGroupMembers(room.optJSONArray("members"))
 
             RoomSnapshot(
@@ -213,6 +229,8 @@ class PurrsApiClient(
                 isGroup = isGroup,
                 groupName = groupName,
                 creatorId = creatorId,
+                adminId = adminId,
+                isAdmin = isAdmin,
                 groupMembers = groupMembers,
                 decryptErrorCount = decryptErrorCount,
                 lastDecryptError = lastDecryptError,
@@ -696,12 +714,14 @@ class PurrsApiClient(
             .put("isGroup", true)
             .put("groupName", groupName)
             .put("creatorId", creatorId)
+            .put("adminId", creatorId)
             .put("sender", creatorName)
             .toString()
 
         val req = Request.Builder()
             .url("$baseUrl/api/groups/create")
             .header("x-room-hash", codeHash)
+            .header("x-user-id", creatorId)
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -716,15 +736,56 @@ class PurrsApiClient(
         }
     }
 
-    suspend fun removeGroupMember(
+    suspend fun addGroupMember(
         codeHash: String,
-        creatorId: String,
+        adminId: String,
+        sender: String,
         targetId: String,
         targetName: String,
     ): List<GroupMember> = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("codeHash", codeHash)
+            .put("adminId", adminId)
+            .put("creatorId", adminId)
+            .put("sender", sender)
+            .put("targetId", targetId.ifEmpty { targetName })
+            .put("targetName", targetName)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/groups/add-member")
+            .header("x-room-hash", codeHash)
+            .apply {
+                if (adminId.isNotEmpty()) header("x-user-id", adminId)
+            }
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to add member")
+            }
+            parseGroupMembers(json.optJSONArray("members"))
+        }
+    }
+
+    suspend fun removeGroupMember(
+        codeHash: String,
+        creatorId: String,
+        sender: String = "",
+        targetId: String,
+        targetName: String,
+    ): List<GroupMember> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("adminId", creatorId)
             .put("creatorId", creatorId)
+            .apply {
+                if (sender.isNotEmpty()) put("sender", sender)
+            }
             .put("targetId", targetId)
             .put("targetName", targetName)
             .toString()
@@ -732,6 +793,9 @@ class PurrsApiClient(
         val req = Request.Builder()
             .url("$baseUrl/api/groups/remove-member")
             .header("x-room-hash", codeHash)
+            .apply {
+                if (creatorId.isNotEmpty()) header("x-user-id", creatorId)
+            }
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -749,15 +813,23 @@ class PurrsApiClient(
     suspend fun deleteGroup(
         codeHash: String,
         creatorId: String,
+        sender: String = "",
     ) = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("codeHash", codeHash)
+            .put("adminId", creatorId)
             .put("creatorId", creatorId)
+            .apply {
+                if (sender.isNotEmpty()) put("sender", sender)
+            }
             .toString()
 
         val req = Request.Builder()
             .url("$baseUrl/api/groups/delete")
             .header("x-room-hash", codeHash)
+            .apply {
+                if (creatorId.isNotEmpty()) header("x-user-id", creatorId)
+            }
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
