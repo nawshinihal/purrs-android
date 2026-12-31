@@ -1657,6 +1657,54 @@ app.post("/api/groups/leave", async (req, res) => {
   }
 });
 
+// Lightweight per-IP rate guard for GET /api/rooms/check (60 req / 60s)
+const ROOM_CHECK_RATE_WINDOW_MS = 60_000;
+const ROOM_CHECK_RATE_LIMIT = 60;
+const roomCheckRateHits = new Map();
+
+function isRoomCheckRateLimited(req) {
+  const now = Date.now();
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  const ip = forwarded || req.ip || req.socket?.remoteAddress || "unknown";
+  if (roomCheckRateHits.size > 1000) {
+    for (const [k, entry] of roomCheckRateHits.entries()) {
+      if (now - entry.start >= ROOM_CHECK_RATE_WINDOW_MS) {
+        roomCheckRateHits.delete(k);
+      }
+    }
+  }
+  const entry = roomCheckRateHits.get(ip);
+  if (!entry || now - entry.start >= ROOM_CHECK_RATE_WINDOW_MS) {
+    roomCheckRateHits.set(ip, { start: now, count: 1 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > ROOM_CHECK_RATE_LIMIT;
+}
+
+// Lightweight secret-code availability check (case-insensitive against LOWER(code_hash), no extra data leaked)
+app.get("/api/rooms/check", async (req, res) => {
+  try {
+    if (isRoomCheckRateLimited(req)) {
+      return res.status(429).json({ error: "Too many requests." });
+    }
+    const codeHash = normalizeRoomKey(
+      req.query?.code || req.query?.codeHash || req.query?.roomId || ""
+    );
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid code." });
+    }
+    const existing = await pool.query(
+      `SELECT 1 FROM rooms WHERE LOWER(code_hash) = LOWER($1) LIMIT 1`,
+      [codeHash]
+    );
+    return res.json({ available: existing.rows.length === 0 });
+  } catch (err) {
+    console.error("GET /api/rooms/check error:", err);
+    return res.status(500).json({ error: "Check failed." });
+  }
+});
+
 // Check if a target codeHash already has messages (before migration)
 app.post("/api/rooms/check", async (req, res) => {
   try {
