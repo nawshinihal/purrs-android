@@ -346,13 +346,35 @@ fun SettingsDrawer(
                                 )
                                 HairlineDivider()
 
-                                // Nicknames (Messenger-style, strictly other person only)
-                                val otherKey = PurrsConstants.otherSender(activeSender)
-                                val nickSummary = if (otherKey.isNotEmpty()) {
-                                    nicknames[otherKey]?.takeIf { it.isNotBlank() } ?: "Set"
+                                // Nicknames (Messenger-style, strictly other real members only)
+                                val realOtherMembers = remember(activeSender, knownMembers, currentGroupMembers) {
+                                    buildSet {
+                                        currentGroupMembers.forEach { m ->
+                                            if (m.name.isNotBlank() && !m.name.equals(activeSender, ignoreCase = true)) {
+                                                add(m.name)
+                                            }
+                                        }
+                                        knownMembers.forEach { m ->
+                                            if (m.isNotBlank() && !m.equals(activeSender, ignoreCase = true)) {
+                                                add(m)
+                                            }
+                                        }
+                                    }
+                                }
+                                val nickSummary = if (realOtherMembers.isEmpty()) {
+                                    ""
                                 } else {
-                                    val count = nicknames.keys.count { !it.equals(activeSender, ignoreCase = true) }
-                                    if (count > 0) "$count set" else "Set"
+                                    val otherKey = PurrsConstants.otherSender(activeSender)
+                                    if (otherKey.isNotEmpty() && realOtherMembers.any { it.equals(otherKey, ignoreCase = true) }) {
+                                        nicknames[otherKey]?.takeIf { it.isNotBlank() } ?: "Set"
+                                    } else {
+                                        val count = nicknames.entries.count { (k, v) ->
+                                            v.isNotBlank() &&
+                                                !k.equals(activeSender, ignoreCase = true) &&
+                                                realOtherMembers.any { m -> m.equals(k, ignoreCase = true) }
+                                        }
+                                        if (count > 0) "$count set" else "Set"
+                                    }
                                 }
                                 DrawerNavRow(
                                     icon = Icons.Rounded.Edit,
@@ -1539,20 +1561,19 @@ private fun NicknamesSubViewContent(
         }
     }
 
-    val editableTargets = remember(activeSender, isGroupRoom, knownMembers, groupMembers) {
+    val editableTargets = remember(activeSender, knownMembers, groupMembers) {
         val list = LinkedHashSet<String>()
-        val other = PurrsConstants.otherSender(activeSender)
-        if (!isGroupRoom && other.isNotEmpty()) {
-            list.add(other)
-        } else {
-            groupMembers.forEach { m ->
-                if (!m.name.equals(activeSender, ignoreCase = true)) list.add(m.name)
-            }
-            knownMembers.forEach { m ->
-                if (!m.equals(activeSender, ignoreCase = true)) list.add(m)
+        groupMembers.forEach { m ->
+            if (m.name.isNotBlank() && !m.name.equals(activeSender, ignoreCase = true)) {
+                list.add(m.name)
             }
         }
-        list.filterNot { it.equals(activeSender, ignoreCase = true) }
+        knownMembers.forEach { m ->
+            if (m.isNotBlank() && !m.equals(activeSender, ignoreCase = true)) {
+                list.add(m)
+            }
+        }
+        list.toList()
     }
 
     Text(
@@ -1586,7 +1607,7 @@ private fun NicknamesSubViewContent(
 
     if (editableTargets.isEmpty()) {
         Text(
-            text = "No other room members yet.",
+            text = "No one else has joined this room yet.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textMuted,
             modifier = Modifier.padding(16.dp),

@@ -185,6 +185,7 @@ fun ExpandableMoodBar(
     myMood: String,
     otherMood: String,
     allMoods: Map<String, String> = emptyMap(),
+    knownMembers: Set<String> = emptySet(),
     nicknames: Map<String, String> = emptyMap(),
     isGroupRoom: Boolean = false,
     onSelectMood: (String) -> Unit,
@@ -192,15 +193,15 @@ fun ExpandableMoodBar(
     val colors = PurrsThemeTokens.colors
     var expanded by remember { mutableStateOf(false) }
     val myInitial = PurrsConstants.displayName(activeSender, nicknames)
-    val otherSenderKey = PurrsConstants.otherSender(activeSender)
-    val otherInitial = if (otherSenderKey.isNotEmpty()) {
-        PurrsConstants.displayName(otherSenderKey, nicknames)
-    } else {
-        val firstOther = allMoods.keys.firstOrNull { it != activeSender }
-        if (firstOther != null) PurrsConstants.displayName(firstOther, nicknames) else "Partner"
+    val realOtherMembers = remember(knownMembers, activeSender) {
+        knownMembers.filter { it.isNotBlank() && !it.equals(activeSender, ignoreCase = true) }
     }
-    val otherMemberMoods = remember(allMoods, activeSender) {
-        allMoods.entries.filter { it.key != activeSender && it.value.isNotBlank() }
+    val activePartnerMoods = remember(allMoods, activeSender, realOtherMembers) {
+        allMoods.entries.filter { (senderKey, moodValue) ->
+            moodValue.isNotBlank() &&
+                !senderKey.equals(activeSender, ignoreCase = true) &&
+                realOtherMembers.any { member -> member.equals(senderKey, ignoreCase = true) }
+        }
     }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -249,31 +250,30 @@ fun ExpandableMoodBar(
                     )
                 }
 
-                Text(
-                    text = "·",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
-                )
+                if (activePartnerMoods.isNotEmpty()) {
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                    )
 
-                val othersMoodSummary = if (isGroupRoom) {
-                    if (otherMemberMoods.isEmpty()) {
-                        "No moods yet"
-                    } else {
-                        otherMemberMoods.joinToString(" · ") { (k, v) ->
+                    val partnerMoodSummary = if (isGroupRoom) {
+                        activePartnerMoods.joinToString(" · ") { (k, v) ->
                             "${PurrsConstants.displayName(k, nicknames)}: $v"
                         }
+                    } else {
+                        val (partnerKey, partnerMood) = activePartnerMoods.first()
+                        "${PurrsConstants.displayName(partnerKey, nicknames)}: $partnerMood"
                     }
-                } else {
-                    if (otherMood.isNotEmpty()) "$otherInitial: $otherMood" else "$otherInitial: —"
-                }
 
-                Text(
-                    text = othersMoodSummary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = if (otherMood.isNotEmpty() || otherMemberMoods.isNotEmpty()) colors.text else colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    Text(
+                        text = partnerMoodSummary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(6.dp))

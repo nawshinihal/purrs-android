@@ -157,8 +157,7 @@ data class PurrsUiState(
             if (activeSender.isNotEmpty()) set.add(activeSender)
             messages.forEach { if (it.sender.isNotEmpty()) set.add(it.sender) }
             onlineMembers.forEach { if (it.isNotEmpty()) set.add(it) }
-            allMoods.keys.forEach { if (it.isNotEmpty()) set.add(it) }
-            memberLastSeen.keys.forEach { if (it.isNotEmpty()) set.add(it) }
+            currentGroupMembers.forEach { if (it.name.isNotEmpty()) set.add(it.name) }
             return set
         }
 

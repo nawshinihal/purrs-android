@@ -621,6 +621,7 @@ fun ChatScreen(
                 myMood = state.myMood,
                 otherMood = state.otherMood,
                 allMoods = state.allMoods,
+                knownMembers = state.knownMembers,
                 nicknames = state.effectiveDisplayNames,
                 isGroupRoom = state.isGroupRoom,
                 onSelectMood = onUpdateMood,
