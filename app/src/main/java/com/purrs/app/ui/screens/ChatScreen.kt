@@ -112,6 +112,7 @@ import com.purrs.app.data.GroupMember
 import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.RoomSwitcherActions
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.data.StorageMediaActions
@@ -241,11 +242,7 @@ fun ChatScreen(
     onOpenUpdateDialog: () -> Unit,
     appearanceActions: AppearanceActions,
     storageActions: StorageMediaActions,
-    onRefreshRoomUnread: () -> Unit,
-    onSwitchRoom: (SavedRoom) -> Unit,
-    onJoinAnotherRoom: () -> Unit,
-    onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
-    onJoinGroup: (secretCode: String, displayName: String) -> Unit,
+    roomActions: RoomSwitcherActions,
     onRemoveGroupMember: (GroupMember) -> Unit,
     onDeleteGroup: () -> Unit,
     onExitGroup: () -> Unit,
@@ -851,39 +848,45 @@ fun ChatScreen(
                     .width(20.dp)
                     .fillMaxHeight()
                     .pointerInput(Unit) {
-                        var dragAccum = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onDragEnd = { dragAccum = 0f },
-                            onDragCancel = { dragAccum = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
-                                if (dragAmount > 0f) {
-                                    dragAccum += dragAmount
-                                    if (dragAccum > 36f) {
-                                        dragAccum = 0f
-                                        showRoomSwitcher = true
+                        try {
+                            var dragAccum = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragAccum = 0f },
+                                onDragEnd = { dragAccum = 0f },
+                                onDragCancel = { dragAccum = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (dragAmount > 0f) {
+                                        dragAccum += dragAmount
+                                        if (dragAccum > 36f) {
+                                            dragAccum = 0f
+                                            showRoomSwitcher = true
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Non-fatal gesture guard
+                        }
                     },
             )
         }
 
-        // Minimal flat Discord-style left Room Switcher drawer
-        RoomSwitcherDrawer(
-            visible = showRoomSwitcher,
-            activeRoomHash = state.activeRoomHash,
-            activeSender = state.activeSender,
-            savedRooms = state.savedRooms,
-            unreadRoomHashes = state.unreadRoomHashes,
-            onDismiss = { showRoomSwitcher = false },
-            onRefreshUnread = onRefreshRoomUnread,
-            onSwitchRoom = onSwitchRoom,
-            onCreateGroup = onCreateGroup,
-            onJoinGroup = onJoinGroup,
-            onJoinAnotherRoom = onJoinAnotherRoom,
-        )
+        // Minimal flat Discord-style left Room Switcher drawer (lazy: only mounted when opened)
+        if (showRoomSwitcher) {
+            RoomSwitcherDrawer(
+                activeRoomHash = state.activeRoomHash,
+                activeSender = state.activeSender,
+                activeDisplayName = state.activeDisplayName,
+                isActiveRoomGroup = state.isCurrentRoomGroup,
+                activeGroupName = state.currentGroupName,
+                savedRooms = state.savedRooms,
+                unreadRoomHashes = state.unreadRoomHashes,
+                roomActions = roomActions,
+                onDismiss = { showRoomSwitcher = false },
+            )
+        }
 
         // Plain Messenger-style right-to-left slide-out Settings drawer
         SettingsDrawer(
@@ -918,10 +921,10 @@ fun ChatScreen(
             onDismiss = { showSettings = false },
             appearanceActions = appearanceActions,
             storageActions = storageActions,
-            onSwitchRoom = onSwitchRoom,
-            onJoinAnotherRoom = onJoinAnotherRoom,
-            onCreateGroup = onCreateGroup,
-            onJoinGroup = onJoinGroup,
+            onSwitchRoom = roomActions.onSwitchRoom,
+            onJoinAnotherRoom = roomActions.onJoinAnotherRoom,
+            onCreateGroup = roomActions.onCreateGroup,
+            onJoinGroup = roomActions.onJoinGroup,
             onRemoveGroupMember = onRemoveGroupMember,
             onDeleteGroup = onDeleteGroup,
             onExitGroup = onExitGroup,
@@ -1170,7 +1173,7 @@ private fun BoxScope.ToastPillOverlay(
 private fun ChatHeader(
     headerTitle: String,
     activeSender: String,
-    nicknames: Map<String, String> = emptyMap(),
+    nicknames: Map<String, String>,
     isConnected: Boolean,
     otherOnline: Boolean,
     otherPresenceLastSeen: Long,
@@ -1431,7 +1434,8 @@ private fun TypingIndicatorRow(
             "Typing"
         } else {
             val names = typingMembers.map { PurrsConstants.displayName(it, nicknames) }
-            if (names.size == 1) "${names[0]} is typing"
+            val firstName = names.firstOrNull().orEmpty()
+            if (names.size == 1 && firstName.isNotEmpty()) "$firstName is typing"
             else "${names.take(2).joinToString(", ")} are typing"
         }
     }

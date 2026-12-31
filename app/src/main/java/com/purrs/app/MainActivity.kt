@@ -9,9 +9,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.purrs.app.data.AppearanceActions
+import com.purrs.app.data.CrashRecorder
+import com.purrs.app.data.RoomSwitcherActions
 import com.purrs.app.data.StorageMediaActions
+import com.purrs.app.ui.components.CrashTraceDialog
 import com.purrs.app.ui.components.UpdateDialog
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
@@ -25,11 +31,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashRecorder.install(this)
         enableEdgeToEdge()
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val voicePlayback by viewModel.voicePlayback.collectAsStateWithLifecycle()
+            var lastCrashTrace by remember {
+                mutableStateOf(CrashRecorder.readLastCrashTrace(applicationContext))
+            }
 
             LaunchedEffect(state.preferences.darkMode) {
                 if (state.preferences.darkMode) {
@@ -146,11 +156,13 @@ class MainActivity : ComponentActivity() {
                             onSetSaveVideosWifiOnly = viewModel::setSaveVideosWifiOnly,
                             onRefreshStorageUsage = { viewModel.refreshStorageUsage(forceRefresh = true) },
                         ),
-                        onRefreshRoomUnread = viewModel::refreshOtherRoomsUnread,
-                        onSwitchRoom = viewModel::switchToSavedRoom,
-                        onJoinAnotherRoom = viewModel::openJoinAnotherRoom,
-                        onCreateGroup = viewModel::createGroupRoom,
-                        onJoinGroup = viewModel::joinGroupRoom,
+                        roomActions = RoomSwitcherActions(
+                            onRefreshRoomUnread = viewModel::refreshOtherRoomsUnread,
+                            onSwitchRoom = viewModel::switchToSavedRoom,
+                            onJoinAnotherRoom = viewModel::openJoinAnotherRoom,
+                            onCreateGroup = viewModel::createGroupRoom,
+                            onJoinGroup = viewModel::joinGroupRoom,
+                        ),
                         onRemoveGroupMember = viewModel::removeGroupMember,
                         onDeleteGroup = viewModel::deleteCurrentGroup,
                         onExitGroup = viewModel::exitCurrentGroup,
@@ -167,6 +179,17 @@ class MainActivity : ComponentActivity() {
                         onDismiss = viewModel::dismissUpdateDialog,
                         onStartDownload = viewModel::startUpdateDownload,
                         onInstallReadyApk = viewModel::installReadyUpdate,
+                    )
+                }
+
+                val crashReport = lastCrashTrace
+                if (!crashReport.isNullOrBlank()) {
+                    CrashTraceDialog(
+                        trace = crashReport,
+                        onDismiss = {
+                            CrashRecorder.clearLastCrashTrace(applicationContext)
+                            lastCrashTrace = null
+                        },
                     )
                 }
             }

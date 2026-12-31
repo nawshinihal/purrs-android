@@ -9,6 +9,7 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.purrs.app.data.CrashRecorder
 import com.purrs.app.data.MediaRepository
 import com.purrs.app.data.PurrsApiClient
 import com.purrs.app.data.PurrsSocketClient
@@ -43,6 +44,7 @@ class PurrsApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        CrashRecorder.install(this)
 
         // Standard REST / media OkHttpClient with bounded request timeouts (supports up to 20MB encrypted attachments)
         okHttpClient = OkHttpClient.Builder()

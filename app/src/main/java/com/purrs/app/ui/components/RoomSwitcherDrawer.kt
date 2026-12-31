@@ -1,12 +1,6 @@
 package com.purrs.app.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,253 +51,296 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.purrs.app.data.PurrsConstants
+import com.purrs.app.data.RoomSwitcherActions
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import kotlinx.coroutines.CancellationException
 
 /**
  * Minimal, flat Discord-style left slide-out Room Switcher drawer.
- * Displays all joined 1-on-1 rooms and groups with circular initial avatars,
- * active accent rail highlight, subtle unread dots, and pinned quick actions at the bottom.
+ * Only composed when opened (zero layout/measurement overhead on initial ChatScreen entry).
+ * Gracefully falls back to the single active room if saved room list loading/mapping fails.
  */
 @Composable
 fun RoomSwitcherDrawer(
-    visible: Boolean,
     activeRoomHash: String,
     activeSender: String,
+    activeDisplayName: String,
+    isActiveRoomGroup: Boolean,
+    activeGroupName: String,
     savedRooms: List<SavedRoom>,
     unreadRoomHashes: Set<String>,
+    roomActions: RoomSwitcherActions,
     onDismiss: () -> Unit,
-    onRefreshUnread: () -> Unit,
-    onSwitchRoom: (SavedRoom) -> Unit,
-    onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
-    onJoinGroup: (secretCode: String, displayName: String) -> Unit,
-    onJoinAnotherRoom: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showJoinGroupDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(visible) {
-        if (visible) {
-            try {
-                onRefreshUnread()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Non-fatal unread room refresh
+    LaunchedEffect(activeRoomHash) {
+        try {
+            roomActions.onRefreshRoomUnread()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Non-fatal unread room refresh
+        }
+    }
+
+    BackHandler(enabled = true) {
+        onDismiss()
+    }
+
+    val defaultGroupDisplayName = remember(activeSender, activeDisplayName) {
+        try {
+            when {
+                activeDisplayName.isNotBlank() -> activeDisplayName.trim()
+                PurrsConstants.isLegacyTwoUserSender(activeSender) -> ""
+                else -> activeSender.trim()
+            }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    // Safely resolve joined rooms with automatic fallback to the single active room
+    val resolvedRooms = remember(
+        savedRooms,
+        activeRoomHash,
+        activeSender,
+        activeDisplayName,
+        isActiveRoomGroup,
+        activeGroupName,
+    ) {
+        try {
+            val cleaned = savedRooms.filter { it.roomHash.isNotBlank() }
+            if (cleaned.any { it.roomHash == activeRoomHash } || activeRoomHash.isBlank()) {
+                cleaned
+            } else {
+                val fallbackActive = SavedRoom(
+                    secretCode = "",
+                    roomHash = activeRoomHash,
+                    sender = activeSender.ifBlank { "me" },
+                    displayName = activeDisplayName,
+                    isLegacyRoom = !isActiveRoomGroup && PurrsConstants.isLegacyTwoUserSender(activeSender),
+                    isGroup = isActiveRoomGroup,
+                    groupName = activeGroupName,
+                )
+                listOf(fallbackActive) + cleaned
+            }
+        } catch (_: Throwable) {
+            if (activeRoomHash.isNotBlank()) {
+                listOf(
+                    SavedRoom(
+                        secretCode = "",
+                        roomHash = activeRoomHash,
+                        sender = activeSender.ifBlank { "me" },
+                        displayName = activeDisplayName,
+                        isLegacyRoom = !isActiveRoomGroup && PurrsConstants.isLegacyTwoUserSender(activeSender),
+                        isGroup = isActiveRoomGroup,
+                        groupName = activeGroupName,
+                    )
+                )
+            } else {
+                emptyList()
             }
         }
     }
 
-    BackHandler(enabled = visible) {
-        onDismiss()
+    val directRooms = remember(resolvedRooms) {
+        try {
+            resolvedRooms.filterNot { it.isGroup }
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
-
-    val defaultGroupDisplayName = remember(activeSender) {
-        if (PurrsConstants.isLegacyTwoUserSender(activeSender)) "" else activeSender
+    val groupRooms = remember(resolvedRooms) {
+        try {
+            resolvedRooms.filter { it.isGroup }
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
-
-    val directRooms = remember(savedRooms) { savedRooms.filterNot { it.isGroup } }
-    val groupRooms = remember(savedRooms) { savedRooms.filter { it.isGroup } }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Dimmed backdrop scrim
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(animationSpec = tween(200)),
-            exit = fadeOut(animationSpec = tween(170)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.40f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.40f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
 
-        // Left-to-right full-height flat slide-out drawer
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInHorizontally(
-                initialOffsetX = { -it },
-                animationSpec = tween(220),
-            ),
-            exit = slideOutHorizontally(
-                targetOffsetX = { -it },
-                animationSpec = tween(180),
-            ),
-            modifier = Modifier.align(Alignment.CenterStart),
+        // Flat constraint-safe left drawer panel
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxWidth(0.80f)
+                .widthIn(min = 240.dp, max = 304.dp)
+                .fillMaxHeight()
+                .background(colors.surface)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.80f)
-                    .widthIn(max = 304.dp)
+                    .weight(1f)
                     .fillMaxHeight()
-                    .background(colors.surface)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             ) {
-                Column(
+                // Drawer top header
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Drawer top header
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "Rooms",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.text,
-                            )
-                            if (savedRooms.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(colors.surfaceSubtle)
-                                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                                ) {
-                                    Text(
-                                        text = "${savedRooms.size}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = colors.textMuted,
-                                    )
-                                }
-                            }
-                        }
-
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close rooms",
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-                    // Scrollable vertical room list
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (savedRooms.isEmpty()) {
-                            Text(
-                                text = "No rooms joined yet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            )
-                        } else {
-                            if (directRooms.isNotEmpty()) {
-                                RoomSectionLabel("Direct")
-                                directRooms.forEach { room ->
-                                    val isActive = room.roomHash == activeRoomHash
-                                    val hasUnread = !isActive && unreadRoomHashes.contains(room.roomHash)
-                                    RoomRailItem(
-                                        room = room,
-                                        isActive = isActive,
-                                        hasUnread = hasUnread,
-                                        onClick = {
-                                            onDismiss()
-                                            if (!isActive) {
-                                                onSwitchRoom(room)
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (groupRooms.isNotEmpty()) {
-                                if (directRooms.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                }
-                                RoomSectionLabel("Groups")
-                                groupRooms.forEach { room ->
-                                    val isActive = room.roomHash == activeRoomHash
-                                    val hasUnread = !isActive && unreadRoomHashes.contains(room.roomHash)
-                                    RoomRailItem(
-                                        room = room,
-                                        isActive = isActive,
-                                        hasUnread = hasUnread,
-                                        onClick = {
-                                            onDismiss()
-                                            if (!isActive) {
-                                                onSwitchRoom(room)
-                                            }
-                                        },
-                                    )
-                                }
+                        Text(
+                            text = "Rooms",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.text,
+                        )
+                        if (resolvedRooms.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.surfaceSubtle)
+                                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "${resolvedRooms.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.textMuted,
+                                )
                             }
                         }
                     }
 
-                    HorizontalDivider(thickness = 1.dp, color = colors.border)
-
-                    // Bottom quick actions
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(34.dp),
                     ) {
-                        RoomQuickActionRow(
-                            icon = Icons.Rounded.GroupAdd,
-                            label = "Create Group",
-                            onClick = { showCreateGroupDialog = true },
-                        )
-                        RoomQuickActionRow(
-                            icon = Icons.Rounded.Groups,
-                            label = "Join Group",
-                            onClick = { showJoinGroupDialog = true },
-                        )
-                        RoomQuickActionRow(
-                            icon = Icons.Rounded.PersonAdd,
-                            label = "Join Another 1-on-1 Room",
-                            onClick = {
-                                onDismiss()
-                                onJoinAnotherRoom()
-                            },
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close rooms",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
 
-                // Subtle 1dp right hairline border
-                Box(
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+                // Scrollable vertical room list
+                Column(
                     modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(colors.border),
-                )
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (resolvedRooms.isEmpty()) {
+                        Text(
+                            text = "No rooms joined yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    } else {
+                        if (directRooms.isNotEmpty()) {
+                            RoomSectionLabel("Direct")
+                            directRooms.forEach { room ->
+                                val isActive = room.roomHash == activeRoomHash
+                                val hasUnread = !isActive && unreadRoomHashes.contains(room.roomHash)
+                                RoomRailItem(
+                                    room = room,
+                                    isActive = isActive,
+                                    hasUnread = hasUnread,
+                                    onClick = {
+                                        onDismiss()
+                                        if (!isActive && room.secretCode.isNotBlank()) {
+                                            roomActions.onSwitchRoom(room)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        if (groupRooms.isNotEmpty()) {
+                            if (directRooms.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            RoomSectionLabel("Groups")
+                            groupRooms.forEach { room ->
+                                val isActive = room.roomHash == activeRoomHash
+                                val hasUnread = !isActive && unreadRoomHashes.contains(room.roomHash)
+                                RoomRailItem(
+                                    room = room,
+                                    isActive = isActive,
+                                    hasUnread = hasUnread,
+                                    onClick = {
+                                        onDismiss()
+                                        if (!isActive && room.secretCode.isNotBlank()) {
+                                            roomActions.onSwitchRoom(room)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.border)
+
+                // Bottom quick actions
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                ) {
+                    RoomQuickActionRow(
+                        icon = Icons.Rounded.GroupAdd,
+                        label = "Create Group",
+                        onClick = { showCreateGroupDialog = true },
+                    )
+                    RoomQuickActionRow(
+                        icon = Icons.Rounded.Groups,
+                        label = "Join Group",
+                        onClick = { showJoinGroupDialog = true },
+                    )
+                    RoomQuickActionRow(
+                        icon = Icons.Rounded.PersonAdd,
+                        label = "Join Another 1-on-1 Room",
+                        onClick = {
+                            onDismiss()
+                            roomActions.onJoinAnotherRoom()
+                        },
+                    )
+                }
             }
+
+            // Subtle 1dp right hairline border
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(colors.border),
+            )
         }
     }
 
@@ -314,7 +351,7 @@ fun RoomSwitcherDrawer(
             onConfirm = { groupName, code, displayName ->
                 showCreateGroupDialog = false
                 onDismiss()
-                onCreateGroup(groupName, code, displayName)
+                roomActions.onCreateGroup(groupName, code, displayName)
             },
         )
     }
@@ -326,7 +363,7 @@ fun RoomSwitcherDrawer(
             onConfirm = { code, displayName ->
                 showJoinGroupDialog = false
                 onDismiss()
-                onJoinGroup(code, displayName)
+                roomActions.onJoinGroup(code, displayName)
             },
         )
     }
@@ -356,16 +393,24 @@ private fun RoomRailItem(
 ) {
     val colors = PurrsThemeTokens.colors
     val title = remember(room) {
-        when {
-            room.isGroup -> room.groupName.ifBlank { "Group" }
-            room.partnerLabel.isNotBlank() -> room.partnerLabel
-            room.isLegacyRoom -> "Room 1"
-            else -> "Room #${room.roomHash.take(6)}"
+        try {
+            when {
+                room.isGroup -> room.groupName.trim().ifEmpty { "Group" }
+                room.partnerLabel.isNotBlank() -> room.partnerLabel.trim()
+                room.isLegacyRoom -> "Room 1"
+                else -> "Room #${room.roomHash.take(6).ifEmpty { "chat" }}"
+            }
+        } catch (_: Throwable) {
+            "Room"
         }
     }
     val subtitle = remember(room) {
-        val who = room.displayName.ifBlank { PurrsConstants.senderInitial(room.sender) }
-        if (room.isGroup) "Group · $who" else "1-on-1 · $who"
+        try {
+            val who = room.displayName.trim().ifEmpty { PurrsConstants.senderInitial(room.sender) }
+            if (room.isGroup) "Group · $who" else "1-on-1 · $who"
+        } catch (_: Throwable) {
+            if (room.isGroup) "Group" else "1-on-1"
+        }
     }
     val avatarInitials = remember(title, room) {
         roomAvatarInitials(title, room)
@@ -382,7 +427,7 @@ private fun RoomRailItem(
         Box(
             modifier = Modifier
                 .width(3.dp)
-                .height(if (isActive) 24.dp else if (hasUnread) 10.dp else 0.dp)
+                .height(if (isActive) 24.dp else if (hasUnread) 10.dp else 1.dp)
                 .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
                 .background(if (isActive || hasUnread) colors.accent else Color.Transparent),
         )
@@ -488,6 +533,7 @@ private fun RoomQuickActionRow(
 private fun roomAvatarInitials(title: String, room: SavedRoom): String {
     return try {
         val clean = title.trim()
+        if (clean.isEmpty()) return "#"
         if (clean.startsWith("Room #")) {
             return room.roomHash.take(2).uppercase().ifEmpty { "#" }
         }
@@ -495,9 +541,13 @@ private fun roomAvatarInitials(title: String, room: SavedRoom): String {
             return "R1"
         }
         val words = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val firstWord = words.getOrNull(0).orEmpty()
+        val secondWord = words.getOrNull(1).orEmpty()
+        val c1 = firstWord.firstOrNull()?.uppercaseChar()
+        val c2 = secondWord.firstOrNull()?.uppercaseChar()
         when {
-            words.size >= 2 -> "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
-            words.size == 1 -> words[0].take(2).uppercase()
+            c1 != null && c2 != null -> "$c1$c2"
+            firstWord.isNotEmpty() -> firstWord.take(2).uppercase()
             else -> "#"
         }
     } catch (_: Throwable) {

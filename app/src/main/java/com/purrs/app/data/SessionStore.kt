@@ -59,35 +59,39 @@ class SessionStore(context: Context) {
         groupName: String? = null,
         displayName: String? = null,
     ) {
-        val cleanCode = secretCode.trim()
-        val cleanSender = sender.trim()
-        if (cleanCode.isEmpty() || cleanSender.isEmpty()) return
+        try {
+            val cleanCode = secretCode.trim()
+            val cleanSender = sender.trim()
+            if (cleanCode.isEmpty() || cleanSender.isEmpty()) return
 
-        val hash = roomHash ?: PurrsCrypto.sha256Hex(cleanCode)
-        val existing = loadSavedRooms().firstOrNull { it.roomHash == hash }
-        val resolvedDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: existing?.displayName?.takeIf { it.isNotEmpty() }
-            ?: ""
+            val hash = roomHash ?: PurrsCrypto.sha256Hex(cleanCode)
+            val existing = loadSavedRooms().firstOrNull { it.roomHash == hash }
+            val resolvedDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: existing?.displayName?.takeIf { it.isNotEmpty() }
+                ?: ""
 
-        prefs.edit()
-            .putString(KEY_CODE, cleanCode)
-            .putString(KEY_SENDER, cleanSender)
-            .putString(KEY_DISPLAY_NAME, resolvedDisplayName)
-            .apply()
+            prefs.edit()
+                .putString(KEY_CODE, cleanCode)
+                .putString(KEY_SENDER, cleanSender)
+                .putString(KEY_DISPLAY_NAME, resolvedDisplayName)
+                .apply()
 
-        rememberRoom(
-            SavedRoom(
-                secretCode = cleanCode,
-                roomHash = hash,
-                sender = cleanSender,
-                displayName = resolvedDisplayName,
-                partnerLabel = existing?.partnerLabel ?: "",
-                isLegacyRoom = if (isGroup == true) false else (existing?.isLegacyRoom ?: PurrsConstants.isLegacyTwoUserSender(cleanSender)),
-                isGroup = isGroup ?: (existing?.isGroup ?: false),
-                groupName = groupName?.takeIf { it.isNotBlank() } ?: (existing?.groupName ?: ""),
-                lastUsedAt = System.currentTimeMillis(),
+            rememberRoom(
+                SavedRoom(
+                    secretCode = cleanCode,
+                    roomHash = hash,
+                    sender = cleanSender,
+                    displayName = resolvedDisplayName,
+                    partnerLabel = existing?.partnerLabel ?: "",
+                    isLegacyRoom = if (isGroup == true) false else (existing?.isLegacyRoom ?: PurrsConstants.isLegacyTwoUserSender(cleanSender)),
+                    isGroup = isGroup ?: (existing?.isGroup ?: false),
+                    groupName = groupName?.takeIf { it.isNotBlank() } ?: (existing?.groupName ?: ""),
+                    lastUsedAt = System.currentTimeMillis(),
+                )
             )
-        )
+        } catch (_: Throwable) {
+            // Safe guard
+        }
     }
 
     fun updateRoomPartnerLabel(roomHash: String, partnerLabel: String) {
@@ -127,23 +131,35 @@ class SessionStore(context: Context) {
     }
 
     fun clearSession() {
-        prefs.edit()
-            .remove(KEY_CODE)
-            .remove(KEY_SENDER)
-            .remove(KEY_DISPLAY_NAME)
-            .apply()
+        try {
+            prefs.edit()
+                .remove(KEY_CODE)
+                .remove(KEY_SENDER)
+                .remove(KEY_DISPLAY_NAME)
+                .apply()
+        } catch (_: Throwable) {
+            // Safe guard
+        }
     }
 
     fun rememberRoom(room: SavedRoom) {
-        val existing = loadSavedRooms().toMutableList()
-        existing.removeAll { it.roomHash == room.roomHash }
-        existing.add(0, room)
-        saveRoomsList(existing.take(MAX_SAVED_ROOMS))
+        try {
+            val existing = loadSavedRooms().toMutableList()
+            existing.removeAll { it.roomHash == room.roomHash }
+            existing.add(0, room)
+            saveRoomsList(existing.take(MAX_SAVED_ROOMS))
+        } catch (_: Throwable) {
+            // Safe guard
+        }
     }
 
     fun removeSavedRoom(roomHash: String) {
-        val filtered = loadSavedRooms().filterNot { it.roomHash == roomHash }
-        saveRoomsList(filtered)
+        try {
+            val filtered = loadSavedRooms().filterNot { it.roomHash == roomHash }
+            saveRoomsList(filtered)
+        } catch (_: Throwable) {
+            // Safe guard
+        }
     }
 
     fun loadSavedRooms(): List<SavedRoom> = try {
@@ -203,29 +219,37 @@ class SessionStore(context: Context) {
     }
 
     private fun saveRoomsList(rooms: List<SavedRoom>) {
-        val arr = JSONArray()
-        for (room in rooms) {
-            arr.put(
-                JSONObject()
-                    .put("code", room.secretCode)
-                    .put("hash", room.roomHash)
-                    .put("sender", room.sender)
-                    .put("displayName", room.displayName)
-                    .put("partnerLabel", room.partnerLabel)
-                    .put("legacy", room.isLegacyRoom)
-                    .put("isGroup", room.isGroup)
-                    .put("groupName", room.groupName)
-                    .put("lastUsedAt", room.lastUsedAt)
-            )
+        try {
+            val arr = JSONArray()
+            for (room in rooms) {
+                arr.put(
+                    JSONObject()
+                        .put("code", room.secretCode)
+                        .put("hash", room.roomHash)
+                        .put("sender", room.sender)
+                        .put("displayName", room.displayName)
+                        .put("partnerLabel", room.partnerLabel)
+                        .put("legacy", room.isLegacyRoom)
+                        .put("isGroup", room.isGroup)
+                        .put("groupName", room.groupName)
+                        .put("lastUsedAt", room.lastUsedAt)
+                )
+            }
+            prefs.edit().putString(KEY_SAVED_ROOMS, arr.toString()).apply()
+        } catch (_: Throwable) {
+            // Safe guard
         }
-        prefs.edit().putString(KEY_SAVED_ROOMS, arr.toString()).apply()
     }
 
     /**
      * Synchronously wipes all stored credentials, unlocked rooms, and preferences for instant panic exit.
      */
     fun wipeAllSync() {
-        prefs.edit().clear().commit()
+        try {
+            prefs.edit().clear().commit()
+        } catch (_: Throwable) {
+            // Safe guard
+        }
     }
 
     fun hasSeenWelcome(): Boolean = try {

@@ -820,21 +820,27 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val sortedMessages = withContext(Dispatchers.IO) {
-                    attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
-                }
-                val latestMsgTs = sortedMessages.maxOfOrNull { it.ts } ?: 0L
-                if (latestMsgTs > 0L) {
-                    sessionStore.setRoomLastReadTs(session.roomHash, latestMsgTs)
-                }
-                if (!snapshot.isGroup) {
-                    val realPartner = (
-                        sortedMessages.asReversed().map { it.sender } + snapshot.onlineMembers
-                        ).firstOrNull { it.isNotBlank() && !it.equals(session.activeSender, ignoreCase = true) }
-                    if (realPartner != null) {
-                        val partnerLabel = PurrsConstants.displayName(realPartner, snapshot.nicknames)
-                        sessionStore.updateRoomPartnerLabel(session.roomHash, partnerLabel)
+                val (sortedMessages, refreshedRooms) = withContext(Dispatchers.IO) {
+                    val enriched = attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
+                    try {
+                        val latestMsgTs = enriched.maxOfOrNull { it.ts } ?: 0L
+                        if (latestMsgTs > 0L) {
+                            sessionStore.setRoomLastReadTs(session.roomHash, latestMsgTs)
+                        }
+                        if (!snapshot.isGroup) {
+                            val realPartner = (
+                                enriched.asReversed().map { it.sender } + snapshot.onlineMembers
+                                ).firstOrNull { it.isNotBlank() && !it.equals(session.activeSender, ignoreCase = true) }
+                            if (realPartner != null) {
+                                val partnerLabel = PurrsConstants.displayName(realPartner, snapshot.nicknames)
+                                sessionStore.updateRoomPartnerLabel(session.roomHash, partnerLabel)
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Non-fatal room metadata update
                     }
+                    val rooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
+                    enriched to rooms
                 }
                 val linkedPins = linkPinnedItems(snapshot.pinnedItems, sortedMessages)
                 _uiState.update {
@@ -842,7 +848,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isLoadingRoom = false,
                         roomError = null,
                         serverRoomId = snapshot.roomId,
-                        savedRooms = sessionStore.loadSavedRooms(),
+                        savedRooms = refreshedRooms,
                         unreadRoomHashes = it.unreadRoomHashes - session.roomHash,
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName,

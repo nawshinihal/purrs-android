@@ -128,6 +128,14 @@ data class AppearanceActions(
     val onSetLargeText: (Boolean) -> Unit,
 )
 
+data class RoomSwitcherActions(
+    val onRefreshRoomUnread: () -> Unit,
+    val onSwitchRoom: (SavedRoom) -> Unit,
+    val onJoinAnotherRoom: () -> Unit,
+    val onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
+    val onJoinGroup: (secretCode: String, displayName: String) -> Unit,
+)
+
 data class GroupMember(
     val id: String,
     val name: String,

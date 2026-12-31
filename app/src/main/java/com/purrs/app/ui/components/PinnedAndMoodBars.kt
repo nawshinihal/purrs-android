@@ -71,7 +71,7 @@ fun PinnedMessagesBar(
         animationSpec = tween(180),
         label = "pin_chevron",
     )
-    val latestPin = pinnedItems.first()
+    val latestPin = pinnedItems.firstOrNull() ?: return
 
     Column(
         modifier = Modifier
@@ -262,17 +262,23 @@ fun ExpandableMoodBar(
                             "${PurrsConstants.displayName(k, nicknames)}: $v"
                         }
                     } else {
-                        val (partnerKey, partnerMood) = activePartnerMoods.first()
-                        "${PurrsConstants.displayName(partnerKey, nicknames)}: $partnerMood"
+                        val firstPartner = activePartnerMoods.firstOrNull()
+                        if (firstPartner != null) {
+                            "${PurrsConstants.displayName(firstPartner.key, nicknames)}: ${firstPartner.value}"
+                        } else {
+                            ""
+                        }
                     }
 
-                    Text(
-                        text = partnerMoodSummary,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                        color = colors.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (partnerMoodSummary.isNotEmpty()) {
+                        Text(
+                            text = partnerMoodSummary,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = colors.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
