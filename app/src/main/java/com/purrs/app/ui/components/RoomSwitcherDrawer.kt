@@ -411,6 +411,7 @@ fun RoomSwitcherDrawer(
     if (showCreateGroupDialog) {
         CreateGroupDialog(
             initialDisplayName = defaultGroupDisplayName,
+            onCheckRoomCodeAvailable = roomActions.onCheckRoomCodeAvailable,
             onDismiss = { showCreateGroupDialog = false },
             onConfirm = { groupName, code, displayName ->
                 showCreateGroupDialog = false

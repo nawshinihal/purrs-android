@@ -31,6 +31,10 @@ class MediaExpiredException(
     message: String = "Media expired",
 ) : IOException(message)
 
+class RoomCodeConflictException(
+    message: String = "That secret code is already in use. Please choose another.",
+) : IOException(message)
+
 fun Throwable.isMediaExpiredError(): Boolean {
     var cur: Throwable? = this
     var depth = 0
@@ -705,6 +709,41 @@ class PurrsApiClient(
         }
     }
 
+    /**
+     * Lightweight availability check for Create Room / Create Group secret code input.
+     * Hashes the trimmed code client-side (SHA-256) and queries GET /api/rooms/check?code=<hash>.
+     * Returns true if available, false if already taken, or null on invalid/offline/error.
+     */
+    suspend fun checkRoomCodeAvailable(secretCode: String): Boolean? = withContext(Dispatchers.IO) {
+        try {
+            val clean = secretCode.trim()
+            if (clean.length < 3) return@withContext null
+            val codeHash = PurrsCrypto.sha256Hex(clean)
+            val encoded = URLEncoder.encode(codeHash, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/rooms/check?code=$encoded")
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val rawBody = res.body?.string().orEmpty()
+                if (rawBody.isBlank()) return@withContext null
+                val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: return@withContext null
+                if (json.has("available") && !json.isNull("available")) {
+                    json.optBoolean("available", true)
+                } else {
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun createGroup(
         codeHash: String,
         groupName: String,
@@ -733,6 +772,11 @@ class PurrsApiClient(
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
             if (!res.isSuccessful) {
                 val serverErr = json.optNonNullString("error")
+                if (res.code == 409) {
+                    throw RoomCodeConflictException(
+                        serverErr ?: "That secret code is already in use. Please choose another."
+                    )
+                }
                 throw IOException(serverErr ?: "HTTP ${res.code}: Unable to create group")
             }
             json

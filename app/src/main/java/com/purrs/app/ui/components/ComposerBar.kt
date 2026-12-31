@@ -406,26 +406,42 @@ fun FlatChipButton(
     primary: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = PurrsThemeTokens.colors
     val shape = RoundedCornerShape(8.dp)
+    val bgColor = if (primary) {
+        if (enabled) colors.accent else colors.accent.copy(alpha = 0.42f)
+    } else {
+        if (enabled) colors.surface else colors.surface.copy(alpha = 0.6f)
+    }
+    val borderColor = if (primary) {
+        if (enabled) colors.accent else colors.accent.copy(alpha = 0.42f)
+    } else {
+        if (enabled) colors.borderStrong else colors.border
+    }
+    val textColor = if (primary) {
+        if (enabled) colors.accentFg else colors.accentFg.copy(alpha = 0.72f)
+    } else {
+        if (enabled) colors.text else colors.textMuted
+    }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(if (primary) colors.accent else colors.surface)
+            .background(bgColor)
             .border(
                 width = 1.dp,
-                color = if (primary) colors.accent else colors.borderStrong,
+                color = borderColor,
                 shape = shape,
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-            color = if (primary) colors.accentFg else colors.text,
+            color = textColor,
         )
     }
 }

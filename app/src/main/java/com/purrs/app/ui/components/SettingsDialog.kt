@@ -107,6 +107,7 @@ import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.update.UpdateState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -579,6 +580,7 @@ fun SettingsDrawer(
     if (showCreateGroupDialog) {
         CreateGroupDialog(
             initialDisplayName = defaultGroupDisplayName,
+            onCheckRoomCodeAvailable = roomActions.onCheckRoomCodeAvailable,
             onDismiss = { showCreateGroupDialog = false },
             onConfirm = { groupName, code, displayName ->
                 showCreateGroupDialog = false
@@ -2253,9 +2255,17 @@ private fun MemoryDocumentRow(
     }
 }
 
+private sealed interface RoomCodeAvailability {
+    data object Idle : RoomCodeAvailability
+    data class Checking(val code: String) : RoomCodeAvailability
+    data class Available(val code: String) : RoomCodeAvailability
+    data class Taken(val code: String) : RoomCodeAvailability
+}
+
 @Composable
 internal fun CreateGroupDialog(
     initialDisplayName: String,
+    onCheckRoomCodeAvailable: suspend (String) -> Boolean? = { null },
     onDismiss: () -> Unit,
     onConfirm: (groupName: String, secretCode: String, displayName: String) -> Unit,
 ) {
@@ -2264,6 +2274,38 @@ internal fun CreateGroupDialog(
     var secretCode by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf(initialDisplayName) }
     var showCode by remember { mutableStateOf(false) }
+    var availability by remember { mutableStateOf<RoomCodeAvailability>(RoomCodeAvailability.Idle) }
+
+    LaunchedEffect(secretCode) {
+        val trimmed = secretCode.trim()
+        if (trimmed.length < 3) {
+            availability = RoomCodeAvailability.Idle
+            return@LaunchedEffect
+        }
+        availability = RoomCodeAvailability.Checking(trimmed)
+        delay(400L)
+        val available = try {
+            onCheckRoomCodeAvailable(trimmed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (secretCode.trim() == trimmed) {
+            availability = when (available) {
+                true -> RoomCodeAvailability.Available(trimmed)
+                false -> RoomCodeAvailability.Taken(trimmed)
+                null -> RoomCodeAvailability.Idle
+            }
+        }
+    }
+
+    val isCodeTaken = availability is RoomCodeAvailability.Taken
+    val canCreate = groupName.isNotBlank() &&
+        secretCode.trim().isNotEmpty() &&
+        displayName.isNotBlank() &&
+        !isCodeTaken
+    val availableGreen = if (colors.isDark) Color(0xFFA6C4B0) else Color(0xFF4D6B57)
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -2288,26 +2330,62 @@ internal fun CreateGroupDialog(
                 onValueChange = { groupName = it.take(64) },
             )
 
-            SettingsInputField(
-                label = "Group Secret Code",
-                value = secretCode,
-                placeholder = "Choose a private group code",
-                onValueChange = { secretCode = it },
-                isSecret = !showCode,
-                trailing = {
-                    IconButton(
-                        onClick = { showCode = !showCode },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (showCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (showCode) "Hide code" else "Show code",
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(16.dp),
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SettingsInputField(
+                    label = "Group Secret Code",
+                    value = secretCode,
+                    placeholder = "Choose a private group code",
+                    onValueChange = { secretCode = it },
+                    isSecret = !showCode,
+                    trailing = {
+                        IconButton(
+                            onClick = { showCode = !showCode },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showCode) "Hide code" else "Show code",
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    },
+                )
+
+                when (val status = availability) {
+                    is RoomCodeAvailability.Checking -> {
+                        Text(
+                            text = "Checking...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp),
                         )
                     }
-                },
-            )
+                    is RoomCodeAvailability.Available -> {
+                        Text(
+                            text = "\"${status.code}\" is available",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = availableGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                    }
+                    is RoomCodeAvailability.Taken -> {
+                        Text(
+                            text = "\"${status.code}\" already exists!",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                    }
+                    RoomCodeAvailability.Idle -> Unit
+                }
+            }
 
             SettingsInputField(
                 label = "Your Display Name",
@@ -2329,8 +2407,9 @@ internal fun CreateGroupDialog(
                 FlatChipButton(
                     label = "Create",
                     primary = true,
+                    enabled = canCreate,
                     onClick = {
-                        if (groupName.isNotBlank() && secretCode.isNotBlank() && displayName.isNotBlank()) {
+                        if (canCreate) {
                             onConfirm(groupName, secretCode, displayName)
                         }
                     },

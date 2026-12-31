@@ -36,6 +36,7 @@ import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.PurrsSocketEvent
 import com.purrs.app.data.QueensEngine
 import com.purrs.app.data.ReplySnapshot
+import com.purrs.app.data.RoomCodeConflictException
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.data.StorageFullException
@@ -549,6 +550,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun checkRoomCodeAvailable(secretCode: String): Boolean? = try {
+        apiClient.checkRoomCodeAvailable(secretCode)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
     fun createGroupRoom(
         groupName: String,
         secretCode: String,
@@ -600,6 +609,10 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Created \"$cleanGroupName\"")
             } catch (e: CancellationException) {
                 throw e
+            } catch (conflict: RoomCodeConflictException) {
+                showErrorToast(
+                    conflict.message ?: "That secret code is already in use. Please choose another."
+                )
             } catch (t: Throwable) {
                 showErrorToast(t.message ?: "Unable to create group")
             }
