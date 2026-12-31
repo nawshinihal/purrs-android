@@ -1,0 +1,2586 @@
+import "dotenv/config";
+import http from "node:http";
+import crypto from "node:crypto";
+import express from "express";
+import { Server as SocketIOServer } from "socket.io";
+import pg from "pg";
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+} from "@aws-sdk/client-s3";
+
+const { Pool } = pg;
+
+const PORT = Number(process.env.PORT || 3000);
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const ROOM_KEY_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Supports non-expiring room assets (rooms/<roomId>/<uuid>) and media-only auto-expiring
+// prefixes (media/images/<roomId>/<uuid>, media/videos/<roomId>/<uuid>) for R2 lifecycle rules.
+const MEDIA_KEY_RE =
+  /^(?:rooms|media\/images|media\/videos)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SENDER_RE = /^[\p{L}\p{N}_ .-]{1,48}$/u;
+const MEMBER_ID_RE = /^[a-zA-Z0-9_.:@ -]{1,80}$/;
+const ROOM_SELECT_COLS =
+  "id, code_hash, created_at, receipts, moods, nicknames, last_seen, is_group, group_name, creator_id, members, banned_members";
+const VALID_TYPES = new Set([
+  "text",
+  "image",
+  "doodle",
+  "gif-mood",
+  "sticker",
+  "voice",
+  "video",
+  "file",
+  "game",
+]);
+const VALID_GAMES = new Set([
+  "ttt",
+  "tictactoe",
+  "rps",
+  "c4",
+  "gma",
+  "guess_my_answer",
+  "queens",
+  "hangman",
+  "tango",
+]);
+const VALID_REACTIONS = new Set(["love", "wow", "laugh", "sad"]);
+
+// ---------- PostgreSQL Pool ----------
+const useSsl =
+  process.env.PG_SSL === "false"
+    ? false
+    : process.env.DATABASE_URL &&
+        !process.env.DATABASE_URL.includes("localhost") &&
+        !process.env.DATABASE_URL.includes("127.0.0.1")
+      ? { rejectUnauthorized: false }
+      : false;
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: useSsl,
+});
+
+async function initDb() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS rooms (
+      id UUID PRIMARY KEY,
+      code_hash TEXT NOT NULL UNIQUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      receipts JSONB NOT NULL DEFAULT '{}'::jsonb,
+      moods JSONB NOT NULL DEFAULT '{}'::jsonb,
+      nicknames JSONB NOT NULL DEFAULT '{}'::jsonb,
+      last_seen JSONB NOT NULL DEFAULT '{}'::jsonb,
+      is_group BOOLEAN NOT NULL DEFAULT FALSE,
+      group_name TEXT,
+      creator_id TEXT,
+      members JSONB NOT NULL DEFAULT '[]'::jsonb,
+      banned_members JSONB NOT NULL DEFAULT '[]'::jsonb
+    );
+  `);
+
+  // Idempotent column additions for existing databases (Room 1 and 1-on-1 rooms stay is_group = FALSE)
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS nicknames JSONB NOT NULL DEFAULT '{}'::jsonb;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS is_group BOOLEAN NOT NULL DEFAULT FALSE;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS group_name TEXT;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS creator_id TEXT;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS members JSONB NOT NULL DEFAULT '[]'::jsonb;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS banned_members JSONB NOT NULL DEFAULT '[]'::jsonb;`);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS messages (
+      id UUID PRIMARY KEY,
+      room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      sender TEXT NOT NULL CHECK (char_length(trim(sender)) > 0),
+      type TEXT NOT NULL DEFAULT 'text',
+      ciphertext TEXT NOT NULL DEFAULT '',
+      iv TEXT NOT NULL DEFAULT '',
+      media_key TEXT,
+      mime_type TEXT,
+      duration INTEGER,
+      game TEXT,
+      game_state JSONB,
+      reactions JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      edited_at TIMESTAMPTZ,
+      seen_at TIMESTAMPTZ
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_messages_room_created
+    ON messages (room_id, created_at ASC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS stickers (
+      id UUID PRIMARY KEY,
+      room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      media_key TEXT NOT NULL,
+      iv TEXT NOT NULL DEFAULT '',
+      mime_type TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT 'sticker',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_stickers_room_created
+    ON stickers (room_id, created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS notes (
+      id UUID PRIMARY KEY,
+      room_id UUID NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      ciphertext TEXT NOT NULL,
+      iv TEXT NOT NULL,
+      done BOOLEAN NOT NULL DEFAULT FALSE,
+      by_sender TEXT NOT NULL CHECK (char_length(trim(by_sender)) > 0),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_notes_room_created
+    ON notes (room_id, created_at DESC);
+  `);
+
+  // Backward-compatible migration: drop legacy 2-user ('me', 'him') CHECK constraints on existing DBs
+  // so multi-member rooms can store arbitrary member names while preserving 100% of existing Room 1 data.
+  await pool.query(`
+    DO $$
+    DECLARE
+      c RECORD;
+    BEGIN
+      FOR c IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'messages'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%him%'
+      LOOP
+        EXECUTE format('ALTER TABLE messages DROP CONSTRAINT IF EXISTS %I', c.conname);
+      END LOOP;
+
+      FOR c IN
+        SELECT conname
+        FROM pg_constraint
+        WHERE conrelid = 'notes'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%him%'
+      LOOP
+        EXECUTE format('ALTER TABLE notes DROP CONSTRAINT IF EXISTS %I', c.conname);
+      END LOOP;
+    END $$;
+  `);
+}
+
+// ---------- Cloudflare R2 Client (S3-compatible) ----------
+function sanitizeR2Endpoint(rawEndpoint, rawAccountId) {
+  let raw = String(rawEndpoint || "").trim();
+  if (!raw) {
+    raw = String(rawAccountId || "").trim();
+  }
+  if (!raw) return { endpoint: "", hostname: "" };
+
+  // Strip accidental surrounding quotes
+  raw = raw.replace(/^["']+|["']+$/g, "").trim();
+
+  // Strip any leading scheme(s), including accidental duplicates like "https://https://"
+  while (/^https?:\/+/i.test(raw)) {
+    raw = raw.replace(/^https?:\/+/i, "").trim();
+  }
+
+  // Keep host[:port] only (drops trailing slashes or accidental /bucket paths)
+  raw = raw.replace(/^\/+/, "").split(/[/?#]/)[0].trim();
+  if (!raw) return { endpoint: "", hostname: "" };
+
+  // If a bare Cloudflare account ID was provided, construct the R2 S3 hostname
+  const host = raw.includes(".") ? raw : `${raw}.r2.cloudflarestorage.com`;
+
+  try {
+    const parsed = new URL(`https://${host}`);
+    if (
+      !parsed.hostname ||
+      parsed.hostname === "https" ||
+      parsed.hostname === "http" ||
+      !parsed.hostname.includes(".")
+    ) {
+      return { endpoint: "", hostname: "" };
+    }
+    return {
+      endpoint: parsed.origin,
+      hostname: parsed.hostname,
+    };
+  } catch {
+    return { endpoint: "", hostname: "" };
+  }
+}
+
+const { endpoint: r2Endpoint, hostname: r2EndpointHost } = sanitizeR2Endpoint(
+  process.env.R2_ENDPOINT,
+  process.env.R2_ACCOUNT_ID
+);
+const r2AccessKeyId = String(process.env.R2_ACCESS_KEY_ID || "").trim();
+const r2SecretAccessKey = String(process.env.R2_SECRET_ACCESS_KEY || "").trim();
+const r2Bucket = String(
+  process.env.R2_BUCKET_NAME || process.env.R2_BUCKET || ""
+)
+  .trim()
+  .replace(/^["']+|["']+$/g, "")
+  .trim();
+
+const hasR2 = Boolean(
+  r2Endpoint && r2AccessKeyId && r2SecretAccessKey && r2Bucket
+);
+
+const r2Client = hasR2
+  ? new S3Client({
+      region: "auto",
+      endpoint: r2Endpoint,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretAccessKey,
+      },
+    })
+  : null;
+
+const MAX_PRESIGN_BYTES = 160 * 1024 * 1024; // 150MB max raw video + AES-GCM tag headroom
+
+// Configurable R2 storage cap & media-only expiry settings (override via Railway env vars)
+const parsedMaxStorageGb = Number(process.env.R2_MAX_STORAGE_GB);
+const R2_MAX_STORAGE_GB =
+  Number.isFinite(parsedMaxStorageGb) && parsedMaxStorageGb > 0
+    ? parsedMaxStorageGb
+    : 10;
+const R2_MAX_STORAGE_BYTES = Math.round(
+  R2_MAX_STORAGE_GB * 1024 * 1024 * 1024
+);
+const parsedExpiryDays = Number(process.env.R2_MEDIA_EXPIRY_DAYS);
+const R2_MEDIA_EXPIRY_DAYS =
+  Number.isFinite(parsedExpiryDays) && parsedExpiryDays > 0
+    ? Math.round(parsedExpiryDays)
+    : 7;
+
+const R2_USAGE_CACHE_TTL_MS = 60 * 1000;
+let r2UsageCache = { usedBytes: 0, objectCount: 0, updatedAt: 0 };
+let r2UsageInFlight = null;
+
+function formatR2UsageResponse(usedBytes) {
+  const safeUsed = Math.max(0, Number(usedBytes) || 0);
+  const usedGb = Number((safeUsed / (1024 * 1024 * 1024)).toFixed(3));
+  const percent =
+    R2_MAX_STORAGE_BYTES > 0
+      ? Math.min(100, Number(((safeUsed / R2_MAX_STORAGE_BYTES) * 100).toFixed(1)))
+      : 0;
+  return {
+    used_bytes: safeUsed,
+    max_bytes: R2_MAX_STORAGE_BYTES,
+    used_gb: usedGb,
+    max_gb: R2_MAX_STORAGE_GB,
+    percent,
+    expiry_days: R2_MEDIA_EXPIRY_DAYS,
+  };
+}
+
+async function getR2StorageUsage(forceRefresh = false) {
+  if (!r2Client || !hasR2) {
+    return formatR2UsageResponse(0);
+  }
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    r2UsageCache.updatedAt > 0 &&
+    now - r2UsageCache.updatedAt < R2_USAGE_CACHE_TTL_MS
+  ) {
+    return formatR2UsageResponse(r2UsageCache.usedBytes);
+  }
+  if (r2UsageInFlight) {
+    return r2UsageInFlight;
+  }
+
+  r2UsageInFlight = (async () => {
+    try {
+      let totalBytes = 0;
+      let totalObjects = 0;
+      let continuationToken = undefined;
+      let pages = 0;
+      do {
+        const resp = await r2Client.send(
+          new ListObjectsV2Command({
+            Bucket: r2Bucket,
+            ContinuationToken: continuationToken,
+            MaxKeys: 1000,
+          })
+        );
+        const contents = Array.isArray(resp.Contents) ? resp.Contents : [];
+        for (const obj of contents) {
+          if (typeof obj.Size === "number" && obj.Size > 0) {
+            totalBytes += obj.Size;
+          }
+          totalObjects += 1;
+        }
+        continuationToken = resp.IsTruncated ? resp.NextContinuationToken : undefined;
+        pages += 1;
+      } while (continuationToken && pages < 100);
+
+      r2UsageCache = {
+        usedBytes: totalBytes,
+        objectCount: totalObjects,
+        updatedAt: Date.now(),
+      };
+      return formatR2UsageResponse(totalBytes);
+    } catch (err) {
+      console.error("R2 usage scan error:", err);
+      return formatR2UsageResponse(r2UsageCache.usedBytes);
+    } finally {
+      r2UsageInFlight = null;
+    }
+  })();
+
+  return r2UsageInFlight;
+}
+
+function recordR2UploadBytes(bytes) {
+  const n = Number(bytes);
+  if (r2UsageCache.updatedAt > 0 && Number.isFinite(n) && n > 0) {
+    r2UsageCache.usedBytes += n;
+    r2UsageCache.objectCount += 1;
+  }
+}
+
+function buildMediaKey(roomId, mediaType) {
+  const normalized = String(mediaType || "").trim().toLowerCase();
+  const id = crypto.randomUUID();
+  // Media-only auto-expiry prefixes (configured via Cloudflare R2 lifecycle rules on media/images/ & media/videos/)
+  if (normalized === "image" || normalized === "photo") {
+    return `media/images/${roomId}/${id}`;
+  }
+  if (normalized === "video") {
+    return `media/videos/${roomId}/${id}`;
+  }
+  // Stickers, doodles, voice notes, documents/files, and custom audio stay non-expiring under rooms/
+  return `rooms/${roomId}/${id}`;
+}
+
+function mediaKeyBelongsToRoom(mediaKey, roomId) {
+  if (!mediaKey || !roomId || !MEDIA_KEY_RE.test(mediaKey)) return false;
+  return (
+    mediaKey.startsWith(`rooms/${roomId}/`) ||
+    mediaKey.startsWith(`media/images/${roomId}/`) ||
+    mediaKey.startsWith(`media/videos/${roomId}/`)
+  );
+}
+
+function encodeRfc3986(str) {
+  return encodeURIComponent(str).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function hmacSha256(key, data) {
+  return crypto.createHmac("sha256", key).update(data, "utf8").digest();
+}
+
+function createR2PresignedPutUrl(mediaKey, expiresSeconds = 600) {
+  const safeExpires = Math.max(60, Math.min(3600, Math.floor(expiresSeconds)));
+  const now = new Date();
+  const yyyy = String(now.getUTCFullYear());
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(now.getUTCDate()).padStart(2, "0");
+  const HH = String(now.getUTCHours()).padStart(2, "0");
+  const MM = String(now.getUTCMinutes()).padStart(2, "0");
+  const SS = String(now.getUTCSeconds()).padStart(2, "0");
+  const dateStamp = `${yyyy}${mm}${dd}`;
+  const amzDate = `${dateStamp}T${HH}${MM}${SS}Z`;
+  const region = "auto";
+  const service = "s3";
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+
+  const endpointUrl = new URL(r2Endpoint);
+  const canonicalUri =
+    "/" +
+    [r2Bucket, ...mediaKey.split("/").filter(Boolean)]
+      .map(encodeRfc3986)
+      .join("/");
+
+  const queryParams = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${r2AccessKeyId}/${credentialScope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(safeExpires)],
+    ["X-Amz-SignedHeaders", "host"],
+  ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+
+  const canonicalQuery = queryParams
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
+
+  const canonicalHeaders = `host:${endpointUrl.host}\n`;
+  const signedHeaders = "host";
+  const canonicalRequest = [
+    "PUT",
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const canonicalHash = crypto
+    .createHash("sha256")
+    .update(canonicalRequest, "utf8")
+    .digest("hex");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    canonicalHash,
+  ].join("\n");
+
+  const kDate = hmacSha256(`AWS4${r2SecretAccessKey}`, dateStamp);
+  const kRegion = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, "aws4_request");
+  const signature = crypto
+    .createHmac("sha256", kSigning)
+    .update(stringToSign, "utf8")
+    .digest("hex");
+
+  return `${endpointUrl.origin}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+async function deleteR2ObjectSafe(mediaKey) {
+  if (!r2Client || !mediaKey || !MEDIA_KEY_RE.test(mediaKey)) return;
+  try {
+    await r2Client.send(
+      new DeleteObjectCommand({
+        Bucket: r2Bucket,
+        Key: mediaKey,
+      })
+    );
+    // Invalidate cached usage so next check reflects reclaimed space
+    r2UsageCache.updatedAt = 0;
+  } catch (_) {
+    // Best-effort cleanup
+  }
+}
+
+// ---------- Helpers ----------
+function normalizeRoomKey(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim();
+}
+
+function isValidHash(hash) {
+  const clean = normalizeRoomKey(hash);
+  return HEX64_RE.test(clean) || ROOM_KEY_RE.test(clean);
+}
+
+function extractRoomKey(body, headers) {
+  const fromBody = normalizeRoomKey(body?.codeHash || body?.roomId || "");
+  if (fromBody) return fromBody;
+  return normalizeRoomKey(headers?.["x-room-hash"] || headers?.["x-room-id"] || "");
+}
+
+function normalizeSender(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 48) return "";
+  if (!SENDER_RE.test(trimmed)) return "";
+  return trimmed;
+}
+
+function isValidSender(sender) {
+  return normalizeSender(sender).length > 0;
+}
+
+function normalizeMemberId(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 80) return "";
+  if (!MEMBER_ID_RE.test(trimmed)) return "";
+  return trimmed;
+}
+
+function normalizeGroupName(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 64);
+}
+
+function parseMembersList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      out.push({ id: item.trim(), name: item.trim(), joined_at: 0 });
+    } else if (item && typeof item === "object") {
+      const id = String(item.id || item.name || "").trim();
+      const name = String(item.name || item.id || "").trim();
+      if (id || name) {
+        out.push({
+          id: id || name,
+          name: name || id,
+          joined_at: Number(item.joined_at) || 0,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function parseBannedList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      out.push({ id: item.trim(), name: item.trim(), banned_at: 0 });
+    } else if (item && typeof item === "object") {
+      const id = String(item.id || "").trim();
+      const name = String(item.name || "").trim();
+      if (id || name) {
+        out.push({
+          id: id || name,
+          name: name || id,
+          banned_at: Number(item.banned_at) || 0,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function isMemberBanned(room, userId, sender) {
+  if (!room || !room.is_group) return false;
+  const banned = parseBannedList(room.banned_members);
+  const cleanId = normalizeMemberId(userId || "").toLowerCase();
+  const cleanName = normalizeSender(sender || "").toLowerCase();
+  return banned.some((b) => {
+    const bId = String(b.id || "").trim().toLowerCase();
+    const bName = String(b.name || "").trim().toLowerCase();
+    return (
+      (cleanId && (bId === cleanId || bName === cleanId)) ||
+      (cleanName && (bId === cleanName || bName === cleanName))
+    );
+  });
+}
+
+function serializeGroupMeta(room) {
+  const members = parseMembersList(room.members);
+  const bannedMembers = parseBannedList(room.banned_members);
+  return {
+    is_group: Boolean(room.is_group),
+    isGroup: Boolean(room.is_group),
+    group_name: room.group_name || null,
+    groupName: room.group_name || null,
+    creator_id: room.creator_id || null,
+    creatorId: room.creator_id || null,
+    members,
+    banned_members: bannedMembers,
+    bannedMembers,
+  };
+}
+
+function upsertGroupMember(room, userId, sender) {
+  const members = parseMembersList(room.members);
+  const id = normalizeMemberId(userId || "") || sender;
+  const idx = members.findIndex(
+    (m) =>
+      m.id.toLowerCase() === id.toLowerCase() ||
+      (sender && m.name.toLowerCase() === sender.toLowerCase())
+  );
+  if (idx !== -1) {
+    const existing = members[idx];
+    if (existing.name !== sender || existing.id !== id) {
+      members[idx] = { ...existing, id, name: sender };
+      return { changed: true, members };
+    }
+    return { changed: false, members };
+  }
+  members.push({ id, name: sender, joined_at: Date.now() });
+  return { changed: true, members };
+}
+
+async function getOrCreateRoom(codeHash) {
+  const existing = await pool.query(
+    `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE code_hash = $1`,
+    [codeHash]
+  );
+  if (existing.rows.length > 0) return existing.rows[0];
+
+  const newId = crypto.randomUUID();
+  const inserted = await pool.query(
+    `INSERT INTO rooms (id, code_hash)
+     VALUES ($1, $2)
+     ON CONFLICT (code_hash) DO UPDATE SET code_hash = EXCLUDED.code_hash
+     RETURNING ${ROOM_SELECT_COLS}`,
+    [newId, codeHash]
+  );
+  return inserted.rows[0];
+}
+
+async function findRoomByHash(codeHash) {
+  const res = await pool.query(
+    `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE code_hash = $1`,
+    [codeHash]
+  );
+  return res.rows[0] || null;
+}
+
+async function findRoomById(roomId) {
+  if (!UUID_RE.test(roomId || "")) return null;
+  const res = await pool.query(
+    `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE id = $1`,
+    [roomId]
+  );
+  return res.rows[0] || null;
+}
+
+function serializeMessage(row) {
+  return {
+    id: row.id,
+    room_id: row.room_id,
+    sender: row.sender,
+    type: row.type || "text",
+    ciphertext: row.ciphertext || "",
+    iv: row.iv || "",
+    media_key: row.media_key || null,
+    mime_type: row.mime_type || null,
+    duration: typeof row.duration === "number" ? row.duration : 0,
+    game: row.game || "",
+    game_state: row.game_state || null,
+    reactions: row.reactions && typeof row.reactions === "object" ? row.reactions : {},
+    ts: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+    edited: Boolean(row.edited_at),
+    edited_at: row.edited_at ? new Date(row.edited_at).getTime() : null,
+    seen_at: row.seen_at ? new Date(row.seen_at).getTime() : null,
+  };
+}
+
+function serializeNote(row) {
+  return {
+    id: row.id,
+    ciphertext: row.ciphertext,
+    iv: row.iv,
+    done: Boolean(row.done),
+    by: row.by_sender,
+    created_at: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+  };
+}
+
+function serializeSticker(row) {
+  return {
+    id: row.id,
+    media_key: row.media_key,
+    iv: row.iv,
+    mime_type: row.mime_type,
+    label: row.label || "sticker",
+    created_at: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+  };
+}
+
+// ---------- In-Memory Room Presence Tracking (Multi-Member, Per-Room Isolated) ----------
+// Map<roomId, Map<socketId, { sender: string, memberName: string }>>
+const roomPresence = new Map();
+
+function getPresenceSnapshot(roomId) {
+  const map = roomPresence.get(roomId);
+  // Keep me/him keys present for 100% backward compatibility with Room 1 clients,
+  // while dynamically tracking any number of connected members in every room.
+  const online = { me: false, him: false };
+  const activeMemberNames = new Set();
+  if (map) {
+    for (const entry of map.values()) {
+      if (entry && entry.sender) {
+        online[entry.sender] = true;
+        activeMemberNames.add(entry.memberName || entry.sender);
+      }
+    }
+  }
+  const onlineMembers = Array.from(activeMemberNames);
+  return {
+    online,
+    online_members: onlineMembers,
+    online_count: onlineMembers.length,
+  };
+}
+
+function getOnlineSenders(roomId) {
+  return getPresenceSnapshot(roomId).online;
+}
+
+function addSocketPresence(roomId, socketId, sender, memberName = sender, userId = sender) {
+  let map = roomPresence.get(roomId);
+  if (!map) {
+    map = new Map();
+    roomPresence.set(roomId, map);
+  }
+  map.set(socketId, {
+    sender,
+    memberName: normalizeSender(memberName) || sender,
+    userId: normalizeMemberId(userId) || sender,
+  });
+}
+
+function removeSocketPresence(roomId, socketId) {
+  const map = roomPresence.get(roomId);
+  if (!map) return;
+  map.delete(socketId);
+  if (map.size === 0) {
+    roomPresence.delete(roomId);
+  }
+}
+
+// ---------- Express + HTTP + Socket.IO ----------
+const app = express();
+const server = http.createServer(app);
+const io = new SocketIOServer(server, {
+  maxHttpBufferSize: 1e6,
+});
+
+app.disable("x-powered-by");
+
+// Security & privacy headers
+app.use((req, res, next) => {
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (req.path.startsWith("/api/")) {
+    res.setHeader("Cache-Control", "no-store");
+  }
+  next();
+});
+
+// Raw binary upload route MUST come before JSON body parser
+app.post(
+  "/api/media/upload",
+  express.raw({ type: "application/octet-stream", limit: "25mb" }),
+  async (req, res) => {
+    try {
+      if (!r2Client) {
+        return res
+          .status(503)
+          .json({ error: "Cloudflare R2 storage is not configured." });
+      }
+      const codeHash = extractRoomKey(null, req.headers);
+      if (!isValidHash(codeHash)) {
+        return res.status(400).json({ error: "Invalid room hash." });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ error: "Empty encrypted media payload." });
+      }
+
+      const room = await getOrCreateRoom(codeHash);
+
+      const usage = await getR2StorageUsage();
+      if (
+        usage.used_bytes >= R2_MAX_STORAGE_BYTES ||
+        usage.used_bytes + req.body.length > R2_MAX_STORAGE_BYTES
+      ) {
+        return res.status(429).json({
+          error: "Storage full",
+          code: "STORAGE_FULL",
+          ...usage,
+        });
+      }
+
+      const mediaKey = buildMediaKey(room.id, req.headers["x-media-type"]);
+
+      await r2Client.send(
+        new PutObjectCommand({
+          Bucket: r2Bucket,
+          Key: mediaKey,
+          Body: req.body,
+          ContentType: "application/octet-stream",
+        })
+      );
+      recordR2UploadBytes(req.body.length);
+
+      return res.json({ media_key: mediaKey });
+    } catch (err) {
+      console.error("R2 upload error:", err);
+      return res.status(500).json({ error: "Media upload failed." });
+    }
+  }
+);
+
+const MEDIA_CACHE_CONTROL = "private, max-age=31536000, immutable";
+
+function parseByteRange(rangeHeader) {
+  if (!rangeHeader || typeof rangeHeader !== "string") return null;
+  const trimmed = rangeHeader.trim();
+  const match = trimmed.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match) return { invalid: true };
+  const [, startStr, endStr] = match;
+  if (startStr === "" && endStr === "") return { invalid: true };
+  if (startStr !== "" && endStr !== "" && Number(startStr) > Number(endStr)) {
+    return { invalid: true };
+  }
+  return { invalid: false, header: `bytes=${startStr}-${endStr}` };
+}
+
+async function authorizeMediaRequest(req, res) {
+  if (!r2Client) {
+    res.status(503).json({ error: "Cloudflare R2 storage is not configured." });
+    return null;
+  }
+
+  let rawKey = "";
+  try {
+    rawKey = decodeURIComponent(req.params[0] || "");
+  } catch (_) {
+    res.status(400).json({ error: "Invalid media key." });
+    return null;
+  }
+  if (!MEDIA_KEY_RE.test(rawKey)) {
+    res.status(400).json({ error: "Invalid media key." });
+    return null;
+  }
+
+  // Verify caller possesses the matching room hash / roomId
+  const codeHash = extractRoomKey(null, req.headers);
+  if (!isValidHash(codeHash)) {
+    res.status(403).json({ error: "Missing room authorization." });
+    return null;
+  }
+  const room = await findRoomByHash(codeHash);
+  if (!room || !mediaKeyBelongsToRoom(rawKey, room.id)) {
+    res.status(403).json({ error: "Forbidden." });
+    return null;
+  }
+
+  return rawKey;
+}
+
+// Metadata probe for encrypted media (supports Accept-Ranges & Content-Length)
+app.head("/api/media/*", async (req, res) => {
+  try {
+    const rawKey = await authorizeMediaRequest(req, res);
+    if (!rawKey) return;
+
+    const meta = await r2Client.send(
+      new HeadObjectCommand({
+        Bucket: r2Bucket,
+        Key: rawKey,
+      })
+    );
+
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Content-Type", meta.ContentType || "application/octet-stream");
+    res.setHeader("Cache-Control", MEDIA_CACHE_CONTROL);
+    if (typeof meta.ContentLength === "number") {
+      res.setHeader("Content-Length", String(meta.ContentLength));
+    }
+    if (meta.ETag) {
+      res.setHeader("ETag", meta.ETag);
+    }
+    return res.status(200).end();
+  } catch (err) {
+    if (err && (err.name === "NotFound" || err.name === "NoSuchKey" || err.$metadata?.httpStatusCode === 404)) {
+      return res.status(404).end();
+    }
+    console.error("R2 head error:", err);
+    return res.status(500).end();
+  }
+});
+
+// Stream encrypted binary blob back from R2 with HTTP Range (206 Partial Content) support
+app.get("/api/media/*", async (req, res) => {
+  try {
+    const rawKey = await authorizeMediaRequest(req, res);
+    if (!rawKey) return;
+
+    const parsedRange = parseByteRange(req.headers.range);
+    if (parsedRange && parsedRange.invalid) {
+      res.setHeader("Accept-Ranges", "bytes");
+      return res.status(416).end();
+    }
+
+    const getParams = {
+      Bucket: r2Bucket,
+      Key: rawKey,
+    };
+    if (parsedRange && parsedRange.header) {
+      getParams.Range = parsedRange.header;
+    }
+
+    const obj = await r2Client.send(new GetObjectCommand(getParams));
+
+    const isPartial = Boolean(parsedRange && obj.ContentRange);
+    res.status(isPartial ? 206 : 200);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Content-Type", obj.ContentType || "application/octet-stream");
+    res.setHeader("Cache-Control", MEDIA_CACHE_CONTROL);
+    if (isPartial) {
+      res.setHeader("Content-Range", obj.ContentRange);
+    }
+    if (typeof obj.ContentLength === "number") {
+      res.setHeader("Content-Length", String(obj.ContentLength));
+    }
+    if (obj.ETag) {
+      res.setHeader("ETag", obj.ETag);
+    }
+
+    if (obj.Body && typeof obj.Body.pipe === "function") {
+      req.on("close", () => {
+        if (!res.writableEnded && typeof obj.Body.destroy === "function") {
+          obj.Body.destroy();
+        }
+      });
+      obj.Body.on("error", () => {
+        if (!res.headersSent) res.status(500).end();
+        else res.end();
+      });
+      obj.Body.pipe(res);
+    } else if (obj.Body && typeof obj.Body.transformToByteArray === "function") {
+      const bytes = await obj.Body.transformToByteArray();
+      res.end(Buffer.from(bytes));
+    } else {
+      res.status(404).end();
+    }
+  } catch (err) {
+    if (err && (err.name === "InvalidRange" || err.$metadata?.httpStatusCode === 416)) {
+      res.setHeader("Accept-Ranges", "bytes");
+      return res.status(416).end();
+    }
+    if (err && (err.name === "NoSuchKey" || err.$metadata?.httpStatusCode === 404)) {
+      return res.status(404).json({ error: "Media not found." });
+    }
+    console.error("R2 fetch error:", err);
+    return res.status(500).json({ error: "Media fetch failed." });
+  }
+});
+
+app.use(express.json({ limit: "2mb" }));
+
+// Health check
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, r2: hasR2 });
+});
+
+// Cloud storage usage readout for authenticated room clients
+app.get("/api/storage/usage", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.query, req.headers);
+    if (!isValidHash(codeHash)) {
+      return res.status(403).json({ error: "Missing room authorization." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room) {
+      return res.status(403).json({ error: "Forbidden." });
+    }
+    const usage = await getR2StorageUsage(req.query?.refresh === "1");
+    return res.json(usage);
+  } catch (err) {
+    console.error("GET /api/storage/usage error:", err);
+    return res.status(500).json({ error: "Unable to read storage usage." });
+  }
+});
+
+// Issue a short-lived presigned Cloudflare R2 PUT URL for direct device-to-R2 streaming uploads
+app.post("/api/media/presign", async (req, res) => {
+  try {
+    if (!r2Client || !hasR2) {
+      return res
+        .status(503)
+        .json({ error: "Cloudflare R2 storage is not configured." });
+    }
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid room hash." });
+    }
+    const rawSize = Number(req.body?.size ?? req.body?.bytes ?? 0);
+    if (Number.isFinite(rawSize) && rawSize > MAX_PRESIGN_BYTES) {
+      return res.status(413).json({ error: "File exceeds maximum upload size (150 MB)." });
+    }
+    const incomingBytes =
+      Number.isFinite(rawSize) && rawSize > 0 ? Math.round(rawSize) : 0;
+
+    const usage = await getR2StorageUsage();
+    if (
+      usage.used_bytes >= R2_MAX_STORAGE_BYTES ||
+      usage.used_bytes + incomingBytes > R2_MAX_STORAGE_BYTES
+    ) {
+      return res.status(429).json({
+        error: "Storage full",
+        code: "STORAGE_FULL",
+        ...usage,
+      });
+    }
+
+    const room = await getOrCreateRoom(codeHash);
+    const mediaType =
+      req.body?.mediaType ||
+      req.body?.media_type ||
+      req.body?.type ||
+      req.headers["x-media-type"] ||
+      "";
+    const mediaKey = buildMediaKey(room.id, mediaType);
+    const expiresIn = 600;
+    const uploadUrl = createR2PresignedPutUrl(mediaKey, expiresIn);
+    if (incomingBytes > 0) {
+      recordR2UploadBytes(incomingBytes);
+    }
+
+    return res.json({
+      media_key: mediaKey,
+      upload_url: uploadUrl,
+      expires_in: expiresIn,
+    });
+  } catch (err) {
+    console.error("R2 presign error:", err);
+    return res.status(500).json({ error: "Failed to generate upload URL." });
+  }
+});
+
+// Open / hydrate a room (supports codeHash or roomId; rejects banned users or deleted groups)
+app.post("/api/rooms/open", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid secret code hash." });
+    }
+
+    const requireExisting = Boolean(req.body?.isGroup || req.body?.requireExisting);
+    const callerUserId = normalizeMemberId(
+      req.body?.userId || req.body?.memberId || req.headers["x-user-id"] || ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || req.body?.memberName || "");
+
+    const room = requireExisting
+      ? await findRoomByHash(codeHash)
+      : await getOrCreateRoom(codeHash);
+
+    if (!room) {
+      return res.status(404).json({
+        error: "Group does not exist or has been deleted.",
+        code: "GROUP_NOT_FOUND",
+      });
+    }
+
+    if (room.is_group && isMemberBanned(room, callerUserId, callerSender)) {
+      return res.status(403).json({
+        error: "You have been removed from this group.",
+        code: "BANNED",
+      });
+    }
+
+    const [msgRes, noteRes, stickerRes] = await Promise.all([
+      pool.query(
+        `SELECT * FROM messages WHERE room_id = $1 ORDER BY created_at ASC`,
+        [room.id]
+      ),
+      pool.query(
+        `SELECT * FROM notes WHERE room_id = $1 ORDER BY created_at DESC`,
+        [room.id]
+      ),
+      pool.query(
+        `SELECT * FROM stickers WHERE room_id = $1 ORDER BY created_at DESC`,
+        [room.id]
+      ),
+    ]);
+
+    const presence = getPresenceSnapshot(room.id);
+    return res.json({
+      room: {
+        id: room.id,
+        receipts: room.receipts || {},
+        moods: room.moods || {},
+        nicknames: room.nicknames || {},
+        last_seen: room.last_seen || {},
+        online: presence.online,
+        online_members: presence.online_members,
+        online_count: presence.online_count,
+        ...serializeGroupMeta(room),
+      },
+      messages: msgRes.rows.map(serializeMessage),
+      notes: noteRes.rows.map(serializeNote),
+      stickers: stickerRes.rows.map(serializeSticker),
+    });
+  } catch (err) {
+    console.error("POST /api/rooms/open error:", err);
+    return res.status(500).json({ error: "Unable to open room." });
+  }
+});
+
+// Create a new Group Room with creator permissions (never touches existing rooms)
+app.post("/api/groups/create", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const groupName = normalizeGroupName(req.body?.groupName || req.body?.group_name || "");
+    const rawCreatorId = req.body?.creatorId || req.body?.creator_id || req.body?.userId || req.body?.sender || "";
+    const creatorId = normalizeMemberId(rawCreatorId);
+    const creatorName = normalizeSender(req.body?.sender || req.body?.creatorName || req.body?.memberName || creatorId);
+
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid group secret code hash." });
+    }
+    if (!groupName) {
+      return res.status(400).json({ error: "Group name is required." });
+    }
+    if (!creatorId || !creatorName) {
+      return res.status(400).json({ error: "Creator identity is required." });
+    }
+
+    const existing = await findRoomByHash(codeHash);
+    if (existing) {
+      return res.status(409).json({
+        error: "This secret code is already in use.",
+        code: "ROOM_EXISTS",
+      });
+    }
+
+    const newId = crypto.randomUUID();
+    const initialMembers = [{ id: creatorId, name: creatorName, joined_at: Date.now() }];
+    const inserted = await pool.query(
+      `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, members, banned_members)
+       VALUES ($1, $2, TRUE, $3, $4, $5, '[]'::jsonb)
+       RETURNING ${ROOM_SELECT_COLS}`,
+      [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
+    );
+    const room = inserted.rows[0];
+    return res.status(201).json({
+      ok: true,
+      room: {
+        id: room.id,
+        ...serializeGroupMeta(room),
+      },
+    });
+  } catch (err) {
+    console.error("POST /api/groups/create error:", err);
+    return res.status(500).json({ error: "Unable to create group." });
+  }
+});
+
+// Creator-only: Remove & ban a member from a group (REST endpoint mirroring Socket.IO remove_member)
+app.post("/api/groups/remove-member", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const creatorId = normalizeMemberId(req.body?.creatorId || req.body?.creator_id || req.body?.userId || "");
+    const targetId = normalizeMemberId(req.body?.targetId || req.body?.targetUserId || req.body?.memberId || "");
+    const targetName = normalizeSender(req.body?.targetName || req.body?.memberName || req.body?.targetMember || "");
+
+    if (!isValidHash(codeHash) || !creatorId || (!targetId && !targetName)) {
+      return res.status(400).json({ error: "Invalid remove member request." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+
+    const result = await executeRemoveGroupMember(room, creatorId, targetId, targetName);
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    return res.json({ ok: true, ...result.meta });
+  } catch (err) {
+    console.error("POST /api/groups/remove-member error:", err);
+    return res.status(500).json({ error: "Unable to remove member." });
+  }
+});
+
+// Creator-only: Permanently delete a group and disconnect everyone (REST endpoint mirroring delete_group)
+app.post("/api/groups/delete", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const creatorId = normalizeMemberId(req.body?.creatorId || req.body?.creator_id || req.body?.userId || "");
+    if (!isValidHash(codeHash) || !creatorId) {
+      return res.status(400).json({ error: "Invalid delete group request." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+
+    const result = await executeDeleteGroup(room, creatorId);
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("POST /api/groups/delete error:", err);
+    return res.status(500).json({ error: "Unable to delete group." });
+  }
+});
+
+// Member exit: Leave a group cleanly (REST endpoint mirroring leave_group)
+app.post("/api/groups/leave", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const userId = normalizeMemberId(req.body?.userId || req.body?.memberId || req.body?.sender || "");
+    const sender = normalizeSender(req.body?.sender || req.body?.memberName || userId);
+    if (!isValidHash(codeHash) || (!userId && !sender)) {
+      return res.status(400).json({ error: "Invalid leave group request." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+
+    const result = await executeLeaveGroup(room, userId, sender, null);
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    return res.json({ ok: true, ...result.meta });
+  } catch (err) {
+    console.error("POST /api/groups/leave error:", err);
+    return res.status(500).json({ error: "Unable to leave group." });
+  }
+});
+
+// Check if a target codeHash already has messages (before migration)
+app.post("/api/rooms/check", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid code hash." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room) {
+      return res.json({ inUse: false });
+    }
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM messages WHERE room_id = $1`,
+      [room.id]
+    );
+    return res.json({ inUse: countRes.rows[0].cnt > 0 });
+  } catch (err) {
+    console.error("POST /api/rooms/check error:", err);
+    return res.status(500).json({ error: "Check failed." });
+  }
+});
+
+// Atomic PostgreSQL migration for Change Secret Code
+app.post("/api/rooms/migrate", async (req, res) => {
+  const {
+    oldCodeHash,
+    newCodeHash,
+    messages = [],
+    notes = [],
+    stickers = [],
+    moods = {},
+    receipts = {},
+    last_seen = {},
+  } = req.body || {};
+
+  if (!isValidHash(oldCodeHash) || !isValidHash(newCodeHash)) {
+    return res.status(400).json({ error: "Invalid code hashes." });
+  }
+  if (oldCodeHash === newCodeHash) {
+    return res.status(400).json({ error: "New code matches current code." });
+  }
+
+  const client = await pool.connect();
+  const oldMediaKeysToDelete = [];
+
+  try {
+    await client.query("BEGIN");
+
+    const oldRoomRes = await client.query(
+      `SELECT id FROM rooms WHERE code_hash = $1 FOR UPDATE`,
+      [oldCodeHash]
+    );
+    if (oldRoomRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Current room not found." });
+    }
+    const oldRoomId = oldRoomRes.rows[0].id;
+
+    // Collect old R2 keys for cleanup after commit
+    const oldMsgKeys = await client.query(
+      `SELECT media_key FROM messages WHERE room_id = $1 AND media_key IS NOT NULL`,
+      [oldRoomId]
+    );
+    const oldStickerKeys = await client.query(
+      `SELECT media_key FROM stickers WHERE room_id = $1 AND media_key IS NOT NULL`,
+      [oldRoomId]
+    );
+    for (const r of oldMsgKeys.rows) oldMediaKeysToDelete.push(r.media_key);
+    for (const r of oldStickerKeys.rows) oldMediaKeysToDelete.push(r.media_key);
+
+    // Ensure target room does not already have messages
+    const existingTarget = await client.query(
+      `SELECT id FROM rooms WHERE code_hash = $1`,
+      [newCodeHash]
+    );
+    let newRoomId;
+    if (existingTarget.rows.length > 0) {
+      newRoomId = existingTarget.rows[0].id;
+      const msgCount = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM messages WHERE room_id = $1`,
+        [newRoomId]
+      );
+      if (msgCount.rows[0].cnt > 0) {
+        await client.query("ROLLBACK");
+        return res
+          .status(409)
+          .json({ error: "Target code is already in use." });
+      }
+      await client.query(
+        `UPDATE rooms SET receipts = $2, moods = $3, last_seen = $4 WHERE id = $1`,
+        [
+          newRoomId,
+          JSON.stringify(receipts || {}),
+          JSON.stringify(moods || {}),
+          JSON.stringify(last_seen || {}),
+        ]
+      );
+    } else {
+      newRoomId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO rooms (id, code_hash, receipts, moods, last_seen)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          newRoomId,
+          newCodeHash,
+          JSON.stringify(receipts || {}),
+          JSON.stringify(moods || {}),
+          JSON.stringify(last_seen || {}),
+        ]
+      );
+    }
+
+    // Insert re-encrypted messages preserving timestamps, reactions, seen_at, edited_at
+    const newMediaKeys = new Set();
+    for (const m of messages) {
+      if (!m || !isValidSender(m.sender)) continue;
+      const msgId = UUID_RE.test(m.id || "") ? m.id : crypto.randomUUID();
+      const msgType = VALID_TYPES.has(m.type) ? m.type : "text";
+      const createdAt = m.ts ? new Date(m.ts) : new Date();
+      const editedAt = m.edited_at ? new Date(m.edited_at) : null;
+      const seenAt = m.seen_at ? new Date(m.seen_at) : null;
+      const mediaKey =
+        m.media_key && MEDIA_KEY_RE.test(m.media_key) ? m.media_key : null;
+      if (mediaKey) newMediaKeys.add(mediaKey);
+
+      await client.query(
+        `INSERT INTO messages (
+           id, room_id, sender, type, ciphertext, iv,
+           media_key, mime_type, duration, game, game_state,
+           reactions, created_at, edited_at, seen_at
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10, $11,
+           $12, $13, $14, $15
+         )`,
+        [
+          msgId,
+          newRoomId,
+          m.sender,
+          msgType,
+          String(m.ciphertext || ""),
+          String(m.iv || ""),
+          mediaKey,
+          m.mime_type || null,
+          typeof m.duration === "number" ? m.duration : null,
+          m.game || null,
+          m.game_state ? JSON.stringify(m.game_state) : null,
+          JSON.stringify(m.reactions || {}),
+          createdAt,
+          editedAt,
+          seenAt,
+        ]
+      );
+    }
+
+    // Insert re-encrypted shared notes
+    for (const n of notes) {
+      if (!n || !isValidSender(n.by)) continue;
+      const noteId = UUID_RE.test(n.id || "") ? n.id : crypto.randomUUID();
+      const createdAt = n.created_at ? new Date(n.created_at) : new Date();
+      await client.query(
+        `INSERT INTO notes (id, room_id, ciphertext, iv, done, by_sender, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          noteId,
+          newRoomId,
+          String(n.ciphertext || ""),
+          String(n.iv || ""),
+          Boolean(n.done),
+          n.by,
+          createdAt,
+        ]
+      );
+    }
+
+    // Insert re-encrypted custom stickers
+    for (const s of stickers) {
+      if (!s || !s.media_key || !MEDIA_KEY_RE.test(s.media_key)) continue;
+      const stickerId = UUID_RE.test(s.id || "") ? s.id : crypto.randomUUID();
+      const createdAt = s.created_at ? new Date(s.created_at) : new Date();
+      newMediaKeys.add(s.media_key);
+      await client.query(
+        `INSERT INTO stickers (id, room_id, media_key, iv, mime_type, label, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          stickerId,
+          newRoomId,
+          s.media_key,
+          String(s.iv || ""),
+          String(s.mime_type || "image/webp"),
+          s.label === "gif" ? "gif" : "sticker",
+          createdAt,
+        ]
+      );
+    }
+
+    // Delete old room (cascades old messages/notes/stickers cleanly)
+    await client.query(`DELETE FROM rooms WHERE id = $1`, [oldRoomId]);
+    await client.query("COMMIT");
+
+    // Best-effort cleanup of replaced old R2 objects
+    for (const oldKey of oldMediaKeysToDelete) {
+      if (!newMediaKeys.has(oldKey)) {
+        deleteR2ObjectSafe(oldKey);
+      }
+    }
+
+    return res.json({ ok: true, room_id: newRoomId });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("POST /api/rooms/migrate error:", err);
+    return res.status(500).json({ error: "Migration failed." });
+  } finally {
+    client.release();
+  }
+});
+
+// Clear all messages in a room (/clear)
+app.post("/api/rooms/clear", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid code hash." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room) return res.json({ ok: true });
+
+    const mediaRows = await pool.query(
+      `SELECT media_key FROM messages WHERE room_id = $1 AND media_key IS NOT NULL`,
+      [room.id]
+    );
+    await pool.query(`DELETE FROM messages WHERE room_id = $1`, [room.id]);
+
+    for (const r of mediaRows.rows) {
+      deleteR2ObjectSafe(r.media_key);
+    }
+
+    io.to(room.id).emit("room_cleared");
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("POST /api/rooms/clear error:", err);
+    return res.status(500).json({ error: "Failed to clear room." });
+  }
+});
+
+// Daily Mood Check-in update (encrypted ciphertext + iv, scoped per room)
+app.post("/api/rooms/mood", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const { sender: rawSender, ciphertext, iv } = req.body || {};
+    const sender = normalizeSender(rawSender);
+    if (!isValidHash(codeHash) || !sender) {
+      return res.status(400).json({ error: "Invalid request." });
+    }
+    const room = await getOrCreateRoom(codeHash);
+    const nextMoods = { ...(room.moods || {}) };
+    if (ciphertext && iv) {
+      nextMoods[sender] = {
+        ciphertext: String(ciphertext),
+        iv: String(iv),
+      };
+    } else {
+      delete nextMoods[sender];
+    }
+
+    await pool.query(`UPDATE rooms SET moods = $2 WHERE id = $1`, [
+      room.id,
+      JSON.stringify(nextMoods),
+    ]);
+
+    io.to(room.id).emit("mood_updated", { moods: nextMoods });
+    return res.json({ moods: nextMoods });
+  } catch (err) {
+    console.error("POST /api/rooms/mood error:", err);
+    return res.status(500).json({ error: "Unable to update mood." });
+  }
+});
+
+// Messenger-style nicknames (encrypted ciphertext + iv, scoped per room; strictly blocks self-edit)
+app.post("/api/rooms/nickname", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const {
+      editor: rawEditor,
+      target: rawTarget,
+      ciphertext,
+      iv,
+    } = req.body || {};
+    const editor = normalizeSender(rawEditor);
+    const target = normalizeSender(rawTarget);
+    if (!isValidHash(codeHash) || !editor || !target) {
+      return res.status(400).json({ error: "Invalid nickname request." });
+    }
+    if (editor.toLowerCase() === target.toLowerCase()) {
+      return res.status(403).json({ error: "You cannot change your own nickname." });
+    }
+
+    const room = await getOrCreateRoom(codeHash);
+    const nextNicknames = { ...(room.nicknames || {}) };
+
+    if (!ciphertext || !iv) {
+      delete nextNicknames[target];
+    } else {
+      nextNicknames[target] = {
+        ciphertext: String(ciphertext),
+        iv: String(iv),
+        setBy: editor,
+        updatedAt: Date.now(),
+      };
+    }
+
+    await pool.query(`UPDATE rooms SET nicknames = $2 WHERE id = $1`, [
+      room.id,
+      JSON.stringify(nextNicknames),
+    ]);
+
+    io.to(room.id).emit("nickname_updated", { nicknames: nextNicknames });
+    return res.json({ nicknames: nextNicknames });
+  } catch (err) {
+    console.error("POST /api/rooms/nickname error:", err);
+    return res.status(500).json({ error: "Unable to update nickname." });
+  }
+});
+
+// Shared Notes / Pinned Messages CRUD (scoped strictly per room)
+app.post("/api/notes", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const { ciphertext, iv, by: rawBy } = req.body || {};
+    const by = normalizeSender(rawBy);
+    if (
+      !isValidHash(codeHash) ||
+      !by ||
+      typeof ciphertext !== "string" ||
+      typeof iv !== "string" ||
+      !ciphertext ||
+      !iv
+    ) {
+      return res.status(400).json({ error: "Invalid note payload." });
+    }
+    const room = await getOrCreateRoom(codeHash);
+    const noteId = crypto.randomUUID();
+    const inserted = await pool.query(
+      `INSERT INTO notes (id, room_id, ciphertext, iv, done, by_sender)
+       VALUES ($1, $2, $3, $4, FALSE, $5)
+       RETURNING *`,
+      [noteId, room.id, ciphertext, iv, by]
+    );
+    const note = serializeNote(inserted.rows[0]);
+    io.to(room.id).emit("note_created", note);
+    return res.json(note);
+  } catch (err) {
+    console.error("POST /api/notes error:", err);
+    return res.status(500).json({ error: "Unable to create note." });
+  }
+});
+
+app.patch("/api/notes/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const { done } = req.body || {};
+    if (!UUID_RE.test(id) || !isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid note update." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room) return res.status(404).json({ error: "Room not found." });
+
+    const updated = await pool.query(
+      `UPDATE notes SET done = $3
+       WHERE id = $1 AND room_id = $2
+       RETURNING *`,
+      [id, room.id, Boolean(done)]
+    );
+    if (updated.rows.length === 0) {
+      return res.status(404).json({ error: "Note not found." });
+    }
+    const note = serializeNote(updated.rows[0]);
+    io.to(room.id).emit("note_updated", note);
+    return res.json(note);
+  } catch (err) {
+    console.error("PATCH /api/notes/:id error:", err);
+    return res.status(500).json({ error: "Unable to update note." });
+  }
+});
+
+app.delete("/api/notes/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!UUID_RE.test(id) || !isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid note delete." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room) return res.status(404).json({ error: "Room not found." });
+
+    await pool.query(`DELETE FROM notes WHERE id = $1 AND room_id = $2`, [
+      id,
+      room.id,
+    ]);
+    io.to(room.id).emit("note_deleted", { id });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("DELETE /api/notes/:id error:", err);
+    return res.status(500).json({ error: "Unable to delete note." });
+  }
+});
+
+// Saved Custom Stickers / GIFs CRUD (scoped strictly per room)
+app.post("/api/stickers", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const { media_key, iv, mime_type, label } = req.body || {};
+    if (
+      !isValidHash(codeHash) ||
+      !media_key ||
+      !MEDIA_KEY_RE.test(media_key) ||
+      typeof iv !== "string" ||
+      !iv
+    ) {
+      return res.status(400).json({ error: "Invalid sticker payload." });
+    }
+    const room = await getOrCreateRoom(codeHash);
+    if (!mediaKeyBelongsToRoom(media_key, room.id)) {
+      return res.status(403).json({ error: "Media key does not belong to room." });
+    }
+
+    const stickerId = crypto.randomUUID();
+    const inserted = await pool.query(
+      `INSERT INTO stickers (id, room_id, media_key, iv, mime_type, label)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [
+        stickerId,
+        room.id,
+        media_key,
+        iv,
+        String(mime_type || "image/webp"),
+        label === "gif" ? "gif" : "sticker",
+      ]
+    );
+    const sticker = serializeSticker(inserted.rows[0]);
+    io.to(room.id).emit("sticker_created", sticker);
+    return res.json(sticker);
+  } catch (err) {
+    console.error("POST /api/stickers error:", err);
+    return res.status(500).json({ error: "Unable to save sticker." });
+  }
+});
+
+app.delete("/api/stickers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!UUID_RE.test(id) || !isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid sticker delete." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room) return res.status(404).json({ error: "Room not found." });
+
+    const deleted = await pool.query(
+      `DELETE FROM stickers WHERE id = $1 AND room_id = $2 RETURNING media_key`,
+      [id, room.id]
+    );
+    if (deleted.rows.length > 0 && deleted.rows[0].media_key) {
+      deleteR2ObjectSafe(deleted.rows[0].media_key);
+    }
+    io.to(room.id).emit("sticker_deleted", { id });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("DELETE /api/stickers/:id error:", err);
+    return res.status(500).json({ error: "Unable to delete sticker." });
+  }
+});
+
+// Headless API/Socket.IO backend only — web chat frontend disabled
+app.get("/", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ status: "ok" });
+});
+
+app.use((_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(404).json({ error: "Not found." });
+});
+
+// ---------- Group Management Helpers (Creator Controls & Member Exit) ----------
+async function executeRemoveGroupMember(room, callerCreatorId, rawTargetId, rawTargetName) {
+  if (!room || !room.is_group) {
+    return { status: 404, error: "Group not found." };
+  }
+  if (!room.creator_id || callerCreatorId !== room.creator_id) {
+    return { status: 403, error: "Only the group creator can remove members." };
+  }
+
+  const members = parseMembersList(room.members);
+  const banned = parseBannedList(room.banned_members);
+
+  const cleanTargetId = normalizeMemberId(rawTargetId || "");
+  const cleanTargetName = normalizeSender(rawTargetName || "");
+  const matchKeyId = cleanTargetId.toLowerCase();
+  const matchKeyName = cleanTargetName.toLowerCase();
+
+  const matchedMember = members.find(
+    (m) =>
+      (matchKeyId && (m.id.toLowerCase() === matchKeyId || m.name.toLowerCase() === matchKeyId)) ||
+      (matchKeyName && (m.name.toLowerCase() === matchKeyName || m.id.toLowerCase() === matchKeyName))
+  );
+
+  const resolvedId = matchedMember?.id || cleanTargetId || cleanTargetName;
+  const resolvedName = matchedMember?.name || cleanTargetName || cleanTargetId;
+
+  if (!resolvedId && !resolvedName) {
+    return { status: 400, error: "Target member not specified." };
+  }
+  if (resolvedId.toLowerCase() === room.creator_id.toLowerCase()) {
+    return { status: 400, error: "The group creator cannot remove themselves." };
+  }
+
+  const nextMembers = members.filter(
+    (m) =>
+      m.id.toLowerCase() !== resolvedId.toLowerCase() &&
+      m.name.toLowerCase() !== resolvedName.toLowerCase()
+  );
+
+  const alreadyBanned = banned.some(
+    (b) =>
+      b.id.toLowerCase() === resolvedId.toLowerCase() ||
+      b.name.toLowerCase() === resolvedName.toLowerCase()
+  );
+  const nextBanned = alreadyBanned
+    ? banned
+    : [...banned, { id: resolvedId, name: resolvedName, banned_at: Date.now() }];
+
+  const updatedRes = await pool.query(
+    `UPDATE rooms SET members = $2, banned_members = $3 WHERE id = $1 RETURNING ${ROOM_SELECT_COLS}`,
+    [room.id, JSON.stringify(nextMembers), JSON.stringify(nextBanned)]
+  );
+  const updatedRoom = updatedRes.rows[0];
+  const meta = serializeGroupMeta(updatedRoom);
+
+  // Evict & disconnect all active sockets for the removed member in this room
+  const roomSockets = await io.in(room.id).fetchSockets();
+  for (const s of roomSockets) {
+    const sUserId = String(s.data.userId || "").toLowerCase();
+    const sSender = String(s.data.sender || "").toLowerCase();
+    const isTarget =
+      (resolvedId && (sUserId === resolvedId.toLowerCase() || sSender === resolvedId.toLowerCase())) ||
+      (resolvedName && (sSender === resolvedName.toLowerCase() || sUserId === resolvedName.toLowerCase()));
+    if (isTarget) {
+      s.leave(room.id);
+      removeSocketPresence(room.id, s.id);
+      s.data.roomId = null;
+      s.emit("group_removed", {
+        room_id: room.id,
+        groupName: updatedRoom.group_name,
+        reason: "You have been removed from this group by the creator.",
+      });
+      setTimeout(() => {
+        try {
+          s.disconnect(true);
+        } catch (_) {}
+      }, 200);
+    }
+  }
+
+  const presence = getPresenceSnapshot(room.id);
+  io.to(room.id).emit("group_member_removed", {
+    room_id: room.id,
+    memberId: resolvedId,
+    memberName: resolvedName,
+    ...meta,
+  });
+  io.to(room.id).emit("group_updated", {
+    room_id: room.id,
+    ...meta,
+  });
+  io.to(room.id).emit("presence_update", presence);
+
+  return { ok: true, meta };
+}
+
+async function executeDeleteGroup(room, callerCreatorId) {
+  if (!room || !room.is_group) {
+    return { status: 404, error: "Group not found." };
+  }
+  if (!room.creator_id || callerCreatorId !== room.creator_id) {
+    return { status: 403, error: "Only the group creator can delete this group." };
+  }
+
+  const [msgMedia, stickerMedia] = await Promise.all([
+    pool.query(
+      `SELECT media_key FROM messages WHERE room_id = $1 AND media_key IS NOT NULL`,
+      [room.id]
+    ),
+    pool.query(
+      `SELECT media_key FROM stickers WHERE room_id = $1 AND media_key IS NOT NULL`,
+      [room.id]
+    ),
+  ]);
+
+  // Permanently delete the group row (cascades messages, notes/pins, and stickers)
+  await pool.query(`DELETE FROM rooms WHERE id = $1`, [room.id]);
+
+  for (const r of msgMedia.rows) deleteR2ObjectSafe(r.media_key);
+  for (const r of stickerMedia.rows) deleteR2ObjectSafe(r.media_key);
+
+  // Notify and disconnect all connected members in this group
+  const roomSockets = await io.in(room.id).fetchSockets();
+  for (const s of roomSockets) {
+    s.leave(room.id);
+    removeSocketPresence(room.id, s.id);
+    s.data.roomId = null;
+    s.emit("group_deleted", {
+      room_id: room.id,
+      groupName: room.group_name,
+      reason: "This group was permanently deleted by the creator.",
+    });
+    setTimeout(() => {
+      try {
+        s.disconnect(true);
+      } catch (_) {}
+    }, 200);
+  }
+  roomPresence.delete(room.id);
+
+  return { ok: true };
+}
+
+async function executeLeaveGroup(room, userId, sender, activeSocket) {
+  if (!room || !room.is_group) {
+    return { status: 404, error: "Group not found." };
+  }
+
+  const cleanId = normalizeMemberId(userId || "") || sender;
+  const cleanName = normalizeSender(sender || "") || cleanId;
+  const members = parseMembersList(room.members);
+  const nextMembers = members.filter(
+    (m) =>
+      m.id.toLowerCase() !== cleanId.toLowerCase() &&
+      m.name.toLowerCase() !== cleanName.toLowerCase()
+  );
+
+  const updatedRes = await pool.query(
+    `UPDATE rooms SET members = $2 WHERE id = $1 RETURNING ${ROOM_SELECT_COLS}`,
+    [room.id, JSON.stringify(nextMembers)]
+  );
+  const updatedRoom = updatedRes.rows[0];
+  const meta = serializeGroupMeta(updatedRoom);
+
+  if (activeSocket) {
+    activeSocket.leave(room.id);
+    removeSocketPresence(room.id, activeSocket.id);
+    activeSocket.to(room.id).emit("typing", { sender: cleanName, isTyping: false });
+    activeSocket.data.roomId = null;
+  } else {
+    const roomSockets = await io.in(room.id).fetchSockets();
+    for (const s of roomSockets) {
+      const sUserId = String(s.data.userId || "").toLowerCase();
+      const sSender = String(s.data.sender || "").toLowerCase();
+      if (sUserId === cleanId.toLowerCase() || sSender === cleanName.toLowerCase()) {
+        s.leave(room.id);
+        removeSocketPresence(room.id, s.id);
+        s.data.roomId = null;
+      }
+    }
+  }
+
+  const presence = getPresenceSnapshot(room.id);
+  io.to(room.id).emit("group_member_left", {
+    room_id: room.id,
+    memberId: cleanId,
+    memberName: cleanName,
+    ...meta,
+  });
+  io.to(room.id).emit("group_updated", {
+    room_id: room.id,
+    ...meta,
+  });
+  io.to(room.id).emit("presence_update", presence);
+
+  return { ok: true, meta };
+}
+
+// ---------- Socket.IO Real-Time Room Events (Isolated Per Room, Multi-Member & Groups) ----------
+io.on("connection", (socket) => {
+  socket.data.roomId = null;
+  socket.data.sender = null;
+  socket.data.memberName = null;
+  socket.data.userId = null;
+
+  socket.on("create_group", async (payload, ack) => {
+    try {
+      const codeHash = extractRoomKey(payload, null);
+      const groupName = normalizeGroupName(payload?.groupName || payload?.group_name || "");
+      const creatorId = normalizeMemberId(
+        payload?.creatorId || payload?.creator_id || payload?.userId || payload?.sender || ""
+      );
+      const creatorName = normalizeSender(
+        payload?.sender || payload?.creatorName || payload?.memberName || creatorId
+      );
+      if (!isValidHash(codeHash) || !groupName || !creatorId || !creatorName) {
+        if (typeof ack === "function") ack({ error: "Invalid group creation payload." });
+        return;
+      }
+
+      const existing = await findRoomByHash(codeHash);
+      if (existing) {
+        if (typeof ack === "function") {
+          ack({ error: "This secret code is already in use.", code: "ROOM_EXISTS" });
+        }
+        return;
+      }
+
+      const newId = crypto.randomUUID();
+      const initialMembers = [{ id: creatorId, name: creatorName, joined_at: Date.now() }];
+      const inserted = await pool.query(
+        `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, members, banned_members)
+         VALUES ($1, $2, TRUE, $3, $4, $5, '[]'::jsonb)
+         RETURNING ${ROOM_SELECT_COLS}`,
+        [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
+      );
+      const room = inserted.rows[0];
+      if (typeof ack === "function") {
+        ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room) });
+      }
+    } catch (err) {
+      console.error("create_group error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to create group." });
+    }
+  });
+
+  socket.on("join_room", async (payload, ack) => {
+    try {
+      const codeHash = extractRoomKey(payload, null);
+      const sender = normalizeSender(payload?.sender || payload?.memberName);
+      const memberName = normalizeSender(payload?.memberName || sender) || sender;
+      const userId = normalizeMemberId(payload?.userId || payload?.memberId || payload?.creatorId || "") || sender;
+      const requireExisting = Boolean(payload?.isGroup || payload?.requireExisting);
+
+      if (!isValidHash(codeHash) || !sender) {
+        if (typeof ack === "function") ack({ error: "Invalid room join." });
+        return;
+      }
+
+      let room = requireExisting
+        ? await findRoomByHash(codeHash)
+        : await getOrCreateRoom(codeHash);
+
+      if (!room) {
+        if (typeof ack === "function") {
+          ack({ error: "Group does not exist or has been deleted.", code: "GROUP_NOT_FOUND" });
+        }
+        return;
+      }
+
+      if (room.is_group && isMemberBanned(room, userId, sender)) {
+        if (typeof ack === "function") {
+          ack({ error: "You have been removed from this group.", code: "BANNED" });
+        }
+        return;
+      }
+
+      // Leave previous room cleanly if switching rooms (e.g., after Change Secret Code)
+      if (socket.data.roomId) {
+        const prevRoomId = socket.data.roomId;
+        const prevSender = socket.data.sender;
+        socket.leave(prevRoomId);
+        removeSocketPresence(prevRoomId, socket.id);
+        socket.to(prevRoomId).emit("typing", {
+          sender: prevSender,
+          isTyping: false,
+        });
+        const prevPresence = getPresenceSnapshot(prevRoomId);
+        io.to(prevRoomId).emit("presence_update", prevPresence);
+      }
+
+      // Track member in group metadata if this is a group room
+      let groupMembersChanged = false;
+      if (room.is_group) {
+        const upserted = upsertGroupMember(room, userId, memberName);
+        if (upserted.changed) {
+          groupMembersChanged = true;
+          const updatedRes = await pool.query(
+            `UPDATE rooms SET members = $2 WHERE id = $1 RETURNING ${ROOM_SELECT_COLS}`,
+            [room.id, JSON.stringify(upserted.members)]
+          );
+          room = updatedRes.rows[0];
+        }
+      }
+
+      socket.data.roomId = room.id;
+      socket.data.sender = sender;
+      socket.data.memberName = memberName;
+      socket.data.userId = userId;
+      socket.join(room.id);
+      addSocketPresence(room.id, socket.id, sender, memberName, userId);
+
+      const now = Date.now();
+      const nextLastSeen = { ...(room.last_seen || {}), [sender]: now };
+      await pool.query(`UPDATE rooms SET last_seen = $2 WHERE id = $1`, [
+        room.id,
+        JSON.stringify(nextLastSeen),
+      ]);
+
+      const presencePayload = {
+        ...getPresenceSnapshot(room.id),
+        last_seen: nextLastSeen,
+      };
+      io.to(room.id).emit("presence_update", presencePayload);
+
+      if (groupMembersChanged) {
+        io.to(room.id).emit("group_updated", {
+          room_id: room.id,
+          ...serializeGroupMeta(room),
+        });
+      }
+
+      if (typeof ack === "function") {
+        ack({
+          ok: true,
+          room_id: room.id,
+          ...presencePayload,
+          ...serializeGroupMeta(room),
+        });
+      }
+    } catch (err) {
+      console.error("join_room error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to join room." });
+    }
+  });
+
+  socket.on("remove_member", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const callerCreatorId = normalizeMemberId(
+        payload?.creatorId || payload?.creator_id || socket.data.userId || ""
+      );
+      const targetId = normalizeMemberId(
+        payload?.targetId || payload?.targetUserId || payload?.memberId || ""
+      );
+      const targetName = normalizeSender(
+        payload?.targetName || payload?.memberName || payload?.targetMember || ""
+      );
+      if (!roomId || !callerCreatorId || (!targetId && !targetName)) {
+        if (typeof ack === "function") ack({ error: "Invalid remove_member request." });
+        return;
+      }
+
+      const room = await findRoomById(roomId);
+      const result = await executeRemoveGroupMember(room, callerCreatorId, targetId, targetName);
+      if (result.error) {
+        if (typeof ack === "function") ack({ error: result.error });
+        return;
+      }
+      if (typeof ack === "function") ack({ ok: true, ...result.meta });
+    } catch (err) {
+      console.error("remove_member error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to remove member." });
+    }
+  });
+
+  socket.on("delete_group", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const callerCreatorId = normalizeMemberId(
+        payload?.creatorId || payload?.creator_id || socket.data.userId || ""
+      );
+      if (!roomId || !callerCreatorId) {
+        if (typeof ack === "function") ack({ error: "Invalid delete_group request." });
+        return;
+      }
+
+      const room = await findRoomById(roomId);
+      const result = await executeDeleteGroup(room, callerCreatorId);
+      if (result.error) {
+        if (typeof ack === "function") ack({ error: result.error });
+        return;
+      }
+      if (typeof ack === "function") ack({ ok: true });
+    } catch (err) {
+      console.error("delete_group error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to delete group." });
+    }
+  });
+
+  socket.on("leave_group", async (_payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const userId = socket.data.userId || socket.data.sender;
+      const sender = socket.data.sender;
+      if (!roomId || !sender) {
+        if (typeof ack === "function") ack({ error: "Not in a group." });
+        return;
+      }
+
+      const room = await findRoomById(roomId);
+      if (!room || !room.is_group) {
+        // Gracefully leave room even if called on a non-group room
+        socket.leave(roomId);
+        removeSocketPresence(roomId, socket.id);
+        socket.data.roomId = null;
+        if (typeof ack === "function") ack({ ok: true });
+        return;
+      }
+
+      const result = await executeLeaveGroup(room, userId, sender, socket);
+      if (result.error) {
+        if (typeof ack === "function") ack({ error: result.error });
+        return;
+      }
+      if (typeof ack === "function") ack({ ok: true });
+    } catch (err) {
+      console.error("leave_group error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to leave group." });
+    }
+  });
+
+  socket.on("send_message", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      if (!roomId || !isValidSender(sender)) {
+        if (typeof ack === "function") ack({ error: "Not in a room." });
+        return;
+      }
+
+      const {
+        type = "text",
+        ciphertext = "",
+        iv = "",
+        media_key = null,
+        mime_type = null,
+        duration = null,
+        game = null,
+        game_state = null,
+      } = payload || {};
+
+      if (!VALID_TYPES.has(type)) {
+        if (typeof ack === "function") ack({ error: "Invalid message type." });
+        return;
+      }
+
+      const cleanMediaKey =
+        media_key && mediaKeyBelongsToRoom(media_key, roomId)
+          ? media_key
+          : null;
+
+      const msgId = crypto.randomUUID();
+      const inserted = await pool.query(
+        `INSERT INTO messages (
+           id, room_id, sender, type, ciphertext, iv,
+           media_key, mime_type, duration, game, game_state
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10, $11
+         ) RETURNING *`,
+        [
+          msgId,
+          roomId,
+          sender,
+          type,
+          String(ciphertext || ""),
+          String(iv || ""),
+          cleanMediaKey,
+          mime_type ? String(mime_type).slice(0, 128) : null,
+          typeof duration === "number"
+            ? Math.max(0, Math.min(type === "voice" ? 25 : 3600, Math.round(duration)))
+            : null,
+          VALID_GAMES.has(game) ? game : null,
+          game_state && typeof game_state === "object"
+            ? JSON.stringify(game_state)
+            : null,
+        ]
+      );
+
+      const message = serializeMessage(inserted.rows[0]);
+      io.to(roomId).emit("send_message", message);
+      if (typeof ack === "function") ack({ ok: true, message });
+    } catch (err) {
+      console.error("send_message error:", err);
+      if (typeof ack === "function") ack({ error: "Failed to send message." });
+    }
+  });
+
+  socket.on("edit_message", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      const { id, ciphertext, iv } = payload || {};
+      if (
+        !roomId ||
+        !isValidSender(sender) ||
+        !UUID_RE.test(id || "") ||
+        typeof ciphertext !== "string" ||
+        typeof iv !== "string"
+      ) {
+        if (typeof ack === "function") ack({ error: "Invalid edit request." });
+        return;
+      }
+
+      const updated = await pool.query(
+        `UPDATE messages
+         SET ciphertext = $4, iv = $5, edited_at = NOW()
+         WHERE id = $1 AND room_id = $2 AND sender = $3
+         RETURNING *`,
+        [id, roomId, sender, ciphertext, iv]
+      );
+      if (updated.rows.length === 0) {
+        if (typeof ack === "function") ack({ error: "Message not found." });
+        return;
+      }
+
+      const message = serializeMessage(updated.rows[0]);
+      io.to(roomId).emit("edit_message", message);
+      if (typeof ack === "function") ack({ ok: true, message });
+    } catch (err) {
+      console.error("edit_message error:", err);
+      if (typeof ack === "function") ack({ error: "Failed to edit message." });
+    }
+  });
+
+  socket.on("unsend_message", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      const { id } = payload || {};
+      if (!roomId || !isValidSender(sender) || !UUID_RE.test(id || "")) {
+        if (typeof ack === "function") ack({ error: "Invalid unsend request." });
+        return;
+      }
+
+      const deleted = await pool.query(
+        `DELETE FROM messages
+         WHERE id = $1 AND room_id = $2 AND sender = $3
+         RETURNING id, media_key`,
+        [id, roomId, sender]
+      );
+      if (deleted.rows.length === 0) {
+        if (typeof ack === "function") ack({ error: "Message not found." });
+        return;
+      }
+
+      if (deleted.rows[0].media_key) {
+        deleteR2ObjectSafe(deleted.rows[0].media_key);
+      }
+
+      io.to(roomId).emit("unsend_message", { id });
+      if (typeof ack === "function") ack({ ok: true });
+    } catch (err) {
+      console.error("unsend_message error:", err);
+      if (typeof ack === "function") ack({ error: "Failed to unsend message." });
+    }
+  });
+
+  socket.on("reaction_update", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      const { id, reaction } = payload || {};
+      if (!roomId || !isValidSender(sender) || !UUID_RE.test(id || "")) {
+        if (typeof ack === "function") ack({ error: "Invalid reaction." });
+        return;
+      }
+
+      const existing = await pool.query(
+        `SELECT reactions FROM messages WHERE id = $1 AND room_id = $2`,
+        [id, roomId]
+      );
+      if (existing.rows.length === 0) {
+        if (typeof ack === "function") ack({ error: "Message not found." });
+        return;
+      }
+
+      const nextReactions = { ...(existing.rows[0].reactions || {}) };
+      if (reaction && VALID_REACTIONS.has(reaction)) {
+        nextReactions[sender] = reaction;
+      } else {
+        delete nextReactions[sender];
+      }
+
+      await pool.query(
+        `UPDATE messages SET reactions = $3 WHERE id = $1 AND room_id = $2`,
+        [id, roomId, JSON.stringify(nextReactions)]
+      );
+
+      io.to(roomId).emit("reaction_update", { id, reactions: nextReactions });
+      if (typeof ack === "function") ack({ ok: true, reactions: nextReactions });
+    } catch (err) {
+      console.error("reaction_update error:", err);
+      if (typeof ack === "function") ack({ error: "Failed to update reaction." });
+    }
+  });
+
+  socket.on("game_update", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const { id, state } = payload || {};
+      if (
+        !roomId ||
+        !UUID_RE.test(id || "") ||
+        !state ||
+        typeof state !== "object"
+      ) {
+        if (typeof ack === "function") ack({ error: "Invalid game update." });
+        return;
+      }
+
+      const updated = await pool.query(
+        `UPDATE messages
+         SET game_state = $3
+         WHERE id = $1 AND room_id = $2 AND type = 'game'
+         RETURNING id, game_state`,
+        [id, roomId, JSON.stringify(state)]
+      );
+      if (updated.rows.length === 0) {
+        if (typeof ack === "function") ack({ error: "Game not found." });
+        return;
+      }
+
+      io.to(roomId).emit("game_update", {
+        id,
+        game_state: updated.rows[0].game_state,
+      });
+      if (typeof ack === "function") ack({ ok: true });
+    } catch (err) {
+      console.error("game_update error:", err);
+      if (typeof ack === "function") ack({ error: "Failed to update game." });
+    }
+  });
+
+  socket.on("typing", (payload) => {
+    const roomId = socket.data.roomId;
+    const sender = socket.data.sender;
+    if (!roomId || !isValidSender(sender)) return;
+    socket.to(roomId).emit("typing", {
+      sender,
+      isTyping: Boolean(payload && payload.isTyping),
+    });
+  });
+
+  socket.on("delivered", (payload) => {
+    const roomId = socket.data.roomId;
+    const sender = socket.data.sender;
+    if (!roomId || !isValidSender(sender)) return;
+    const ts = Number(payload && payload.ts) || Date.now();
+    const messageId = payload && UUID_RE.test(payload.id || "") ? payload.id : null;
+    socket.to(roomId).emit("delivered", {
+      sender,
+      id: messageId,
+      ts,
+    });
+  });
+
+  socket.on("mood_update", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      if (!roomId || !isValidSender(sender)) {
+        if (typeof ack === "function") ack({ error: "Not in a room." });
+        return;
+      }
+      const { ciphertext = null, iv = null } = payload || {};
+      const roomRes = await pool.query(`SELECT moods FROM rooms WHERE id = $1`, [roomId]);
+      if (roomRes.rows.length === 0) {
+        if (typeof ack === "function") ack({ error: "Room not found." });
+        return;
+      }
+      const nextMoods = { ...(roomRes.rows[0].moods || {}) };
+      if (ciphertext && iv) {
+        nextMoods[sender] = { ciphertext: String(ciphertext), iv: String(iv) };
+      } else {
+        delete nextMoods[sender];
+      }
+      await pool.query(`UPDATE rooms SET moods = $2 WHERE id = $1`, [
+        roomId,
+        JSON.stringify(nextMoods),
+      ]);
+      io.to(roomId).emit("mood_updated", { moods: nextMoods });
+      if (typeof ack === "function") ack({ ok: true, moods: nextMoods });
+    } catch (err) {
+      console.error("mood_update error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to update mood." });
+    }
+  });
+
+  socket.on("pin_message", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      const { ciphertext, iv } = payload || {};
+      if (
+        !roomId ||
+        !isValidSender(sender) ||
+        typeof ciphertext !== "string" ||
+        typeof iv !== "string" ||
+        !ciphertext ||
+        !iv
+      ) {
+        if (typeof ack === "function") ack({ error: "Invalid pin payload." });
+        return;
+      }
+      const noteId = crypto.randomUUID();
+      const inserted = await pool.query(
+        `INSERT INTO notes (id, room_id, ciphertext, iv, done, by_sender)
+         VALUES ($1, $2, $3, $4, FALSE, $5)
+         RETURNING *`,
+        [noteId, roomId, ciphertext, iv, sender]
+      );
+      const note = serializeNote(inserted.rows[0]);
+      io.to(roomId).emit("note_created", note);
+      if (typeof ack === "function") ack({ ok: true, note });
+    } catch (err) {
+      console.error("pin_message error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to pin message." });
+    }
+  });
+
+  socket.on("unpin_message", async (payload, ack) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      const { id } = payload || {};
+      if (!roomId || !isValidSender(sender) || !UUID_RE.test(id || "")) {
+        if (typeof ack === "function") ack({ error: "Invalid unpin request." });
+        return;
+      }
+      await pool.query(`DELETE FROM notes WHERE id = $1 AND room_id = $2`, [
+        id,
+        roomId,
+      ]);
+      io.to(roomId).emit("note_deleted", { id });
+      if (typeof ack === "function") ack({ ok: true });
+    } catch (err) {
+      console.error("unpin_message error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to unpin message." });
+    }
+  });
+
+  socket.on("seen", async (payload) => {
+    try {
+      const roomId = socket.data.roomId;
+      const sender = socket.data.sender;
+      const ts = Number(payload && payload.ts);
+      if (!roomId || !isValidSender(sender) || !Number.isFinite(ts) || ts <= 0) {
+        return;
+      }
+
+      const roomRes = await pool.query(
+        `SELECT receipts FROM rooms WHERE id = $1`,
+        [roomId]
+      );
+      if (roomRes.rows.length === 0) return;
+
+      const nextReceipts = { ...(roomRes.rows[0].receipts || {}), [sender]: ts };
+      await pool.query(`UPDATE rooms SET receipts = $2 WHERE id = $1`, [
+        roomId,
+        JSON.stringify(nextReceipts),
+      ]);
+
+      await pool.query(
+        `UPDATE messages
+         SET seen_at = COALESCE(seen_at, NOW())
+         WHERE room_id = $1 AND sender <> $2 AND created_at <= to_timestamp($3 / 1000.0)`,
+        [roomId, sender, ts]
+      );
+
+      io.to(roomId).emit("seen", { sender, ts, receipts: nextReceipts });
+    } catch (err) {
+      console.error("seen error:", err);
+    }
+  });
+
+  socket.on("purr_shake", () => {
+    const roomId = socket.data.roomId;
+    const sender = socket.data.sender;
+    if (!roomId || !isValidSender(sender)) return;
+    socket.to(roomId).emit("purr_shake", {
+      by: sender,
+      at: Date.now(),
+    });
+  });
+
+  socket.on("disconnect", async () => {
+    const roomId = socket.data.roomId;
+    const sender = socket.data.sender;
+    if (!roomId || !isValidSender(sender)) return;
+
+    removeSocketPresence(roomId, socket.id);
+    const presence = getPresenceSnapshot(roomId);
+    socket.to(roomId).emit("typing", { sender, isTyping: false });
+
+    try {
+      const roomRes = await pool.query(
+        `SELECT last_seen FROM rooms WHERE id = $1`,
+        [roomId]
+      );
+      const nextLastSeen = {
+        ...((roomRes.rows[0] && roomRes.rows[0].last_seen) || {}),
+        [sender]: Date.now(),
+      };
+      await pool.query(`UPDATE rooms SET last_seen = $2 WHERE id = $1`, [
+        roomId,
+        JSON.stringify(nextLastSeen),
+      ]);
+      io.to(roomId).emit("presence_update", {
+        ...presence,
+        last_seen: nextLastSeen,
+      });
+    } catch (_) {
+      io.to(roomId).emit("presence_update", presence);
+    }
+  });
+});
+
+// ---------- Startup ----------
+async function start() {
+  if (process.env.DATABASE_URL) {
+    await initDb();
+    console.log("PostgreSQL tables ready.");
+  } else {
+    console.warn(
+      "WARNING: DATABASE_URL is not set. Set DATABASE_URL before accepting room requests."
+    );
+  }
+
+  server.listen(PORT, () => {
+    console.log(`Purrs server listening on port ${PORT} (R2: ${hasR2 ? "enabled" : "disabled"})`);
+    if (hasR2) {
+      console.log(
+        `R2 storage ready — endpoint hostname: ${r2EndpointHost}, bucket: ${r2Bucket}`
+      );
+    } else if (
+      process.env.R2_ENDPOINT ||
+      process.env.R2_ACCOUNT_ID ||
+      process.env.R2_BUCKET_NAME ||
+      process.env.R2_BUCKET
+    ) {
+      console.warn(
+        `WARNING: R2 partially configured (endpoint hostname: ${r2EndpointHost || "missing/invalid"}, bucket set: ${Boolean(r2Bucket)}, keys set: ${Boolean(r2AccessKeyId && r2SecretAccessKey)})`
+      );
+    }
+  });
+}
+
+start().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});
