@@ -66,6 +66,10 @@ const VALID_FEED_COMMENT_KEYS = new Set(FEED_COMMENT_KEYS);
 const VALID_FEED_MEDIA_TYPES = new Set(["image", "video"]);
 const MAX_FEED_CAPTION_LENGTH = 2000;
 const MAX_FEED_MEDIA_URL_LENGTH = 2048;
+const EMPTY_ROOM_MAX_AGE_HOURS = 48;
+const EMPTY_ROOM_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const DUPLICATE_ROOM_CODE_ERROR =
+  "That secret code is already in use. Please choose another.";
 
 // ---------- PostgreSQL Pool ----------
 const useSsl =
@@ -115,6 +119,18 @@ async function initDb() {
     UPDATE rooms
     SET admin_id = creator_id
     WHERE is_group = TRUE AND admin_id IS NULL AND creator_id IS NOT NULL;
+  `);
+
+  // Case-insensitive unique constraint on room secret code hashes (safe idempotent migration)
+  await pool.query(`
+    DO $$
+    BEGIN
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_code_hash_lower_unique
+      ON rooms (LOWER(code_hash));
+    EXCEPTION
+      WHEN unique_violation THEN
+        RAISE NOTICE 'Skipped idx_rooms_code_hash_lower_unique due to pre-existing case-variant rows.';
+    END $$;
   `);
 
   await pool.query(`
@@ -739,29 +755,84 @@ function upsertGroupMember(room, userId, sender) {
 }
 
 async function getOrCreateRoom(codeHash) {
-  const existing = await pool.query(
-    `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE code_hash = $1`,
-    [codeHash]
-  );
-  if (existing.rows.length > 0) return existing.rows[0];
+  const existing = await findRoomByHash(codeHash);
+  if (existing) return existing;
 
   const newId = crypto.randomUUID();
-  const inserted = await pool.query(
-    `INSERT INTO rooms (id, code_hash)
-     VALUES ($1, $2)
-     ON CONFLICT (code_hash) DO UPDATE SET code_hash = EXCLUDED.code_hash
-     RETURNING ${ROOM_SELECT_COLS}`,
-    [newId, codeHash]
-  );
-  return inserted.rows[0];
+  try {
+    const inserted = await pool.query(
+      `INSERT INTO rooms (id, code_hash)
+       VALUES ($1, $2)
+       RETURNING ${ROOM_SELECT_COLS}`,
+      [newId, codeHash]
+    );
+    return inserted.rows[0];
+  } catch (err) {
+    if (err && err.code === "23505") {
+      const raced = await findRoomByHash(codeHash);
+      if (raced) return raced;
+    }
+    throw err;
+  }
+}
+
+async function createOneOnOneRoomStrict(codeHash) {
+  const existing = await findRoomByHash(codeHash);
+  if (existing) {
+    return { conflict: true };
+  }
+
+  const newId = crypto.randomUUID();
+  try {
+    const inserted = await pool.query(
+      `INSERT INTO rooms (id, code_hash, is_group)
+       VALUES ($1, $2, FALSE)
+       RETURNING ${ROOM_SELECT_COLS}`,
+      [newId, codeHash]
+    );
+    return { conflict: false, room: inserted.rows[0] };
+  } catch (err) {
+    if (err && err.code === "23505") {
+      return { conflict: true };
+    }
+    throw err;
+  }
 }
 
 async function findRoomByHash(codeHash) {
   const res = await pool.query(
-    `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE code_hash = $1`,
+    `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE LOWER(code_hash) = LOWER($1) LIMIT 1`,
     [codeHash]
   );
   return res.rows[0] || null;
+}
+
+// Auto-cleanup empty 1-on-1 rooms (0 messages, created > 48h ago). Never touches group rooms or rooms with messages.
+async function cleanupEmptyOneOnOneRooms() {
+  try {
+    const result = await pool.query(`
+      DELETE FROM rooms
+      WHERE is_group = FALSE
+        AND created_at < NOW() - INTERVAL '48 hours'
+        AND NOT EXISTS (
+          SELECT 1 FROM messages m WHERE m.room_id = rooms.id
+        )
+      RETURNING id
+    `);
+    const deletedCount = result.rowCount || 0;
+    if (deletedCount > 0) {
+      for (const row of result.rows) {
+        roomPresence.delete(row.id);
+      }
+      console.log(
+        `[cleanup] Deleted ${deletedCount} empty 1-on-1 room(s) older than ${EMPTY_ROOM_MAX_AGE_HOURS}h.`
+      );
+    }
+    return deletedCount;
+  } catch (err) {
+    console.error("[cleanup] Empty room cleanup failed:", err);
+    return 0;
+  }
 }
 
 async function findRoomById(roomId) {
@@ -1168,6 +1239,49 @@ app.post("/api/media/presign", async (req, res) => {
   }
 });
 
+// Explicitly create a new 1-on-1 room (rejects duplicate secret codes with 409 Conflict)
+app.post("/api/rooms/create", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    if (!isValidHash(codeHash)) {
+      return res.status(400).json({ error: "Invalid secret code hash." });
+    }
+
+    const callerUserId = normalizeMemberId(
+      req.body?.userId || req.body?.memberId || req.headers["x-user-id"] || ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || req.body?.memberName || "");
+
+    const created = await createOneOnOneRoomStrict(codeHash);
+    if (created.conflict) {
+      return res.status(409).json({
+        error: DUPLICATE_ROOM_CODE_ERROR,
+        code: "ROOM_EXISTS",
+      });
+    }
+
+    const room = created.room;
+    const presence = getPresenceSnapshot(room.id);
+    return res.status(201).json({
+      ok: true,
+      room: {
+        id: room.id,
+        receipts: room.receipts || {},
+        moods: room.moods || {},
+        nicknames: room.nicknames || {},
+        last_seen: room.last_seen || {},
+        online: presence.online,
+        online_members: presence.online_members,
+        online_count: presence.online_count,
+        ...serializeGroupMeta(room, callerUserId, callerSender),
+      },
+    });
+  } catch (err) {
+    console.error("POST /api/rooms/create error:", err);
+    return res.status(500).json({ error: "Unable to create room." });
+  }
+});
+
 // Open / hydrate a room (supports codeHash or roomId; rejects banned users or deleted groups)
 app.post("/api/rooms/open", async (req, res) => {
   try {
@@ -1176,15 +1290,32 @@ app.post("/api/rooms/open", async (req, res) => {
       return res.status(400).json({ error: "Invalid secret code hash." });
     }
 
+    const createOnly = Boolean(
+      req.body?.createOnly ||
+        req.body?.create_only ||
+        String(req.body?.mode || "").trim().toLowerCase() === "create"
+    );
     const requireExisting = Boolean(req.body?.isGroup || req.body?.requireExisting);
     const callerUserId = normalizeMemberId(
       req.body?.userId || req.body?.memberId || req.headers["x-user-id"] || ""
     );
     const callerSender = normalizeSender(req.body?.sender || req.body?.memberName || "");
 
-    const room = requireExisting
-      ? await findRoomByHash(codeHash)
-      : await getOrCreateRoom(codeHash);
+    let room;
+    if (createOnly) {
+      const created = await createOneOnOneRoomStrict(codeHash);
+      if (created.conflict) {
+        return res.status(409).json({
+          error: DUPLICATE_ROOM_CODE_ERROR,
+          code: "ROOM_EXISTS",
+        });
+      }
+      room = created.room;
+    } else {
+      room = requireExisting
+        ? await findRoomByHash(codeHash)
+        : await getOrCreateRoom(codeHash);
+    }
 
     if (!room) {
       return res.status(404).json({
@@ -1268,19 +1399,30 @@ app.post("/api/groups/create", async (req, res) => {
     const existing = await findRoomByHash(codeHash);
     if (existing) {
       return res.status(409).json({
-        error: "This secret code is already in use.",
+        error: DUPLICATE_ROOM_CODE_ERROR,
         code: "ROOM_EXISTS",
       });
     }
 
     const newId = crypto.randomUUID();
     const initialMembers = [{ id: creatorId, name: creatorName, joined_at: Date.now() }];
-    const inserted = await pool.query(
-      `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, admin_id, members, banned_members)
-       VALUES ($1, $2, TRUE, $3, $4, $4, $5, '[]'::jsonb)
-       RETURNING ${ROOM_SELECT_COLS}`,
-      [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
-    );
+    let inserted;
+    try {
+      inserted = await pool.query(
+        `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, admin_id, members, banned_members)
+         VALUES ($1, $2, TRUE, $3, $4, $4, $5, '[]'::jsonb)
+         RETURNING ${ROOM_SELECT_COLS}`,
+        [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
+      );
+    } catch (insertErr) {
+      if (insertErr && insertErr.code === "23505") {
+        return res.status(409).json({
+          error: DUPLICATE_ROOM_CODE_ERROR,
+          code: "ROOM_EXISTS",
+        });
+      }
+      throw insertErr;
+    }
     const room = inserted.rows[0];
     return res.status(201).json({
       ok: true,
@@ -1319,7 +1461,7 @@ app.post("/api/rooms/list", async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE code_hash = ANY($1::text[])`,
+      `SELECT ${ROOM_SELECT_COLS} FROM rooms WHERE LOWER(code_hash) = ANY($1::text[])`,
       [uniqueHashes]
     );
 
@@ -1564,7 +1706,7 @@ app.post("/api/rooms/migrate", async (req, res) => {
     await client.query("BEGIN");
 
     const oldRoomRes = await client.query(
-      `SELECT id FROM rooms WHERE code_hash = $1 FOR UPDATE`,
+      `SELECT id FROM rooms WHERE LOWER(code_hash) = LOWER($1) FOR UPDATE`,
       [oldCodeHash]
     );
     if (oldRoomRes.rows.length === 0) {
@@ -1587,7 +1729,7 @@ app.post("/api/rooms/migrate", async (req, res) => {
 
     // Ensure target room does not already have messages
     const existingTarget = await client.query(
-      `SELECT id FROM rooms WHERE code_hash = $1`,
+      `SELECT id FROM rooms WHERE LOWER(code_hash) = LOWER($1)`,
       [newCodeHash]
     );
     let newRoomId;
@@ -1601,7 +1743,7 @@ app.post("/api/rooms/migrate", async (req, res) => {
         await client.query("ROLLBACK");
         return res
           .status(409)
-          .json({ error: "Target code is already in use." });
+          .json({ error: DUPLICATE_ROOM_CODE_ERROR, code: "ROOM_EXISTS" });
       }
       await client.query(
         `UPDATE rooms SET receipts = $2, moods = $3, last_seen = $4 WHERE id = $1`,
@@ -2877,6 +3019,36 @@ io.on("connection", (socket) => {
   socket.data.memberName = null;
   socket.data.userId = null;
 
+  socket.on("create_room", async (payload, ack) => {
+    try {
+      const codeHash = extractRoomKey(payload, null);
+      if (!isValidHash(codeHash)) {
+        if (typeof ack === "function") ack({ error: "Invalid secret code hash.", status: 400 });
+        return;
+      }
+
+      const created = await createOneOnOneRoomStrict(codeHash);
+      if (created.conflict) {
+        if (typeof ack === "function") {
+          ack({
+            error: DUPLICATE_ROOM_CODE_ERROR,
+            code: "ROOM_EXISTS",
+            status: 409,
+          });
+        }
+        return;
+      }
+
+      const room = created.room;
+      if (typeof ack === "function") {
+        ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room) });
+      }
+    } catch (err) {
+      console.error("create_room error:", err);
+      if (typeof ack === "function") ack({ error: "Unable to create room." });
+    }
+  });
+
   socket.on("create_group", async (payload, ack) => {
     try {
       const codeHash = extractRoomKey(payload, null);
@@ -2894,26 +3066,45 @@ io.on("connection", (socket) => {
         payload?.sender || payload?.creatorName || payload?.memberName || creatorId
       );
       if (!isValidHash(codeHash) || !groupName || !creatorId || !creatorName) {
-        if (typeof ack === "function") ack({ error: "Invalid group creation payload." });
+        if (typeof ack === "function") ack({ error: "Invalid group creation payload.", status: 400 });
         return;
       }
 
       const existing = await findRoomByHash(codeHash);
       if (existing) {
         if (typeof ack === "function") {
-          ack({ error: "This secret code is already in use.", code: "ROOM_EXISTS" });
+          ack({
+            error: DUPLICATE_ROOM_CODE_ERROR,
+            code: "ROOM_EXISTS",
+            status: 409,
+          });
         }
         return;
       }
 
       const newId = crypto.randomUUID();
       const initialMembers = [{ id: creatorId, name: creatorName, joined_at: Date.now() }];
-      const inserted = await pool.query(
-        `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, admin_id, members, banned_members)
-         VALUES ($1, $2, TRUE, $3, $4, $4, $5, '[]'::jsonb)
-         RETURNING ${ROOM_SELECT_COLS}`,
-        [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
-      );
+      let inserted;
+      try {
+        inserted = await pool.query(
+          `INSERT INTO rooms (id, code_hash, is_group, group_name, creator_id, admin_id, members, banned_members)
+           VALUES ($1, $2, TRUE, $3, $4, $4, $5, '[]'::jsonb)
+           RETURNING ${ROOM_SELECT_COLS}`,
+          [newId, codeHash, groupName, creatorId, JSON.stringify(initialMembers)]
+        );
+      } catch (insertErr) {
+        if (insertErr && insertErr.code === "23505") {
+          if (typeof ack === "function") {
+            ack({
+              error: DUPLICATE_ROOM_CODE_ERROR,
+              code: "ROOM_EXISTS",
+              status: 409,
+            });
+          }
+          return;
+        }
+        throw insertErr;
+      }
       const room = inserted.rows[0];
       if (typeof ack === "function") {
         ack({ ok: true, room_id: room.id, ...serializeGroupMeta(room, creatorId, creatorName) });
@@ -3539,6 +3730,13 @@ async function start() {
   if (process.env.DATABASE_URL) {
     await initDb();
     console.log("PostgreSQL tables ready.");
+    await cleanupEmptyOneOnOneRooms();
+    const cleanupTimer = setInterval(() => {
+      cleanupEmptyOneOnOneRooms();
+    }, EMPTY_ROOM_CLEANUP_INTERVAL_MS);
+    if (typeof cleanupTimer.unref === "function") {
+      cleanupTimer.unref();
+    }
   } else {
     console.warn(
       "WARNING: DATABASE_URL is not set. Set DATABASE_URL before accepting room requests."
