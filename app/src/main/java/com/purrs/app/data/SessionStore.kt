@@ -38,12 +38,17 @@ class SessionStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun getOrCreateDeviceId(): String {
+    fun getOrCreateDeviceId(): String = try {
         val existing = prefs.getString(KEY_DEVICE_ID, null)?.trim()
-        if (!existing.isNullOrEmpty()) return existing
-        val created = "dev-${UUID.randomUUID()}"
-        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
-        return created
+        if (!existing.isNullOrEmpty()) {
+            existing
+        } else {
+            val created = "dev-${UUID.randomUUID()}"
+            prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+            created
+        }
+    } catch (_: Throwable) {
+        "dev-${UUID.randomUUID()}"
     }
 
     fun saveSession(
@@ -84,12 +89,17 @@ class SessionStore(context: Context) {
         )
     }
 
-    fun loadSession(): SavedCredentials? {
+    fun loadSession(): SavedCredentials? = try {
         val code = prefs.getString(KEY_CODE, null)?.trim()
         val sender = prefs.getString(KEY_SENDER, null)?.trim()
-        if (code.isNullOrEmpty() || sender.isNullOrEmpty()) return null
-        val displayName = prefs.getString(KEY_DISPLAY_NAME, "")?.trim().orEmpty()
-        return SavedCredentials(secretCode = code, sender = sender, displayName = displayName)
+        if (code.isNullOrEmpty() || sender.isNullOrEmpty()) {
+            null
+        } else {
+            val displayName = prefs.getString(KEY_DISPLAY_NAME, "")?.trim().orEmpty()
+            SavedCredentials(secretCode = code, sender = sender, displayName = displayName)
+        }
+    } catch (_: Throwable) {
+        null
     }
 
     fun clearSession() {
@@ -112,7 +122,7 @@ class SessionStore(context: Context) {
         saveRoomsList(filtered)
     }
 
-    fun loadSavedRooms(): List<SavedRoom> {
+    fun loadSavedRooms(): List<SavedRoom> = try {
         val raw = prefs.getString(KEY_SAVED_ROOMS, null)
         val parsed = mutableListOf<SavedRoom>()
         if (!raw.isNullOrEmpty()) {
@@ -162,7 +172,9 @@ class SessionStore(context: Context) {
             }
         }
 
-        return parsed.sortedByDescending { it.lastUsedAt }
+        parsed.sortedByDescending { it.lastUsedAt }
+    } catch (_: Throwable) {
+        emptyList()
     }
 
     private fun saveRoomsList(rooms: List<SavedRoom>) {
@@ -190,33 +202,47 @@ class SessionStore(context: Context) {
         prefs.edit().clear().commit()
     }
 
-    fun hasSeenWelcome(): Boolean {
-        if (prefs.getBoolean(KEY_HAS_SEEN_WELCOME, false)) return true
-        // Returning users upgrading from earlier versions skip the first-launch welcome screen
-        val isReturning = loadSession() != null || prefs.contains(KEY_EXPERIENCE_MODE)
-        if (isReturning) {
-            prefs.edit().putBoolean(KEY_HAS_SEEN_WELCOME, true).apply()
-            return true
+    fun hasSeenWelcome(): Boolean = try {
+        if (prefs.getBoolean(KEY_HAS_SEEN_WELCOME, false)) {
+            true
+        } else {
+            // Returning users upgrading from earlier versions skip the first-launch welcome screen
+            val isReturning = loadSession() != null || prefs.contains(KEY_EXPERIENCE_MODE)
+            if (isReturning) {
+                prefs.edit().putBoolean(KEY_HAS_SEEN_WELCOME, true).apply()
+                true
+            } else {
+                false
+            }
         }
-        return false
+    } catch (_: Throwable) {
+        true
     }
 
     fun markWelcomeSeen() {
-        prefs.edit().putBoolean(KEY_HAS_SEEN_WELCOME, true).apply()
+        try {
+            prefs.edit().putBoolean(KEY_HAS_SEEN_WELCOME, true).apply()
+        } catch (_: Throwable) {
+            // Best-effort persistence
+        }
     }
 
-    fun loadPreferences(): UserPreferences {
-        val modeKey = prefs.getString(KEY_EXPERIENCE_MODE, null)
+    fun loadPreferences(): UserPreferences = try {
+        val modeKey = try {
+            prefs.getString(KEY_EXPERIENCE_MODE, null)
+        } catch (_: Throwable) {
+            null
+        }
         val mode = ExperienceMode.entries.firstOrNull { it.key == modeKey } ?: ExperienceMode.CLASSIC
 
-        val dark = prefs.getBoolean(KEY_DARK, false)
-        val accentKey = prefs.getString(KEY_ACCENT, PurrsAccent.SLATE.key)
+        val dark = try { prefs.getBoolean(KEY_DARK, false) } catch (_: Throwable) { false }
+        val accentKey = try { prefs.getString(KEY_ACCENT, PurrsAccent.SLATE.key) } catch (_: Throwable) { PurrsAccent.SLATE.key }
         val accent = PurrsAccent.entries.firstOrNull { it.key == accentKey } ?: PurrsAccent.SLATE
-        val compact = prefs.getBoolean(KEY_COMPACT, false)
-        val largeText = prefs.getBoolean(KEY_LARGE_TEXT, false)
-        val autoSaveMedia = prefs.getBoolean(KEY_AUTO_SAVE_MEDIA, true)
-        val saveVideosWifiOnly = prefs.getBoolean(KEY_SAVE_VIDEOS_WIFI_ONLY, true)
-        return UserPreferences(
+        val compact = try { prefs.getBoolean(KEY_COMPACT, false) } catch (_: Throwable) { false }
+        val largeText = try { prefs.getBoolean(KEY_LARGE_TEXT, false) } catch (_: Throwable) { false }
+        val autoSaveMedia = try { prefs.getBoolean(KEY_AUTO_SAVE_MEDIA, true) } catch (_: Throwable) { true }
+        val saveVideosWifiOnly = try { prefs.getBoolean(KEY_SAVE_VIDEOS_WIFI_ONLY, true) } catch (_: Throwable) { true }
+        UserPreferences(
             experienceMode = mode,
             darkMode = dark,
             accent = accent,
@@ -225,22 +251,44 @@ class SessionStore(context: Context) {
             autoSaveMedia = autoSaveMedia,
             saveVideosWifiOnly = saveVideosWifiOnly,
         )
+    } catch (_: Throwable) {
+        UserPreferences()
     }
 
     fun savePreferences(userPrefs: UserPreferences) {
-        val editor = prefs.edit()
-            .putBoolean(KEY_DARK, userPrefs.darkMode)
-            .putString(KEY_ACCENT, userPrefs.accent.key)
-            .putBoolean(KEY_COMPACT, userPrefs.compactMode)
-            .putBoolean(KEY_LARGE_TEXT, userPrefs.largeText)
-            .putBoolean(KEY_AUTO_SAVE_MEDIA, userPrefs.autoSaveMedia)
-            .putBoolean(KEY_SAVE_VIDEOS_WIFI_ONLY, userPrefs.saveVideosWifiOnly)
-        if (userPrefs.experienceMode != null) {
-            editor.putString(KEY_EXPERIENCE_MODE, userPrefs.experienceMode.key)
-        } else {
-            editor.remove(KEY_EXPERIENCE_MODE)
+        try {
+            val editor = prefs.edit()
+                .putBoolean(KEY_DARK, userPrefs.darkMode)
+                .putString(KEY_ACCENT, userPrefs.accent.key)
+                .putBoolean(KEY_COMPACT, userPrefs.compactMode)
+                .putBoolean(KEY_LARGE_TEXT, userPrefs.largeText)
+                .putBoolean(KEY_AUTO_SAVE_MEDIA, userPrefs.autoSaveMedia)
+                .putBoolean(KEY_SAVE_VIDEOS_WIFI_ONLY, userPrefs.saveVideosWifiOnly)
+            if (userPrefs.experienceMode != null) {
+                editor.putString(KEY_EXPERIENCE_MODE, userPrefs.experienceMode.key)
+            } else {
+                editor.remove(KEY_EXPERIENCE_MODE)
+            }
+            editor.apply()
+        } catch (_: Throwable) {
+            // Best-effort persistence
         }
-        editor.apply()
+    }
+
+    fun loadSavedMediaPathsSnapshot(): Map<String, String> = try {
+        val map = loadAutoSavedMediaMap()
+        val out = HashMap<String, String>(map.length())
+        val it = map.keys()
+        while (it.hasNext()) {
+            val key = it.next()
+            val path = map.optString(key, "").trim()
+            if (key.isNotEmpty() && path.isNotEmpty()) {
+                out[key] = path
+            }
+        }
+        out
+    } catch (_: Throwable) {
+        emptyMap()
     }
 
     fun isMediaAutoSaved(mediaKey: String): Boolean = try {

@@ -17,10 +17,15 @@ class MediaRepository(
     context: Context,
     private val apiClient: PurrsApiClient,
 ) {
-    private val cacheDir = File(context.cacheDir, "purrs_decrypted_media").apply { mkdirs() }
-    private val savedDir = File(context.filesDir, "purrs_saved_media").apply { mkdirs() }
+    private val appContext = context.applicationContext
+    private val cacheDir: File by lazy {
+        File(appContext.cacheDir, "purrs_decrypted_media").also { runCatching { it.mkdirs() } }
+    }
+    private val savedDir: File by lazy {
+        File(appContext.filesDir, "purrs_saved_media").also { runCatching { it.mkdirs() } }
+    }
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<File>>()
-    private val expiredMediaKeys = ConcurrentHashMap.newKeySet<String>()
+    private val expiredMediaKeys = ConcurrentHashMap<String, Boolean>()
 
     @Volatile
     private var currentSession: ActiveSession? = null
@@ -30,11 +35,17 @@ class MediaRepository(
     }
 
     fun markExpired(mediaKey: String) {
-        if (mediaKey.isNotBlank()) expiredMediaKeys.add(mediaKey)
+        try {
+            if (mediaKey.isNotBlank()) expiredMediaKeys[mediaKey] = true
+        } catch (_: Throwable) {
+            // Safe guard
+        }
     }
 
-    fun isMarkedExpired(mediaKey: String): Boolean {
-        return mediaKey.isNotBlank() && expiredMediaKeys.contains(mediaKey)
+    fun isMarkedExpired(mediaKey: String): Boolean = try {
+        mediaKey.isNotBlank() && expiredMediaKeys.containsKey(mediaKey)
+    } catch (_: Throwable) {
+        false
     }
 
     fun getPersistentSavedFile(mediaKey: String): File? = try {
@@ -68,11 +79,16 @@ class MediaRepository(
         target
     }
 
-    fun getCachedFileIfExists(mediaKey: String): File? {
+    fun getCachedFileIfExists(mediaKey: String): File? = try {
         val saved = getPersistentSavedFile(mediaKey)
-        if (saved != null) return saved
-        val file = cacheFileFor(mediaKey)
-        return if (file.exists() && file.length() > 0L) file else null
+        if (saved != null) {
+            saved
+        } else {
+            val file = cacheFileFor(mediaKey)
+            if (file.exists() && file.length() > 0L) file else null
+        }
+    } catch (_: Throwable) {
+        null
     }
 
     /**
@@ -194,8 +210,12 @@ class MediaRepository(
     }
 
     fun clearAllSavedMedia() {
-        expiredMediaKeys.clear()
-        savedDir.listFiles()?.forEach { runCatching { it.delete() } }
+        try {
+            expiredMediaKeys.clear()
+            savedDir.listFiles()?.forEach { runCatching { it.delete() } }
+        } catch (_: Throwable) {
+            // Best-effort cleanup
+        }
     }
 
     private fun cacheFileFor(mediaKey: String): File {

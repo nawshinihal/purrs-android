@@ -55,6 +55,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -196,11 +198,19 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     val voicePlayback: StateFlow<VoicePlaybackState> = voicePlayer.state
 
-    private val initialPrefs = sessionStore.loadPreferences()
-    private val initialSavedRooms = sessionStore.loadSavedRooms()
-    private val initialShowWelcome = !sessionStore.hasSeenWelcome() && sessionStore.loadSession() == null
+    private val initialPrefs = try { sessionStore.loadPreferences() } catch (_: Throwable) { UserPreferences() }
+    private val initialSavedRooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
+    private val initialShowWelcome = try {
+        !sessionStore.hasSeenWelcome() && sessionStore.loadSession() == null
+    } catch (_: Throwable) {
+        false
+    }
 
-    private val deviceId: String = sessionStore.getOrCreateDeviceId()
+    private val deviceId: String = try {
+        sessionStore.getOrCreateDeviceId()
+    } catch (_: Throwable) {
+        "dev-${UUID.randomUUID()}"
+    }
 
     private val _uiState = MutableStateFlow(
         PurrsUiState(
@@ -217,7 +227,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var isAppForeground: Boolean = true
     private var unreadCount: Int = 0
     private val unreadMessageIds = LinkedHashSet<String>()
-    private val inFlightAutoSave = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightAutoSave = ConcurrentHashMap<String, Boolean>()
+    private val autoSaveSemaphore = Semaphore(1)
     private val pinnedNoteToMessageId = mutableMapOf<String, String>()
     private data class PendingOutgoingText(
         val tempId: String,
@@ -237,13 +248,25 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingConnectErrorJob: Job? = null
 
     init {
-        observeSocketEvents()
-        tryAutoResumeSession()
-        checkForUpdates(manual = false)
+        try {
+            observeSocketEvents()
+        } catch (_: Throwable) {
+            // Safe startup guard
+        }
+        try {
+            tryAutoResumeSession()
+        } catch (_: Throwable) {
+            // Safe startup guard
+        }
+        try {
+            checkForUpdates(manual = false)
+        } catch (_: Throwable) {
+            // Safe startup guard
+        }
     }
 
     private fun tryAutoResumeSession() {
-        val saved = sessionStore.loadSession() ?: return
+        val saved = try { sessionStore.loadSession() } catch (_: Throwable) { null } ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isUnlocking = true, gateError = null) }
             try {
@@ -262,7 +285,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 enterRoom(session)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 _uiState.update { it.copy(isUnlocking = false) }
             }
         }
@@ -792,7 +815,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val sortedMessages = attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
+                val sortedMessages = withContext(Dispatchers.IO) {
+                    attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
+                }
                 val linkedPins = linkPinnedItems(snapshot.pinnedItems, sortedMessages)
                 _uiState.update {
                     it.copy(
@@ -833,7 +858,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 socketClient.connect(session.roomHash, session.activeSender, deviceId)
                 refreshStorageUsage(forceRefresh = false)
-                triggerAutoSaveForMessages(sortedMessages, session)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -903,12 +927,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     emptyList()
                 }
 
+                val enrichedSnapshotMessages = withContext(Dispatchers.IO) {
+                    attachLocalSavedPaths(snapshot.messages)
+                }
                 _uiState.update { state ->
                     // Preserve any currently in-flight optimistic messages alongside fresh server history
-                    val serverById = snapshot.messages.associateBy { it.id }
+                    val serverById = enrichedSnapshotMessages.associateBy { it.id }
                     val inFlightOptimistic = state.messages.filter { opt ->
                         opt.isOptimistic && !serverById.containsKey(opt.id) &&
-                            snapshot.messages.none { srv ->
+                            enrichedSnapshotMessages.none { srv ->
                                 srv.sender == opt.sender && (
                                     (opt.mediaKey != null && srv.mediaKey == opt.mediaKey) ||
                                         (opt.mediaKey == null && srv.type == opt.type && srv.text == opt.text)
@@ -927,7 +954,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         .map { it.id }
                         .toHashSet()
 
-                    val merged = (attachLocalSavedPaths(snapshot.messages).map { m ->
+                    val merged = (enrichedSnapshotMessages.map { m ->
                         val localPath = m.localMediaPath ?: existingLocalPaths[m.id]
                         val saved = m.isSavedOnDevice || existingSavedIds.contains(m.id)
                         val expired = m.isMediaExpired || existingExpiredIds.contains(m.id)
@@ -987,7 +1014,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 markRoomAsSeen()
-                triggerAutoSaveForMessages(_uiState.value.messages, session)
+                if (newlySyncedIncoming.isNotEmpty()) {
+                    triggerAutoSaveForMessages(newlySyncedIncoming, session)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -4200,11 +4229,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             val next = _uiState.value.preferences.copy(autoSaveMedia = enabled)
             sessionStore.savePreferences(next)
             _uiState.update { it.copy(preferences = next) }
-            if (enabled) {
-                activeSession?.let { session ->
-                    triggerAutoSaveForMessages(_uiState.value.messages, session)
-                }
-            }
         } catch (_: Throwable) {
             // Safe guard
         }
@@ -4215,29 +4239,28 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             val next = _uiState.value.preferences.copy(saveVideosWifiOnly = enabled)
             sessionStore.savePreferences(next)
             _uiState.update { it.copy(preferences = next) }
-            if (!enabled && next.autoSaveMedia) {
-                activeSession?.let { session ->
-                    triggerAutoSaveForMessages(_uiState.value.messages, session)
-                }
-            }
         } catch (_: Throwable) {
             // Safe guard
         }
     }
 
     fun refreshStorageUsage(forceRefresh: Boolean = false) {
-        val session = activeSession ?: return
-        viewModelScope.launch {
-            try {
-                val usage = apiClient.fetchStorageUsage(session.roomHash, forceRefresh)
-                if (usage != null && activeSession?.roomHash == session.roomHash) {
-                    _uiState.update { it.copy(storageUsage = usage) }
+        try {
+            val session = activeSession ?: return
+            viewModelScope.launch {
+                try {
+                    val usage = apiClient.fetchStorageUsage(session.roomHash, forceRefresh)
+                    if (usage != null && activeSession?.roomHash == session.roomHash) {
+                        _uiState.update { it.copy(storageUsage = usage) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Non-fatal storage readout refresh
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Non-fatal storage readout refresh
             }
+        } catch (_: Throwable) {
+            // Safe guard
         }
     }
 
@@ -4252,11 +4275,22 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         false
     }
 
-    private fun attachLocalSavedPath(message: ChatMessage): ChatMessage = try {
+    private fun attachLocalSavedPath(
+        message: ChatMessage,
+        savedMapSnapshot: Map<String, String>? = null,
+    ): ChatMessage = try {
         val mKey = message.mediaKey?.takeIf { it.isNotBlank() } ?: return message
         val existingLocal = message.localMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        val mappedPath = if (savedMapSnapshot != null) {
+            savedMapSnapshot[mKey]?.let { p ->
+                val f = File(p)
+                if (f.exists() && f.length() > 0L) p else null
+            }
+        } else {
+            sessionStore.getSavedLocalMediaPath(mKey)
+        }
         val savedPath = existingLocal?.absolutePath
-            ?: sessionStore.getSavedLocalMediaPath(mKey)
+            ?: mappedPath
             ?: mediaRepository.getPersistentSavedFile(mKey)?.absolutePath
         val expired = message.isMediaExpired || mediaRepository.isMarkedExpired(mKey)
         if (savedPath != null) {
@@ -4274,8 +4308,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         message
     }
 
-    private fun attachLocalSavedPaths(messages: List<ChatMessage>): List<ChatMessage> {
-        return messages.map { attachLocalSavedPath(it) }
+    private fun attachLocalSavedPaths(messages: List<ChatMessage>): List<ChatMessage> = try {
+        val savedSnapshot = sessionStore.loadSavedMediaPathsSnapshot()
+        messages.map { attachLocalSavedPath(it, savedSnapshot) }
+    } catch (_: Throwable) {
+        messages
     }
 
     private fun markMessageSavedLocally(messageId: String, localPath: String) {
@@ -4317,23 +4354,25 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 if (msg.type == "video" && prefs.saveVideosWifiOnly && !isOnWifi()) {
                     continue
                 }
-                if (!inFlightAutoSave.add(mediaKey)) continue
+                if (inFlightAutoSave.putIfAbsent(mediaKey, true) != null) continue
 
                 viewModelScope.launch(Dispatchers.IO) {
                     try {
-                        // Re-check deduplication right before download
-                        if (sessionStore.isMediaAutoSaved(mediaKey)) return@launch
-                        val currentPrefs = _uiState.value.preferences
-                        if (!currentPrefs.autoSaveMedia) return@launch
-                        if (msg.type == "video" && currentPrefs.saveVideosWifiOnly && !isOnWifi()) {
-                            return@launch
-                        }
+                        autoSaveSemaphore.withPermit {
+                            // Re-check deduplication right before download
+                            if (sessionStore.isMediaAutoSaved(mediaKey)) return@withPermit
+                            val currentPrefs = _uiState.value.preferences
+                            if (!currentPrefs.autoSaveMedia) return@withPermit
+                            if (msg.type == "video" && currentPrefs.saveVideosWifiOnly && !isOnWifi()) {
+                                return@withPermit
+                            }
 
-                        val decrypted = mediaRepository.getOrFetchDecryptedFile(mediaKey, msg.iv, session)
-                        val persistent = mediaRepository.savePersistentCopy(mediaKey, decrypted)
-                        exportMediaToDeviceStorageOnce(msg, persistent, mediaKey)
-                        sessionStore.markMediaAutoSaved(mediaKey, persistent.absolutePath)
-                        markMessageSavedLocally(msg.id, persistent.absolutePath)
+                            val decrypted = mediaRepository.getOrFetchDecryptedFile(mediaKey, msg.iv, session)
+                            val persistent = mediaRepository.savePersistentCopy(mediaKey, decrypted)
+                            exportMediaToDeviceStorageOnce(msg, persistent, mediaKey)
+                            sessionStore.markMediaAutoSaved(mediaKey, persistent.absolutePath)
+                            markMessageSavedLocally(msg.id, persistent.absolutePath)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {

@@ -200,7 +200,13 @@ fun SettingsDrawer(
         if (!visible) {
             subView = SettingsSubView.MAIN
         } else {
-            onRefreshStorageUsage()
+            try {
+                onRefreshStorageUsage()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal storage readout refresh
+            }
         }
     }
 
@@ -1194,16 +1200,22 @@ private fun DrawerStorageMediaSection(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         val usageLabel = remember(storageUsage) {
-            if (storageUsage == null) {
-                "Checking…"
-            } else {
-                val usedStr = String.format(Locale.US, "%.1f", storageUsage.usedGb)
-                val maxStr = if (storageUsage.maxGb % 1.0 == 0.0) {
-                    storageUsage.maxGb.toInt().toString()
+            try {
+                if (storageUsage == null) {
+                    "Checking…"
                 } else {
-                    String.format(Locale.US, "%.1f", storageUsage.maxGb)
+                    val safeUsed = storageUsage.usedGb.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                    val safeMax = storageUsage.maxGb.takeIf { it.isFinite() && it > 0.0 } ?: 10.0
+                    val usedStr = String.format(Locale.US, "%.1f", safeUsed)
+                    val maxStr = if (safeMax % 1.0 == 0.0) {
+                        safeMax.toInt().toString()
+                    } else {
+                        String.format(Locale.US, "%.1f", safeMax)
+                    }
+                    "$usedStr GB of $maxStr GB used"
                 }
-                "$usedStr GB of $maxStr GB used"
+            } catch (_: Throwable) {
+                "—"
             }
         }
         Row(

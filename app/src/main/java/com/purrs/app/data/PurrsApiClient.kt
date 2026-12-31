@@ -1,6 +1,7 @@
 package com.purrs.app.data
 
 import com.purrs.app.crypto.PurrsCrypto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -249,12 +250,19 @@ class PurrsApiClient(
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@withContext null
                 val rawBody = res.body?.string().orEmpty()
+                if (rawBody.isBlank()) return@withContext null
                 val json = JSONObject(rawBody)
                 val usedBytes = json.optLong("used_bytes", 0L).coerceAtLeast(0L)
                 val maxBytes = json.optLong("max_bytes", 10L * 1024L * 1024L * 1024L).coerceAtLeast(1L)
-                val usedGb = json.optDouble("used_gb", usedBytes / (1024.0 * 1024.0 * 1024.0))
-                val maxGb = json.optDouble("max_gb", maxBytes / (1024.0 * 1024.0 * 1024.0))
-                val percent = json.optDouble("percent", (usedBytes.toDouble() / maxBytes.toDouble()) * 100.0)
+                val fallbackUsedGb = usedBytes / (1024.0 * 1024.0 * 1024.0)
+                val fallbackMaxGb = maxBytes / (1024.0 * 1024.0 * 1024.0)
+                val usedGb = json.optDouble("used_gb", fallbackUsedGb)
+                    .takeIf { it.isFinite() && it >= 0.0 } ?: fallbackUsedGb
+                val maxGb = json.optDouble("max_gb", fallbackMaxGb)
+                    .takeIf { it.isFinite() && it > 0.0 } ?: fallbackMaxGb
+                val fallbackPct = (usedBytes.toDouble() / maxBytes.toDouble()) * 100.0
+                val percent = json.optDouble("percent", fallbackPct)
+                    .takeIf { it.isFinite() && it >= 0.0 } ?: fallbackPct
                 val expiryDays = json.optInt("expiry_days", 7).coerceAtLeast(1)
                 CloudStorageUsage(
                     usedBytes = usedBytes,
@@ -265,6 +273,8 @@ class PurrsApiClient(
                     expiryDays = expiryDays,
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             null
         }

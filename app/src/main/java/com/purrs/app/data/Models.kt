@@ -103,7 +103,8 @@ data class CloudStorageUsage(
 ) {
     val fraction: Float
         get() = if (maxBytes > 0L) {
-            (usedBytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            val raw = (usedBytes.toDouble() / maxBytes.toDouble()).toFloat()
+            if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
         } else {
             0f
         }
