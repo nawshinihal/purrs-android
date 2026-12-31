@@ -91,26 +91,26 @@ import kotlin.math.roundToInt
 fun MessageRow(
     message: ChatMessage,
     activeSender: String,
-    nicknames: Map<String, String> = emptyMap(),
+    nicknames: Map<String, String>,
     isOutgoing: Boolean,
     isGroupedWithPrev: Boolean,
     showMeta: Boolean,
     isSeen: Boolean,
     isHighlighted: Boolean,
-    showSenderName: Boolean = false,
+    showSenderName: Boolean,
     compactMode: Boolean,
-    mediaExpiryDays: Int = 7,
+    mediaExpiryDays: Int,
     voicePlayback: VoicePlaybackState,
     onLongPress: () -> Unit,
     onDoubleTap: () -> Unit,
     onSwipeReply: () -> Unit,
     onJumpToMessage: (String) -> Unit,
     onImageClick: () -> Unit,
-    onDrawOnTopDoodle: () -> Unit = {},
-    onRetrySend: () -> Unit = {},
+    onDrawOnTopDoodle: () -> Unit,
+    onRetrySend: () -> Unit,
     onOpenVideoFullscreen: () -> Unit,
     onOpenDocument: () -> Unit,
-    openingDocumentId: String? = null,
+    openingDocumentId: String?,
     resolveMediaFile: suspend (ChatMessage) -> File,
     onToggleVoice: () -> Unit,
     onSeekVoice: (Float) -> Unit,
@@ -124,11 +124,11 @@ fun MessageRow(
     onNextGmaPrompt: () -> Unit,
     onQueensSolved: (Long) -> Unit,
     onNewQueensBoard: () -> Unit,
-    onSetHangmanWord: (String, String) -> Unit = { _, _ -> },
-    onGuessHangmanLetter: (Char) -> Unit = {},
-    onNextHangmanRound: () -> Unit = {},
-    onTangoSolved: (Long) -> Unit = {},
-    onNewTangoBoard: () -> Unit = {},
+    onSetHangmanWord: (String, String) -> Unit,
+    onGuessHangmanLetter: (Char) -> Unit,
+    onNextHangmanRound: () -> Unit,
+    onTangoSolved: (Long) -> Unit,
+    onNewTangoBoard: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     val haptic = LocalHapticFeedback.current
@@ -248,13 +248,7 @@ fun MessageRow(
                     modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
                 )
             }
-            val hasLocalMediaFile = remember(message.localMediaPath) {
-                try {
-                    message.localMediaPath?.let { File(it) }?.let { it.exists() && it.length() > 0L } == true
-                } catch (_: Throwable) {
-                    false
-                }
-            }
+            val hasLocalMediaFile = message.isSavedOnDevice || !message.localMediaPath.isNullOrBlank()
             val isUnsavedExpiredPhoto = isPhoto &&
                 !message.isOptimistic &&
                 !hasLocalMediaFile &&
@@ -717,97 +711,101 @@ private fun EncryptedAsyncMedia(
 
     if (localFile == null && expiredOnServer && !message.isOptimistic) {
         ExpiredMediaCard(expiryDays = mediaExpiryDays)
-        return
-    }
-
-    val model: Any? = remember(localFile, message.mediaKey, message.iv, message.mimeType) {
-        when {
-            localFile != null -> localFile
-            message.mediaKey != null && message.iv.isNotEmpty() -> EncryptedMediaRequest(
-                mediaKey = message.mediaKey,
-                iv = message.iv,
-                mimeType = message.mimeType,
-            )
-            else -> null
-        }
-    }
-
-    val containerModifier = if (transparentBackground) {
-        Modifier.background(Color.Transparent)
     } else {
-        Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceSubtle)
-    }
+        val model: Any? = remember(localFile, message.mediaKey, message.iv, message.mimeType) {
+            when {
+                localFile != null -> localFile
+                message.mediaKey != null && message.iv.isNotEmpty() -> EncryptedMediaRequest(
+                    mediaKey = message.mediaKey,
+                    iv = message.iv,
+                    mimeType = message.mimeType,
+                )
+                else -> null
+            }
+        }
 
-    Column {
-        Box(
-            modifier = containerModifier,
-            contentAlignment = Alignment.Center,
-        ) {
-            if (model != null) {
-                val request = remember(model, isGif) {
-                    ImageRequest.Builder(context)
-                        .data(model)
-                        .allowHardware(false)
-                        .crossfade(false)
-                        .apply {
-                            if (!isGif) {
-                                bitmapConfig(Bitmap.Config.ARGB_8888)
-                                colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+        val containerModifier = if (transparentBackground) {
+            Modifier.background(Color.Transparent)
+        } else {
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceSubtle)
+        }
+
+        Column {
+            Box(
+                modifier = containerModifier,
+                contentAlignment = Alignment.Center,
+            ) {
+                if (model != null) {
+                    val request = remember(model, isGif) {
+                        ImageRequest.Builder(context)
+                            .data(model)
+                            .allowHardware(false)
+                            .crossfade(false)
+                            .apply {
+                                if (!isGif) {
+                                    bitmapConfig(Bitmap.Config.ARGB_8888)
+                                    colorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                                }
                             }
-                        }
-                        .build()
-                }
-                AsyncImage(
-                    model = request,
-                    contentDescription = contentDescription,
-                    contentScale = contentScale,
-                    onSuccess = {
-                        loadError = null
-                        fetchReportedExpired = false
-                    },
-                    onError = { err ->
-                        if (err.result.throwable.isMediaExpiredError()) {
-                            fetchReportedExpired = true
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        contentDescription = contentDescription,
+                        contentScale = contentScale,
+                        onSuccess = {
                             loadError = null
-                        } else {
-                            loadError = "Unable to load media"
-                        }
-                    },
-                    modifier = imageModifier,
-                )
-            }
-            if (loadError != null && !message.isOptimistic) {
-                Text(
-                    text = loadError.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(10.dp),
-                )
-            }
-            if (message.isOptimistic) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.toastBg.copy(alpha = 0.72f))
-                        .padding(6.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.toastFg,
+                            fetchReportedExpired = false
+                        },
+                        onError = { err ->
+                            val isExpiredErr = try {
+                                err.result.throwable.isMediaExpiredError()
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (isExpiredErr) {
+                                fetchReportedExpired = true
+                                loadError = null
+                            } else {
+                                loadError = "Unable to load media"
+                            }
+                        },
+                        modifier = imageModifier,
                     )
                 }
+                if (loadError != null && !message.isOptimistic) {
+                    Text(
+                        text = loadError.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                if (message.isOptimistic) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.toastBg.copy(alpha = 0.72f))
+                            .padding(6.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.toastFg,
+                        )
+                    }
+                }
             }
-        }
-        if (showSavedCaption && localFile != null && expiredOnServer && !message.isOptimistic) {
-            Text(
-                text = "Saved on device",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = colors.textMuted,
-                modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
-            )
+            if (showSavedCaption && localFile != null && expiredOnServer && !message.isOptimistic) {
+                Text(
+                    text = "Saved on device",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
+                )
+            }
         }
     }
 }

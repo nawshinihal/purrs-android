@@ -234,170 +234,169 @@ fun VideoMessageBubble(
                     onLongClick = onLongPress,
                 ),
         )
-        return
-    }
-
-    val aspectRatio = remember(thumbnail) {
-        val bmp = thumbnail
-        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-            (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.75f, 1.78f)
-        } else {
-            16f / 10f
-        }
-    }
-
-    Column {
-    Box(
-        modifier = Modifier
-            .width(244.dp)
-            .aspectRatio(aspectRatio)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF141413)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (isInlinePlaying && currentFile != null) {
-            InlineExoVideoPlayer(
-                file = currentFile,
-                onCloseInline = { isInlinePlaying = false },
-                onOpenFullscreen = {
-                    isInlinePlaying = false
-                    onOpenFullscreen()
-                },
-                onLongPress = onLongPress,
-                onDoubleTap = onDoubleTap,
-            )
-        } else {
+    } else {
+        val aspectRatio = remember(thumbnail) {
             val bmp = thumbnail
+            if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.75f, 1.78f)
+            } else {
+                16f / 10f
+            }
+        }
+
+        Column {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .combinedClickable(
-                        enabled = !isLoading,
-                        onClick = {
-                            if (currentFile != null) {
-                                isInlinePlaying = true
-                            } else {
-                                scope.launch {
-                                    isLoading = true
-                                    loadError = null
-                                    try {
-                                        val resolved = withContext(Dispatchers.IO) { resolveMediaFile(message) }
-                                        videoFile = resolved
-                                        isInlinePlaying = true
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (t: Throwable) {
-                                        if (t.isMediaExpiredError()) {
-                                            fetchReportedExpired = true
-                                            loadError = null
-                                        } else {
-                                            loadError = "Unable to play video"
-                                        }
-                                    } finally {
-                                        isLoading = false
-                                    }
-                                }
-                            }
-                        },
-                        onDoubleClick = onDoubleTap,
-                        onLongClick = onLongPress,
-                    ),
+                    .width(244.dp)
+                    .aspectRatio(aspectRatio)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF141413)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Video thumbnail",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                if (isInlinePlaying && currentFile != null) {
+                    InlineExoVideoPlayer(
+                        file = currentFile,
+                        onCloseInline = { isInlinePlaying = false },
+                        onOpenFullscreen = {
+                            isInlinePlaying = false
+                            onOpenFullscreen()
+                        },
+                        onLongPress = onLongPress,
+                        onDoubleTap = onDoubleTap,
                     )
+                } else {
+                    val bmp = thumbnail
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.22f)),
-                    )
-                }
-
-                // Center play button or spinner
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isLoading || message.isOptimistic) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.2.dp,
-                            color = Color.White,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play video",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
-
-                // Single clean bottom-left pill: duration · size
-                val metaPill = remember(message.durationSec, message.fileSize, currentFile) {
-                    val dur = if (message.durationSec > 0) formatMediaDuration(message.durationSec) else ""
-                    val sz = formatFileSizeLabel(
-                        if (message.fileSize > 0L) message.fileSize else currentFile?.length() ?: 0L
-                    )
-                    listOf(dur, sz).filter { it.isNotEmpty() }.joinToString(" · ")
-                }
-                if (metaPill.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.58f))
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = metaPill,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontFeatureSettings = "tnum",
+                            .combinedClickable(
+                                enabled = !isLoading,
+                                onClick = {
+                                    if (currentFile != null) {
+                                        isInlinePlaying = true
+                                    } else {
+                                        scope.launch {
+                                            isLoading = true
+                                            loadError = null
+                                            try {
+                                                val resolved = withContext(Dispatchers.IO) { resolveMediaFile(message) }
+                                                videoFile = resolved
+                                                isInlinePlaying = true
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (t: Throwable) {
+                                                if (t.isMediaExpiredError()) {
+                                                    fetchReportedExpired = true
+                                                    loadError = null
+                                                } else {
+                                                    loadError = "Unable to play video"
+                                                }
+                                            } finally {
+                                                isLoading = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onDoubleClick = onDoubleTap,
+                                onLongClick = onLongPress,
                             ),
-                            color = Color.White,
-                        )
-                    }
-                }
-
-                if (loadError != null && !message.isOptimistic) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.error.copy(alpha = 0.85f))
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "Tap to retry",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = Color.White,
-                        )
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Video thumbnail",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.22f)),
+                            )
+                        }
+
+                        // Center play button or spinner
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isLoading || message.isOptimistic) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = Color.White,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                        }
+
+                        // Single clean bottom-left pill: duration · size
+                        val metaPill = remember(message.durationSec, message.fileSize, currentFile) {
+                            val dur = if (message.durationSec > 0) formatMediaDuration(message.durationSec) else ""
+                            val sz = formatFileSizeLabel(
+                                if (message.fileSize > 0L) message.fileSize else currentFile?.length() ?: 0L
+                            )
+                            listOf(dur, sz).filter { it.isNotEmpty() }.joinToString(" · ")
+                        }
+                        if (metaPill.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = metaPill,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = Color.White,
+                                )
+                            }
+                        }
+
+                        if (loadError != null && !message.isOptimistic) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.error.copy(alpha = 0.85f))
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "Tap to retry",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = Color.White,
+                                )
+                            }
+                        }
                     }
                 }
             }
+            if (currentFile != null && expiredOnServer && !message.isOptimistic) {
+                Text(
+                    text = "Saved on device",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
+                )
+            }
         }
-    }
-    if (currentFile != null && expiredOnServer && !message.isOptimistic) {
-        Text(
-            text = "Saved on device",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = colors.textMuted,
-            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
-        )
-    }
     }
 }
 

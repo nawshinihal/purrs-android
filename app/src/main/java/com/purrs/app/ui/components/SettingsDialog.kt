@@ -91,6 +91,7 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.purrs.app.BuildConfig
+import com.purrs.app.data.AppearanceActions
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.CloudStorageUsage
 import com.purrs.app.data.ExperienceMode
@@ -98,6 +99,7 @@ import com.purrs.app.data.GroupMember
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.SavedRoom
+import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.media.EncryptedMediaRequest
 import com.purrs.app.ui.theme.PurrsThemeTokens
@@ -134,8 +136,8 @@ fun SettingsDrawer(
     visible: Boolean,
     preferences: UserPreferences,
     messages: List<ChatMessage>,
-    nicknames: Map<String, String> = emptyMap(),
-    knownMembers: Set<String> = emptySet(),
+    nicknames: Map<String, String>,
+    knownMembers: Set<String>,
     deviceUserId: String,
     activeSender: String,
     activeRoomHash: String,
@@ -160,15 +162,8 @@ fun SettingsDrawer(
     onOpenDocument: (ChatMessage) -> Unit,
     onUpdateNickname: (targetSender: String, nickname: String, onComplete: (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit,
-    onSelectExperienceMode: (ExperienceMode) -> Unit,
-    onSetDarkMode: (Boolean) -> Unit,
-    onSetAccent: (PurrsAccent) -> Unit,
-    onSetCompactMode: (Boolean) -> Unit,
-    onSetLargeText: (Boolean) -> Unit,
-    storageUsage: CloudStorageUsage? = null,
-    onSetAutoSaveMedia: (Boolean) -> Unit = {},
-    onSetSaveVideosWifiOnly: (Boolean) -> Unit = {},
-    onRefreshStorageUsage: () -> Unit = {},
+    appearanceActions: AppearanceActions,
+    storageActions: StorageMediaActions,
     onSwitchRoom: (SavedRoom) -> Unit,
     onJoinAnotherRoom: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
@@ -201,7 +196,7 @@ fun SettingsDrawer(
             subView = SettingsSubView.MAIN
         } else {
             try {
-                onRefreshStorageUsage()
+                storageActions.onRefreshStorageUsage()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -408,11 +403,11 @@ fun SettingsDrawer(
                                 DrawerSectionLabel("Appearance")
                                 DrawerAppearanceSection(
                                     preferences = preferences,
-                                    onSelectExperienceMode = onSelectExperienceMode,
-                                    onSetLargeText = onSetLargeText,
-                                    onSetDarkMode = onSetDarkMode,
-                                    onSetAccent = onSetAccent,
-                                    onSetCompactMode = onSetCompactMode,
+                                    onSelectExperienceMode = appearanceActions.onSelectExperienceMode,
+                                    onSetLargeText = appearanceActions.onSetLargeText,
+                                    onSetDarkMode = appearanceActions.onSetDarkMode,
+                                    onSetAccent = appearanceActions.onSetAccent,
+                                    onSetCompactMode = appearanceActions.onSetCompactMode,
                                 )
                                 HairlineDivider()
 
@@ -420,9 +415,9 @@ fun SettingsDrawer(
                                 DrawerSectionLabel("Storage & Media")
                                 DrawerStorageMediaSection(
                                     preferences = preferences,
-                                    storageUsage = storageUsage,
-                                    onSetAutoSaveMedia = onSetAutoSaveMedia,
-                                    onSetSaveVideosWifiOnly = onSetSaveVideosWifiOnly,
+                                    storageUsage = storageActions.storageUsage,
+                                    onSetAutoSaveMedia = storageActions.onSetAutoSaveMedia,
+                                    onSetSaveVideosWifiOnly = storageActions.onSetSaveVideosWifiOnly,
                                 )
                                 HairlineDivider()
 

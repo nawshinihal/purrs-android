@@ -113,6 +113,21 @@ data class CloudStorageUsage(
         get() = fraction >= 0.85f
 }
 
+data class StorageMediaActions(
+    val storageUsage: CloudStorageUsage? = null,
+    val onSetAutoSaveMedia: (Boolean) -> Unit = {},
+    val onSetSaveVideosWifiOnly: (Boolean) -> Unit = {},
+    val onRefreshStorageUsage: () -> Unit = {},
+)
+
+data class AppearanceActions(
+    val onSelectExperienceMode: (ExperienceMode) -> Unit,
+    val onSetDarkMode: (Boolean) -> Unit,
+    val onSetAccent: (PurrsAccent) -> Unit,
+    val onSetCompactMode: (Boolean) -> Unit,
+    val onSetLargeText: (Boolean) -> Unit,
+)
+
 data class GroupMember(
     val id: String,
     val name: String,

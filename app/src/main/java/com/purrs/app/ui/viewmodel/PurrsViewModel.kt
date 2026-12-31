@@ -1,8 +1,10 @@
 package com.purrs.app.ui.viewmodel
 
+import android.Manifest
 import android.app.Application
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
@@ -13,6 +15,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -732,17 +735,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Room Lifecycle & Sync ----------
 
     private fun enterRoom(session: ActiveSession) {
-        syncJob?.cancel()
-        pendingConnectErrorJob?.cancel()
+        runCatching { syncJob?.cancel() }
+        runCatching { pendingConnectErrorJob?.cancel() }
         pendingTextQueue.clear()
         isFlushingTextQueue = false
-        socketClient.disconnect()
-        voicePlayer.stop()
-        voiceRecorder.cancel()
+        runCatching { socketClient.disconnect() }
+        runCatching { voicePlayer.stop() }
+        runCatching { voiceRecorder.cancel() }
         activeSession = session
         hasCompletedInitialJoin = false
-        clearUnreadNotifications()
-        mediaRepository.setSession(session)
+        runCatching { clearUnreadNotifications() }
+        runCatching { mediaRepository.setSession(session) }
+        val safeRooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
 
         _uiState.update {
             it.copy(
@@ -756,7 +760,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 serverRoomId = "",
                 roomHashPrefix = session.roomHash.take(16),
                 codeLength = session.secretCode.length,
-                savedRooms = sessionStore.loadSavedRooms(),
+                savedRooms = safeRooms,
                 isCurrentRoomGroup = false,
                 currentGroupName = "",
                 currentGroupCreatorId = "",
@@ -857,7 +861,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     clearErrorBanner()
                 }
                 socketClient.connect(session.roomHash, session.activeSender, deviceId)
-                refreshStorageUsage(forceRefresh = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -4267,10 +4270,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Auto-Save Incoming Media (Deduplicated by mediaKey) ----------
 
     private fun isOnWifi(): Boolean = try {
-        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNet = cm?.activeNetwork
-        val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
-        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val hasNetPerm = ContextCompat.checkSelfPermission(
+            app,
+            Manifest.permission.ACCESS_NETWORK_STATE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasNetPerm) {
+            false
+        } else {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = cm?.activeNetwork
+            val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
     } catch (_: Throwable) {
         false
     }
@@ -4422,12 +4433,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val resolver = app.contentResolver
                         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-                        resolver.openOutputStream(uri)?.use { out ->
-                            sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                        try {
+                            resolver.openOutputStream(uri)?.use { out ->
+                                sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                            }
+                            values.clear()
+                            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                            resolver.update(uri, values, null, null)
+                        } catch (_: Throwable) {
+                            runCatching { resolver.delete(uri, null, null) }
                         }
-                        values.clear()
-                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                        resolver.update(uri, values, null, null)
                     } else {
                         @Suppress("DEPRECATION")
                         val dir = File(
@@ -4456,12 +4471,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val resolver = app.contentResolver
                         val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
-                        resolver.openOutputStream(uri)?.use { out ->
-                            sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                        try {
+                            resolver.openOutputStream(uri)?.use { out ->
+                                sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                            }
+                            values.clear()
+                            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                            resolver.update(uri, values, null, null)
+                        } catch (_: Throwable) {
+                            runCatching { resolver.delete(uri, null, null) }
                         }
-                        values.clear()
-                        values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                        resolver.update(uri, values, null, null)
                     } else {
                         @Suppress("DEPRECATION")
                         val dir = File(
@@ -4491,12 +4510,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val resolver = app.contentResolver
                         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
-                        resolver.openOutputStream(uri)?.use { out ->
-                            sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                        try {
+                            resolver.openOutputStream(uri)?.use { out ->
+                                sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+                            }
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            resolver.update(uri, values, null, null)
+                        } catch (_: Throwable) {
+                            runCatching { resolver.delete(uri, null, null) }
                         }
-                        values.clear()
-                        values.put(MediaStore.Downloads.IS_PENDING, 0)
-                        resolver.update(uri, values, null, null)
                     } else {
                         @Suppress("DEPRECATION")
                         val dir = File(

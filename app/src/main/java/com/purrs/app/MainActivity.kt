@@ -10,6 +10,8 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.purrs.app.data.AppearanceActions
+import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.ui.components.UpdateDialog
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
@@ -131,14 +133,19 @@ class MainActivity : ComponentActivity() {
                         onReconnectAndSync = viewModel::reconnectAndSync,
                         onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                         onOpenUpdateDialog = viewModel::openUpdateDialog,
-                        onSelectExperienceMode = viewModel::selectExperienceMode,
-                        onSetDarkMode = viewModel::setDarkMode,
-                        onSetAccent = viewModel::setAccent,
-                        onSetCompactMode = viewModel::setCompactMode,
-                        onSetLargeText = viewModel::setLargeText,
-                        onSetAutoSaveMedia = viewModel::setAutoSaveMedia,
-                        onSetSaveVideosWifiOnly = viewModel::setSaveVideosWifiOnly,
-                        onRefreshStorageUsage = { viewModel.refreshStorageUsage(forceRefresh = true) },
+                        appearanceActions = AppearanceActions(
+                            onSelectExperienceMode = viewModel::selectExperienceMode,
+                            onSetDarkMode = viewModel::setDarkMode,
+                            onSetAccent = viewModel::setAccent,
+                            onSetCompactMode = viewModel::setCompactMode,
+                            onSetLargeText = viewModel::setLargeText,
+                        ),
+                        storageActions = StorageMediaActions(
+                            storageUsage = state.storageUsage,
+                            onSetAutoSaveMedia = viewModel::setAutoSaveMedia,
+                            onSetSaveVideosWifiOnly = viewModel::setSaveVideosWifiOnly,
+                            onRefreshStorageUsage = { viewModel.refreshStorageUsage(forceRefresh = true) },
+                        ),
                         onSwitchRoom = viewModel::switchToSavedRoom,
                         onJoinAnotherRoom = viewModel::openJoinAnotherRoom,
                         onCreateGroup = viewModel::createGroupRoom,

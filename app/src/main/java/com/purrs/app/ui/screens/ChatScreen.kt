@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.purrs.app.data.AppearanceActions
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.ExperienceMode
 import com.purrs.app.data.GroupMember
@@ -109,6 +110,7 @@ import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
+import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.media.PurrSoundPlayer
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.ui.components.AttachmentSheet
@@ -171,7 +173,7 @@ fun ChatScreen(
     voicePlayback: VoicePlaybackState,
     onDraftChanged: (String) -> Unit,
     onSendText: () -> Unit,
-    onRetryFailedMessage: (ChatMessage) -> Unit = {},
+    onRetryFailedMessage: (ChatMessage) -> Unit,
     onAppendEmoji: (String) -> Unit,
     onSendEmojiSticker: (String) -> Unit,
     onSendSavedSticker: (SavedSticker) -> Unit,
@@ -220,11 +222,11 @@ fun ChatScreen(
     onNextGmaPrompt: (ChatMessage) -> Unit,
     onQueensSolved: (ChatMessage, Long) -> Unit,
     onNewQueensBoard: (ChatMessage) -> Unit,
-    onSetHangmanWord: (ChatMessage, String, String) -> Unit = { _, _, _ -> },
-    onGuessHangmanLetter: (ChatMessage, Char) -> Unit = { _, _ -> },
-    onNextHangmanRound: (ChatMessage) -> Unit = {},
-    onTangoSolved: (ChatMessage, Long) -> Unit = { _, _ -> },
-    onNewTangoBoard: (ChatMessage) -> Unit = {},
+    onSetHangmanWord: (ChatMessage, String, String) -> Unit,
+    onGuessHangmanLetter: (ChatMessage, Char) -> Unit,
+    onNextHangmanRound: (ChatMessage) -> Unit,
+    onTangoSolved: (ChatMessage, Long) -> Unit,
+    onNewTangoBoard: (ChatMessage) -> Unit,
     onOpenLightbox: (ChatMessage) -> Unit,
     onCloseLightbox: () -> Unit,
     onSaveLightboxImage: (LightboxMedia) -> Unit,
@@ -232,14 +234,8 @@ fun ChatScreen(
     onReconnectAndSync: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
-    onSelectExperienceMode: (ExperienceMode) -> Unit,
-    onSetDarkMode: (Boolean) -> Unit,
-    onSetAccent: (PurrsAccent) -> Unit,
-    onSetCompactMode: (Boolean) -> Unit,
-    onSetLargeText: (Boolean) -> Unit,
-    onSetAutoSaveMedia: (Boolean) -> Unit = {},
-    onSetSaveVideosWifiOnly: (Boolean) -> Unit = {},
-    onRefreshStorageUsage: () -> Unit = {},
+    appearanceActions: AppearanceActions,
+    storageActions: StorageMediaActions,
     onSwitchRoom: (SavedRoom) -> Unit,
     onJoinAnotherRoom: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
@@ -287,12 +283,18 @@ fun ChatScreen(
     // Purr shake animation + multi-pulse waveform vibration matching Purrs web
     val shakeOffset = remember { Animatable(0f) }
     LaunchedEffect(state.purrShakeNonce) {
-        if (state.purrShakeNonce > 0) {
-            triggerPurrVibration(context)
-            val pattern = listOf(-4f, 4.5f, -4f, 4f, -3f, 3f, -2f, 2f, -1f, 0f)
-            for (dx in pattern) {
-                shakeOffset.animateTo(dx, animationSpec = tween(95))
+        try {
+            if (state.purrShakeNonce > 0) {
+                triggerPurrVibration(context)
+                val pattern = listOf(-4f, 4.5f, -4f, 4f, -3f, 3f, -2f, 2f, -1f, 0f)
+                for (dx in pattern) {
+                    shakeOffset.animateTo(dx, animationSpec = tween(95))
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Non-fatal shake effect
         }
     }
 
@@ -382,14 +384,20 @@ fun ChatScreen(
     ) { _ -> }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Non-fatal permission prompt check
         }
     }
 
@@ -495,7 +503,11 @@ fun ChatScreen(
 
     // Build reverse-ordered list for bottom-anchored LazyColumn(reverseLayout = true)
     val reversedItems = remember(state.messages) {
-        buildReversedChatItems(state.messages)
+        try {
+            buildReversedChatItems(state.messages)
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     val listState = rememberLazyListState()
@@ -541,15 +553,21 @@ fun ChatScreen(
     val latestIsMine = latestMsg?.sender == state.activeSender
     val latestIsGma = latestMsg?.type == "game" && latestMsg.game == "gma"
     LaunchedEffect(latestMsgId, latestMsgTs) {
-        if (latestMsgId != null) {
-            val prevId = lastObservedLatestId
-            lastObservedLatestId = latestMsgId
-            if (latestIsMine || latestIsGma || listState.firstVisibleItemIndex <= 2) {
-                scrolledUpUnreadCount = 0
-                listState.animateScrollToItem(0)
-            } else if (prevId != null && prevId != latestMsgId) {
-                scrolledUpUnreadCount += 1
+        try {
+            if (latestMsgId != null) {
+                val prevId = lastObservedLatestId
+                lastObservedLatestId = latestMsgId
+                if (latestIsMine || latestIsGma || listState.firstVisibleItemIndex <= 2) {
+                    scrolledUpUnreadCount = 0
+                    listState.animateScrollToItem(0)
+                } else if (prevId != null && prevId != latestMsgId) {
+                    scrolledUpUnreadCount += 1
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Non-fatal scroll update
         }
     }
 
@@ -845,15 +863,8 @@ fun ChatScreen(
             onOpenDocument = { msg -> openDocumentMessage(msg) },
             onUpdateNickname = onUpdateNickname,
             onDismiss = { showSettings = false },
-            onSelectExperienceMode = onSelectExperienceMode,
-            onSetDarkMode = onSetDarkMode,
-            onSetAccent = onSetAccent,
-            onSetCompactMode = onSetCompactMode,
-            onSetLargeText = onSetLargeText,
-            storageUsage = state.storageUsage,
-            onSetAutoSaveMedia = onSetAutoSaveMedia,
-            onSetSaveVideosWifiOnly = onSetSaveVideosWifiOnly,
-            onRefreshStorageUsage = onRefreshStorageUsage,
+            appearanceActions = appearanceActions,
+            storageActions = storageActions,
             onSwitchRoom = onSwitchRoom,
             onJoinAnotherRoom = onJoinAnotherRoom,
             onCreateGroup = onCreateGroup,

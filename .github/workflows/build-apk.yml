@@ -33,7 +33,7 @@ jobs:
       - name: Compute App Version
         id: version
         run: |
-          MIN_CODE=50
+          MIN_CODE=51
           RUN_NUM="${{ github.run_number }}"
           if [ "$RUN_NUM" -gt "$MIN_CODE" ]; then
             CODE="$RUN_NUM"
@@ -48,7 +48,7 @@ jobs:
         env:
           APP_VERSION_CODE: ${{ steps.version.outputs.code }}
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew clean assembleDebug --no-daemon
 
       - name: Generate latest.json manifest
         env:
