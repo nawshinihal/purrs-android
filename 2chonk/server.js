@@ -50,6 +50,22 @@ const VALID_GAMES = new Set([
   "tango",
 ]);
 const VALID_REACTIONS = new Set(["love", "wow", "laugh", "sad"]);
+const FEED_REACTION_TYPES = ["support", "love", "funny", "shock", "sad"];
+const VALID_FEED_REACTIONS = new Set(FEED_REACTION_TYPES);
+const FEED_COMMENT_KEYS = [
+  "nice",
+  "love_this",
+  "awesome",
+  "made_me_smile",
+  "so_good",
+  "thanks_for_sharing",
+  "this_is_great",
+  "sending_hugs",
+];
+const VALID_FEED_COMMENT_KEYS = new Set(FEED_COMMENT_KEYS);
+const VALID_FEED_MEDIA_TYPES = new Set(["image", "video"]);
+const MAX_FEED_CAPTION_LENGTH = 2000;
+const MAX_FEED_MEDIA_URL_LENGTH = 2048;
 
 // ---------- PostgreSQL Pool ----------
 const useSsl =
@@ -187,6 +203,73 @@ async function initDb() {
         EXECUTE format('ALTER TABLE notes DROP CONSTRAINT IF EXISTS %I', c.conname);
       END LOOP;
     END $$;
+  `);
+
+  // ---------- Global Non-Human Feed Tables (safe idempotent migration) ----------
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS feed_posts (
+      id UUID PRIMARY KEY,
+      author_id TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      caption TEXT NOT NULL DEFAULT '',
+      media_url TEXT,
+      media_type TEXT CHECK (media_type IS NULL OR media_type IN ('image', 'video')),
+      report_count INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`ALTER TABLE feed_posts ADD COLUMN IF NOT EXISTS caption TEXT NOT NULL DEFAULT '';`);
+  await pool.query(`ALTER TABLE feed_posts ADD COLUMN IF NOT EXISTS media_url TEXT;`);
+  await pool.query(`ALTER TABLE feed_posts ADD COLUMN IF NOT EXISTS media_type TEXT;`);
+  await pool.query(`ALTER TABLE feed_posts ADD COLUMN IF NOT EXISTS report_count INTEGER NOT NULL DEFAULT 0;`);
+  await pool.query(`ALTER TABLE feed_posts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();`);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_feed_posts_created_at
+    ON feed_posts (created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS feed_reactions (
+      post_id UUID NOT NULL REFERENCES feed_posts(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      reaction_type TEXT NOT NULL CHECK (reaction_type IN ('support', 'love', 'funny', 'shock', 'sad')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (post_id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_feed_reactions_post
+    ON feed_reactions (post_id);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS feed_comments (
+      id UUID PRIMARY KEY,
+      post_id UUID NOT NULL REFERENCES feed_posts(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      comment_key TEXT NOT NULL CHECK (
+        comment_key IN (
+          'nice',
+          'love_this',
+          'awesome',
+          'made_me_smile',
+          'so_good',
+          'thanks_for_sharing',
+          'this_is_great',
+          'sending_hugs'
+        )
+      ),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_feed_comments_post_created
+    ON feed_comments (post_id, created_at ASC);
   `);
 }
 
@@ -797,7 +880,7 @@ app.disable("x-powered-by");
 // Security & privacy headers
 app.use((req, res, next) => {
   res.setHeader("Referrer-Policy", "no-referrer");
-  if (req.path.startsWith("/api/")) {
+  if (req.path.startsWith("/api/") || req.path === "/feed" || req.path.startsWith("/feed/")) {
     res.setHeader("Cache-Control", "no-store");
   }
   next();
@@ -1904,6 +1987,587 @@ app.delete("/api/stickers/:id", async (req, res) => {
   } catch (err) {
     console.error("DELETE /api/stickers/:id error:", err);
     return res.status(500).json({ error: "Unable to delete sticker." });
+  }
+});
+
+// ---------- Global Non-Human Feed Helpers & REST Endpoints ----------
+function emptyFeedReactionCounts() {
+  return {
+    support: 0,
+    love: 0,
+    funny: 0,
+    shock: 0,
+    sad: 0,
+  };
+}
+
+function extractFeedUserId(body, query, headers) {
+  const raw =
+    body?.user_id ||
+    body?.userId ||
+    body?.author_id ||
+    body?.authorId ||
+    query?.user_id ||
+    query?.userId ||
+    headers?.["x-user-id"] ||
+    "";
+  return normalizeMemberId(raw);
+}
+
+function extractFeedAuthorName(body, headers, fallbackId = "") {
+  const raw =
+    body?.author_name ||
+    body?.authorName ||
+    body?.sender ||
+    body?.memberName ||
+    headers?.["x-user-name"] ||
+    fallbackId ||
+    "";
+  return normalizeSender(raw);
+}
+
+function parseFeedMediaUrl(raw) {
+  if (raw === undefined || raw === null) return { value: null, invalid: false };
+  const s = String(raw).trim();
+  if (!s) return { value: null, invalid: false };
+  if (s.length > MAX_FEED_MEDIA_URL_LENGTH || /[\s\r\n\0]/.test(s)) {
+    return { value: null, invalid: true };
+  }
+  if (/^https?:\/\//i.test(s) || s.startsWith("/")) {
+    return { value: s, invalid: false };
+  }
+  return { value: null, invalid: true };
+}
+
+function parseFeedMediaType(raw) {
+  if (raw === undefined || raw === null) return { value: null, invalid: false };
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return { value: null, invalid: false };
+  if (VALID_FEED_MEDIA_TYPES.has(s)) {
+    return { value: s, invalid: false };
+  }
+  return { value: null, invalid: true };
+}
+
+function serializeFeedPost(row, reactionCounts = null, myReaction = null, commentCount = 0) {
+  const counts = { ...emptyFeedReactionCounts(), ...(reactionCounts || {}) };
+  const createdDate = row.created_at instanceof Date ? row.created_at : new Date(row.created_at);
+  const createdIso = Number.isNaN(createdDate.getTime()) ? new Date().toISOString() : createdDate.toISOString();
+  const createdMs = Number.isNaN(createdDate.getTime()) ? Date.now() : createdDate.getTime();
+  return {
+    id: row.id,
+    author_id: row.author_id,
+    authorId: row.author_id,
+    author_name: row.author_name,
+    authorName: row.author_name,
+    caption: row.caption || "",
+    media_url: row.media_url || null,
+    mediaUrl: row.media_url || null,
+    media_type: row.media_type || null,
+    mediaType: row.media_type || null,
+    report_count: Number(row.report_count || 0),
+    reportCount: Number(row.report_count || 0),
+    reactions: counts,
+    my_reaction: myReaction || null,
+    myReaction: myReaction || null,
+    comment_count: Number(commentCount || 0),
+    commentCount: Number(commentCount || 0),
+    created_at: createdIso,
+    createdAt: createdMs,
+  };
+}
+
+function serializeFeedComment(row) {
+  const createdDate = row.created_at instanceof Date ? row.created_at : new Date(row.created_at);
+  const createdIso = Number.isNaN(createdDate.getTime()) ? new Date().toISOString() : createdDate.toISOString();
+  const createdMs = Number.isNaN(createdDate.getTime()) ? Date.now() : createdDate.getTime();
+  return {
+    id: row.id,
+    post_id: row.post_id,
+    postId: row.post_id,
+    author_id: row.author_id,
+    authorId: row.author_id,
+    author_name: row.author_name,
+    authorName: row.author_name,
+    comment_key: row.comment_key,
+    commentKey: row.comment_key,
+    created_at: createdIso,
+    createdAt: createdMs,
+  };
+}
+
+async function getFeedPostReactionCounts(postId) {
+  const counts = emptyFeedReactionCounts();
+  const { rows } = await pool.query(
+    `SELECT reaction_type, COUNT(*)::int AS cnt
+     FROM feed_reactions
+     WHERE post_id = $1
+     GROUP BY reaction_type`,
+    [postId]
+  );
+  for (const r of rows) {
+    if (VALID_FEED_REACTIONS.has(r.reaction_type)) {
+      counts[r.reaction_type] = Number(r.cnt || 0);
+    }
+  }
+  return counts;
+}
+
+// GET /feed — global posts newest-first with pagination, 5 reaction counts, myReaction, and comment count
+app.get("/feed", async (req, res) => {
+  try {
+    const rawLimit = Number(req.query?.limit);
+    const rawOffset = Number(req.query?.offset);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(50, Math.max(1, Math.floor(rawLimit)))
+      : 20;
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(0, Math.floor(rawOffset))
+      : 0;
+    const callerUserId = extractFeedUserId(null, req.query, req.headers);
+
+    const postsRes = await pool.query(
+      `SELECT id, author_id, author_name, caption, media_url, media_type, report_count, created_at
+       FROM feed_posts
+       ORDER BY created_at DESC, id DESC
+       LIMIT $1 OFFSET $2`,
+      [limit + 1, offset]
+    );
+
+    const hasMore = postsRes.rows.length > limit;
+    const postRows = hasMore ? postsRes.rows.slice(0, limit) : postsRes.rows;
+    const postIds = postRows.map((r) => r.id);
+
+    const reactionsByPost = new Map();
+    const commentCountByPost = new Map();
+    const myReactionByPost = new Map();
+
+    if (postIds.length > 0) {
+      const queries = [
+        pool.query(
+          `SELECT post_id, reaction_type, COUNT(*)::int AS cnt
+           FROM feed_reactions
+           WHERE post_id = ANY($1::uuid[])
+           GROUP BY post_id, reaction_type`,
+          [postIds]
+        ),
+        pool.query(
+          `SELECT post_id, COUNT(*)::int AS cnt
+           FROM feed_comments
+           WHERE post_id = ANY($1::uuid[])
+           GROUP BY post_id`,
+          [postIds]
+        ),
+      ];
+      if (callerUserId) {
+        queries.push(
+          pool.query(
+            `SELECT post_id, reaction_type
+             FROM feed_reactions
+             WHERE post_id = ANY($1::uuid[]) AND LOWER(user_id) = LOWER($2)`,
+            [postIds, callerUserId]
+          )
+        );
+      }
+
+      const [reactionRowsRes, commentRowsRes, myReactionRowsRes] = await Promise.all(queries);
+
+      for (const r of reactionRowsRes.rows) {
+        let counts = reactionsByPost.get(r.post_id);
+        if (!counts) {
+          counts = emptyFeedReactionCounts();
+          reactionsByPost.set(r.post_id, counts);
+        }
+        if (VALID_FEED_REACTIONS.has(r.reaction_type)) {
+          counts[r.reaction_type] = Number(r.cnt || 0);
+        }
+      }
+
+      for (const r of commentRowsRes.rows) {
+        commentCountByPost.set(r.post_id, Number(r.cnt || 0));
+      }
+
+      if (myReactionRowsRes) {
+        for (const r of myReactionRowsRes.rows) {
+          myReactionByPost.set(r.post_id, r.reaction_type || null);
+        }
+      }
+    }
+
+    const posts = postRows.map((row) =>
+      serializeFeedPost(
+        row,
+        reactionsByPost.get(row.id) || emptyFeedReactionCounts(),
+        myReactionByPost.get(row.id) || null,
+        commentCountByPost.get(row.id) || 0
+      )
+    );
+
+    return res.json({
+      ok: true,
+      posts,
+      limit,
+      offset,
+      hasMore,
+      has_more: hasMore,
+      allowed_reactions: FEED_REACTION_TYPES,
+      allowed_comment_keys: FEED_COMMENT_KEYS,
+    });
+  } catch (err) {
+    console.error("GET /feed error:", err);
+    return res.status(500).json({ error: "Unable to load feed." });
+  }
+});
+
+// POST /feed — create a global feed post with caption and optional R2 media_url + media_type
+app.post("/feed", async (req, res) => {
+  try {
+    const authorId = extractFeedUserId(req.body, null, req.headers);
+    const authorName = extractFeedAuthorName(req.body, req.headers, authorId);
+    const caption = String(req.body?.caption ?? "").trim();
+
+    if (!authorId || !authorName) {
+      return res.status(400).json({ error: "Valid author_id and author_name are required." });
+    }
+    if (caption.length > MAX_FEED_CAPTION_LENGTH) {
+      return res
+        .status(400)
+        .json({ error: `Caption exceeds maximum length (${MAX_FEED_CAPTION_LENGTH} chars).` });
+    }
+
+    const parsedMediaUrl = parseFeedMediaUrl(req.body?.media_url ?? req.body?.mediaUrl);
+    if (parsedMediaUrl.invalid) {
+      return res.status(400).json({ error: "Invalid media_url." });
+    }
+    const parsedMediaType = parseFeedMediaType(req.body?.media_type ?? req.body?.mediaType);
+    if (parsedMediaType.invalid) {
+      return res.status(400).json({ error: "Invalid media_type. Must be 'image' or 'video'." });
+    }
+
+    const mediaUrl = parsedMediaUrl.value;
+    const mediaType = mediaUrl ? parsedMediaType.value : null;
+    if (mediaUrl && !mediaType) {
+      return res.status(400).json({ error: "media_type ('image' or 'video') is required when media_url is set." });
+    }
+    if (!caption && !mediaUrl) {
+      return res.status(400).json({ error: "Post must include a caption or media." });
+    }
+
+    const id = crypto.randomUUID();
+    const inserted = await pool.query(
+      `INSERT INTO feed_posts (id, author_id, author_name, caption, media_url, media_type)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, author_id, author_name, caption, media_url, media_type, report_count, created_at`,
+      [id, authorId, authorName, caption, mediaUrl, mediaType]
+    );
+
+    const post = serializeFeedPost(inserted.rows[0], emptyFeedReactionCounts(), null, 0);
+    io.emit("feed_post_created", { post });
+    return res.status(201).json({ ok: true, post });
+  } catch (err) {
+    console.error("POST /feed error:", err);
+    return res.status(500).json({ error: "Unable to create feed post." });
+  }
+});
+
+// POST /feed/:id/react — toggle off if same, switch if different, return updated counts + myReaction
+app.post("/feed/:id/react", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_RE.test(id)) {
+      return res.status(400).json({ error: "Invalid post id." });
+    }
+
+    const userId = extractFeedUserId(req.body, null, req.headers);
+    const reactionType = String(req.body?.reaction_type ?? req.body?.reactionType ?? "")
+      .trim()
+      .toLowerCase();
+
+    if (!userId) {
+      return res.status(400).json({ error: "Valid user_id is required." });
+    }
+    if (!VALID_FEED_REACTIONS.has(reactionType)) {
+      return res.status(400).json({
+        error: "Invalid reaction_type.",
+        allowed_reactions: FEED_REACTION_TYPES,
+      });
+    }
+
+    const postCheck = await pool.query(`SELECT id FROM feed_posts WHERE id = $1`, [id]);
+    if (postCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found." });
+    }
+
+    const client = await pool.connect();
+    let myReaction = null;
+    try {
+      await client.query("BEGIN");
+      const existing = await client.query(
+        `SELECT user_id, reaction_type
+         FROM feed_reactions
+         WHERE post_id = $1 AND LOWER(user_id) = LOWER($2)
+         FOR UPDATE`,
+        [id, userId]
+      );
+      if (existing.rows.length > 0 && existing.rows[0].reaction_type === reactionType) {
+        // Toggle off if same reaction tapped again
+        await client.query(
+          `DELETE FROM feed_reactions WHERE post_id = $1 AND user_id = $2`,
+          [id, existing.rows[0].user_id]
+        );
+        myReaction = null;
+      } else if (existing.rows.length > 0) {
+        // Switch reaction cleanly
+        await client.query(
+          `UPDATE feed_reactions
+           SET reaction_type = $3, created_at = NOW()
+           WHERE post_id = $1 AND user_id = $2`,
+          [id, existing.rows[0].user_id, reactionType]
+        );
+        myReaction = reactionType;
+      } else {
+        await client.query(
+          `INSERT INTO feed_reactions (post_id, user_id, reaction_type)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (post_id, user_id)
+           DO UPDATE SET reaction_type = EXCLUDED.reaction_type, created_at = NOW()`,
+          [id, userId, reactionType]
+        );
+        myReaction = reactionType;
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    const reactions = await getFeedPostReactionCounts(id);
+
+    io.emit("feed_post_reacted", {
+      post_id: id,
+      postId: id,
+      user_id: userId,
+      userId,
+      reaction_type: myReaction,
+      reactionType: myReaction,
+      reactions,
+    });
+
+    return res.json({
+      ok: true,
+      post_id: id,
+      postId: id,
+      reactions,
+      my_reaction: myReaction,
+      myReaction,
+    });
+  } catch (err) {
+    console.error("POST /feed/:id/react error:", err);
+    return res.status(500).json({ error: "Unable to update reaction." });
+  }
+});
+
+// GET /feed/:id/comments — list preset comments for a feed post
+app.get("/feed/:id/comments", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_RE.test(id)) {
+      return res.status(400).json({ error: "Invalid post id." });
+    }
+
+    const postCheck = await pool.query(`SELECT id FROM feed_posts WHERE id = $1`, [id]);
+    if (postCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found." });
+    }
+
+    const rawLimit = Number(req.query?.limit);
+    const rawOffset = Number(req.query?.offset);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(100, Math.max(1, Math.floor(rawLimit)))
+      : 50;
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(0, Math.floor(rawOffset))
+      : 0;
+
+    const [commentsRes, countRes] = await Promise.all([
+      pool.query(
+        `SELECT id, post_id, author_id, author_name, comment_key, created_at
+         FROM feed_comments
+         WHERE post_id = $1
+         ORDER BY created_at ASC, id ASC
+         LIMIT $2 OFFSET $3`,
+        [id, limit, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM feed_comments WHERE post_id = $1`,
+        [id]
+      ),
+    ]);
+
+    const comments = commentsRes.rows.map(serializeFeedComment);
+    const commentCount = Number(countRes.rows[0]?.cnt || 0);
+
+    return res.json({
+      ok: true,
+      post_id: id,
+      postId: id,
+      comments,
+      comment_count: commentCount,
+      commentCount,
+      limit,
+      offset,
+      allowed_comment_keys: FEED_COMMENT_KEYS,
+    });
+  } catch (err) {
+    console.error("GET /feed/:id/comments error:", err);
+    return res.status(500).json({ error: "Unable to load comments." });
+  }
+});
+
+// POST /feed/:id/comments — strictly preset comment_key only (reject unknown keys with 400)
+app.post("/feed/:id/comments", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_RE.test(id)) {
+      return res.status(400).json({ error: "Invalid post id." });
+    }
+
+    const commentKey = String(req.body?.comment_key ?? req.body?.commentKey ?? "")
+      .trim()
+      .toLowerCase();
+    if (!VALID_FEED_COMMENT_KEYS.has(commentKey)) {
+      return res.status(400).json({
+        error: "Invalid comment_key. Only allowed preset comment keys are accepted.",
+        allowed_comment_keys: FEED_COMMENT_KEYS,
+      });
+    }
+
+    const authorId = extractFeedUserId(req.body, null, req.headers);
+    const authorName = extractFeedAuthorName(req.body, req.headers, authorId);
+    if (!authorId || !authorName) {
+      return res.status(400).json({ error: "Valid author_id and author_name are required." });
+    }
+
+    const postCheck = await pool.query(`SELECT id FROM feed_posts WHERE id = $1`, [id]);
+    if (postCheck.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found." });
+    }
+
+    const commentId = crypto.randomUUID();
+    const inserted = await pool.query(
+      `INSERT INTO feed_comments (id, post_id, author_id, author_name, comment_key)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, post_id, author_id, author_name, comment_key, created_at`,
+      [commentId, id, authorId, authorName, commentKey]
+    );
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM feed_comments WHERE post_id = $1`,
+      [id]
+    );
+
+    const comment = serializeFeedComment(inserted.rows[0]);
+    const commentCount = Number(countRes.rows[0]?.cnt || 0);
+
+    io.emit("feed_comment_added", {
+      post_id: id,
+      postId: id,
+      comment,
+      comment_count: commentCount,
+      commentCount,
+    });
+
+    return res.status(201).json({
+      ok: true,
+      post_id: id,
+      postId: id,
+      comment,
+      comment_count: commentCount,
+      commentCount,
+    });
+  } catch (err) {
+    console.error("POST /feed/:id/comments error:", err);
+    return res.status(500).json({ error: "Unable to add comment." });
+  }
+});
+
+// POST /feed/:id/report — increment report_count for moderation review
+app.post("/feed/:id/report", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_RE.test(id)) {
+      return res.status(400).json({ error: "Invalid post id." });
+    }
+
+    const updated = await pool.query(
+      `UPDATE feed_posts
+       SET report_count = report_count + 1
+       WHERE id = $1
+       RETURNING id, report_count`,
+      [id]
+    );
+    if (updated.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found." });
+    }
+
+    const reportCount = Number(updated.rows[0].report_count || 0);
+    return res.json({
+      ok: true,
+      post_id: id,
+      postId: id,
+      report_count: reportCount,
+      reportCount,
+    });
+  } catch (err) {
+    console.error("POST /feed/:id/report error:", err);
+    return res.status(500).json({ error: "Unable to report post." });
+  }
+});
+
+// DELETE /feed/:id — author only (returns 403 otherwise)
+app.delete("/feed/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!UUID_RE.test(id)) {
+      return res.status(400).json({ error: "Invalid post id." });
+    }
+
+    const callerId = extractFeedUserId(req.body, req.query, req.headers);
+    if (!callerId) {
+      return res.status(400).json({ error: "Valid user_id / author_id is required." });
+    }
+
+    const existing = await pool.query(
+      `SELECT id, author_id FROM feed_posts WHERE id = $1`,
+      [id]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found." });
+    }
+
+    const postAuthorId = String(existing.rows[0].author_id || "").trim();
+    if (postAuthorId.toLowerCase() !== callerId.toLowerCase()) {
+      return res.status(403).json({ error: "Only the post author can delete this post." });
+    }
+
+    await pool.query(`DELETE FROM feed_posts WHERE id = $1`, [id]);
+
+    io.emit("feed_post_deleted", {
+      id,
+      post_id: id,
+      postId: id,
+    });
+
+    return res.json({
+      ok: true,
+      id,
+      post_id: id,
+      postId: id,
+    });
+  } catch (err) {
+    console.error("DELETE /feed/:id error:", err);
+    return res.status(500).json({ error: "Unable to delete post." });
   }
 });
 
