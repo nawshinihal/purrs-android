@@ -253,14 +253,17 @@ class PurrsApiClient(
     )
 
     /**
-     * Lightweight check for the newest incoming message timestamp in an inactive saved room
-     * without decrypting payloads, used solely to show subtle unread dots in the Room Switcher.
+     * Lightweight check for unread incoming messages in an inactive saved room
+     * without decrypting payloads, used for per-room unread badge pills.
+     * Returns null when the room could not be checked (network/error) so callers
+     * can preserve previously persisted unread counts safely.
      */
-    suspend fun fetchRoomLatestIncomingTs(
+    suspend fun fetchRoomUnreadCount(
         codeHash: String,
         activeSender: String,
+        sinceTs: Long,
         userId: String = "",
-    ): Long? = withContext(Dispatchers.IO) {
+    ): Int? = withContext(Dispatchers.IO) {
         try {
             val bodyJson = JSONObject()
                 .put("codeHash", codeHash)
@@ -283,18 +286,18 @@ class PurrsApiClient(
                 val rawBody = res.body?.string().orEmpty()
                 if (rawBody.isBlank()) return@withContext null
                 val json = JSONObject(rawBody)
-                val rawMessages = json.optJSONArray("messages") ?: return@withContext 0L
-                var maxIncomingTs = 0L
+                val rawMessages = json.optJSONArray("messages") ?: return@withContext 0
+                var unreadCount = 0
                 for (i in rawMessages.length() - 1 downTo 0) {
                     val item = rawMessages.optJSONObject(i) ?: continue
                     val sender = item.optString("sender", "").trim()
-                    if (sender.isNotEmpty() && !sender.equals(activeSender, ignoreCase = true)) {
-                        val ts = item.optLong("ts", 0L)
-                        if (ts > maxIncomingTs) maxIncomingTs = ts
-                        break
+                    if (sender.isEmpty() || sender.equals(activeSender, ignoreCase = true)) continue
+                    val ts = if (item.isNull("ts")) 0L else item.optLong("ts", 0L)
+                    if (ts > sinceTs) {
+                        unreadCount += 1
                     }
                 }
-                maxIncomingTs
+                unreadCount
             }
         } catch (e: CancellationException) {
             throw e

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,7 +76,7 @@ fun RoomSwitcherDrawer(
     isActiveRoomGroup: Boolean,
     activeGroupName: String,
     savedRooms: List<SavedRoom>,
-    unreadRoomHashes: Set<String>,
+    unreadRoomCounts: Map<String, Int>,
     roomActions: RoomSwitcherActions,
     onShowToast: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -289,11 +290,11 @@ fun RoomSwitcherDrawer(
                             RoomSectionLabel("Direct")
                             directRooms.forEach { room ->
                                 val isActive = room.roomHash == activeRoomHash
-                                val hasUnread = !isActive && unreadRoomHashes.contains(room.roomHash)
+                                val unreadCount = if (isActive) 0 else (unreadRoomCounts[room.roomHash] ?: 0).coerceAtLeast(0)
                                 RoomRailItem(
                                     room = room,
                                     isActive = isActive,
-                                    hasUnread = hasUnread,
+                                    unreadCount = unreadCount,
                                     isCopied = copiedRoomHash == room.roomHash,
                                     onCopyRoomCode = {
                                         try {
@@ -331,11 +332,11 @@ fun RoomSwitcherDrawer(
                             RoomSectionLabel("Groups")
                             groupRooms.forEach { room ->
                                 val isActive = room.roomHash == activeRoomHash
-                                val hasUnread = !isActive && unreadRoomHashes.contains(room.roomHash)
+                                val unreadCount = if (isActive) 0 else (unreadRoomCounts[room.roomHash] ?: 0).coerceAtLeast(0)
                                 RoomRailItem(
                                     room = room,
                                     isActive = isActive,
-                                    hasUnread = hasUnread,
+                                    unreadCount = unreadCount,
                                     isCopied = copiedRoomHash == room.roomHash,
                                     onCopyRoomCode = {
                                         try {
@@ -451,12 +452,13 @@ private fun RoomSectionLabel(label: String) {
 private fun RoomRailItem(
     room: SavedRoom,
     isActive: Boolean,
-    hasUnread: Boolean,
+    unreadCount: Int,
     isCopied: Boolean,
     onCopyRoomCode: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    val hasUnread = !isActive && unreadCount > 0
     val shortCodeTag = remember(room.roomHash) {
         val short = room.roomHash.take(6)
         if (short.isNotEmpty()) "#$short" else ""
@@ -563,12 +565,27 @@ private fun RoomRailItem(
             }
 
             if (hasUnread) {
+                val badgeText = if (unreadCount > 9) "9+" else "$unreadCount"
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent),
-                )
+                        .defaultMinSize(minWidth = 20.dp)
+                        .height(20.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.accent)
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.accentFg,
+                        maxLines = 1,
+                    )
+                }
             }
 
             if (room.roomHash.isNotBlank()) {

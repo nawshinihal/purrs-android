@@ -157,6 +157,8 @@ class SessionStore(context: Context) {
         try {
             val filtered = loadSavedRooms().filterNot { it.roomHash == roomHash }
             saveRoomsList(filtered)
+            clearRoomUnreadCount(roomHash)
+            removeRoomLastReadTs(roomHash)
         } catch (_: Throwable) {
             // Safe guard
         }
@@ -431,6 +433,91 @@ class SessionStore(context: Context) {
         JSONObject()
     }
 
+    @Synchronized
+    private fun removeRoomLastReadTs(roomHash: String) {
+        try {
+            val clean = roomHash.trim()
+            if (clean.isEmpty()) return
+            val map = loadRoomLastReadMap()
+            if (map.has(clean)) {
+                map.remove(clean)
+                prefs.edit().putString(KEY_ROOM_LAST_READ_TS, map.toString()).apply()
+            }
+        } catch (_: Throwable) {
+            // Best-effort cleanup
+        }
+    }
+
+    fun loadRoomUnreadCounts(): Map<String, Int> = try {
+        val map = loadRoomUnreadCountsJson()
+        val result = LinkedHashMap<String, Int>(map.length())
+        val it = map.keys()
+        while (it.hasNext()) {
+            val key = it.next().trim()
+            val count = map.optInt(key, 0)
+            if (key.isNotEmpty() && count > 0) {
+                result[key] = count
+            }
+        }
+        result
+    } catch (_: Throwable) {
+        emptyMap()
+    }
+
+    @Synchronized
+    fun saveRoomUnreadCounts(counts: Map<String, Int>) {
+        try {
+            val obj = JSONObject()
+            for ((rawKey, count) in counts) {
+                val key = rawKey.trim()
+                if (key.isNotEmpty() && count > 0) {
+                    obj.put(key, count.coerceAtMost(MAX_PERSISTED_UNREAD_COUNT))
+                }
+            }
+            prefs.edit().putString(KEY_ROOM_UNREAD_COUNTS, obj.toString()).apply()
+        } catch (_: Throwable) {
+            // Best-effort persistence
+        }
+    }
+
+    @Synchronized
+    fun incrementRoomUnreadCount(roomHash: String, delta: Int = 1): Int {
+        return try {
+            val clean = roomHash.trim()
+            if (clean.isEmpty() || delta <= 0) return 0
+            val map = loadRoomUnreadCountsJson()
+            val next = (map.optInt(clean, 0).coerceAtLeast(0) + delta)
+                .coerceAtMost(MAX_PERSISTED_UNREAD_COUNT)
+            map.put(clean, next)
+            prefs.edit().putString(KEY_ROOM_UNREAD_COUNTS, map.toString()).apply()
+            next
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
+    @Synchronized
+    fun clearRoomUnreadCount(roomHash: String) {
+        try {
+            val clean = roomHash.trim()
+            if (clean.isEmpty()) return
+            val map = loadRoomUnreadCountsJson()
+            if (map.has(clean)) {
+                map.remove(clean)
+                prefs.edit().putString(KEY_ROOM_UNREAD_COUNTS, map.toString()).apply()
+            }
+        } catch (_: Throwable) {
+            // Best-effort persistence
+        }
+    }
+
+    private fun loadRoomUnreadCountsJson(): JSONObject = try {
+        val raw = prefs.getString(KEY_ROOM_UNREAD_COUNTS, null)
+        if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+    } catch (_: Throwable) {
+        JSONObject()
+    }
+
     companion object {
         private const val PREFS_NAME = "purrs_native_prefs"
         private const val KEY_CODE = "saved_secret_code"
@@ -448,7 +535,9 @@ class SessionStore(context: Context) {
         private const val KEY_SAVE_VIDEOS_WIFI_ONLY = "pref_save_videos_wifi_only"
         private const val KEY_AUTO_SAVED_MEDIA_MAP = "auto_saved_media_map_v1"
         private const val KEY_ROOM_LAST_READ_TS = "room_last_read_ts_v1"
+        private const val KEY_ROOM_UNREAD_COUNTS = "room_unread_counts_v1"
         private const val MAX_SAVED_ROOMS = 20
         private const val MAX_SAVED_MEDIA_ENTRIES = 600
+        private const val MAX_PERSISTED_UNREAD_COUNT = 999
     }
 }

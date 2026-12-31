@@ -66,6 +66,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.SecretKey
 
 data class LightboxMedia(
@@ -104,7 +105,7 @@ data class PurrsUiState(
     val roomHashPrefix: String = "",
     val codeLength: Int = 0,
     val savedRooms: List<SavedRoom> = emptyList(),
-    val unreadRoomHashes: Set<String> = emptySet(),
+    val unreadRoomCounts: Map<String, Int> = emptyMap(),
     val isCurrentRoomGroup: Boolean = false,
     val currentGroupName: String = "",
     val currentGroupCreatorId: String = "",
@@ -180,6 +181,11 @@ data class PurrsUiState(
                 admin.equals(activeSender, ignoreCase = true)
         }
 
+    val totalUnreadOtherRooms: Int
+        get() = unreadRoomCounts.entries.sumOf { (hash, count) ->
+            if (hash != activeRoomHash && count > 0) count else 0
+        }
+
     val isCurrentUserGroupCreator: Boolean
         get() = isAdmin
 
@@ -216,6 +222,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val initialPrefs = try { sessionStore.loadPreferences() } catch (_: Throwable) { UserPreferences() }
     private val initialSavedRooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
+    private val initialUnreadCounts = try { sessionStore.loadRoomUnreadCounts() } catch (_: Throwable) { emptyMap() }
     private val initialShowWelcome = try {
         !sessionStore.hasSeenWelcome() && sessionStore.loadSession() == null
     } catch (_: Throwable) {
@@ -234,6 +241,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             deviceUserId = deviceId,
             preferences = initialPrefs,
             savedRooms = initialSavedRooms,
+            unreadRoomCounts = initialUnreadCounts,
         )
     )
     val uiState: StateFlow<PurrsUiState> = _uiState.asStateFlow()
@@ -266,6 +274,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var syncJob: Job? = null
     private var updateJob: Job? = null
     private var pendingConnectErrorJob: Job? = null
+    private var otherRoomsUnreadPollJob: Job? = null
+    private var otherRoomsUnreadRefreshJob: Job? = null
+    private val isRefreshingOtherRoomsUnread = AtomicBoolean(false)
+    @Volatile
+    private var lastOtherRoomsUnreadCheckAtMs: Long = 0L
 
     init {
         try {
@@ -496,11 +509,12 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     activeSender = room.sender,
                     displayName = room.displayName,
                 )
+                clearRoomUnread(room.roomHash)
                 _uiState.update {
                     it.copy(
                         isJoiningAnotherRoom = false,
                         savedRooms = sessionStore.loadSavedRooms(),
-                        unreadRoomHashes = it.unreadRoomHashes - room.roomHash,
+                        unreadRoomCounts = it.unreadRoomCounts - room.roomHash,
                     )
                 }
                 enterRoom(session)
@@ -773,7 +787,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     savedRooms = updatedRooms,
-                    unreadRoomHashes = it.unreadRoomHashes - roomHash,
+                    unreadRoomCounts = it.unreadRoomCounts - roomHash,
                 )
             }
             return
@@ -792,7 +806,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 savedRooms = remaining,
-                unreadRoomHashes = it.unreadRoomHashes - roomHash,
+                unreadRoomCounts = it.unreadRoomCounts - roomHash,
             )
         }
 
@@ -862,6 +876,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         activeSession = session
         hasCompletedInitialJoin = false
         runCatching { clearUnreadNotifications() }
+        clearRoomUnread(session.roomHash)
         runCatching { mediaRepository.setSession(session) }
         val safeRooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
 
@@ -967,7 +982,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         roomError = null,
                         serverRoomId = snapshot.roomId,
                         savedRooms = refreshedRooms,
-                        unreadRoomHashes = it.unreadRoomHashes - session.roomHash,
+                        unreadRoomCounts = it.unreadRoomCounts - session.roomHash,
                         isCurrentRoomGroup = snapshot.isGroup,
                         currentGroupName = snapshot.groupName,
                         currentGroupCreatorId = snapshot.creatorId,
@@ -1002,6 +1017,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     clearErrorBanner()
                 }
                 socketClient.connect(session.roomHash, session.activeSender, deviceId)
+                startOtherRoomsUnreadPolling()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -1184,6 +1200,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         syncJob?.cancel()
+        otherRoomsUnreadPollJob?.cancel()
+        otherRoomsUnreadRefreshJob?.cancel()
         setLocalTyping(false)
         cancelVoiceRecording()
         voicePlayer.stop()
@@ -1209,6 +1227,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 deviceUserId = deviceId,
                 preferences = it.preferences,
                 savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
+                unreadRoomCounts = runCatching { sessionStore.loadRoomUnreadCounts() }.getOrDefault(emptyMap()),
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )
@@ -1221,6 +1240,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun panicExit() {
         syncJob?.cancel()
+        otherRoomsUnreadPollJob?.cancel()
+        otherRoomsUnreadRefreshJob?.cancel()
         updateJob?.cancel()
         toastJob?.cancel()
         typingDebounceJob?.cancel()
@@ -1261,6 +1282,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
         val session = activeSession ?: return
         if (foreground) {
+            clearRoomUnread(session.roomHash)
             val readyNow = socketClient.isReadyForRoom
             if (!readyNow) {
                 // Immediately reflect real disconnected state on header dot and suppress transient errors
@@ -1277,7 +1299,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             syncRoomFromServer(showStatusOnSuccess = false)
             markRoomAsSeen()
+            startOtherRoomsUnreadPolling()
         } else {
+            otherRoomsUnreadPollJob?.cancel()
             setLocalTyping(false)
         }
     }
@@ -1481,26 +1505,60 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         is PurrsSocketEvent.MessageReceived -> {
-                            val decoded = withContext(Dispatchers.Default) {
-                                PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
-                            }
-                            if (activeSession?.roomHash != session.roomHash) return@collect
-                            val isNewIncoming = decoded.sender != session.activeSender &&
-                                _uiState.value.messages.none { it.id == decoded.id }
-                            if (decoded.decryptError != null) {
-                                showErrorToast("Decrypt failed: ${decoded.decryptError}")
-                            }
-                            reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
-                            if (decoded.sender != session.activeSender) {
-                                triggerAutoSaveForMessages(listOf(decoded), session)
-                            }
-                            if (isNewIncoming && (!isAppForeground || notificationManager.isScreenLockedOrOff())) {
-                                if (unreadMessageIds.add(decoded.id)) {
-                                    unreadCount = unreadMessageIds.size
-                                    notificationManager.postUnreadBadgeNotification(unreadCount)
+                            val eventRoomHash = (if (!event.raw.isNull("codeHash")) event.raw.optString("codeHash", "") else "")
+                                .ifBlank { if (!event.raw.isNull("roomHash")) event.raw.optString("roomHash", "") else "" }
+                                .trim()
+                            val eventServerRoomId = (if (!event.raw.isNull("room_id")) event.raw.optString("room_id", "") else "")
+                                .ifBlank { if (!event.raw.isNull("roomId")) event.raw.optString("roomId", "") else "" }
+                                .trim()
+                            val currentServerRoomId = _uiState.value.serverRoomId
+                            val isForDifferentRoom = (eventRoomHash.isNotEmpty() && eventRoomHash != session.roomHash) ||
+                                (eventServerRoomId.isNotEmpty() && currentServerRoomId.isNotEmpty() && eventServerRoomId != currentServerRoomId)
+
+                            if (isForDifferentRoom) {
+                                val rawSender = if (!event.raw.isNull("sender")) event.raw.optString("sender", "").trim() else ""
+                                val targetHash = if (eventRoomHash.isNotEmpty()) eventRoomHash else eventServerRoomId
+                                val targetRoom = _uiState.value.savedRooms.firstOrNull { it.roomHash == targetHash }
+                                val targetSelfSender = targetRoom?.sender ?: session.activeSender
+                                if (targetHash.isNotEmpty() && rawSender.isNotEmpty() &&
+                                    !rawSender.equals(targetSelfSender, ignoreCase = true)
+                                ) {
+                                    incrementRoomUnread(targetHash)
                                 }
                             } else {
-                                markRoomAsSeen()
+                                val decoded = withContext(Dispatchers.Default) {
+                                    PurrsApiClient.decodeServerMessage(event.raw, session.encryptionKey)
+                                }
+                                if (activeSession?.roomHash != session.roomHash) {
+                                    if (!decoded.sender.equals(session.activeSender, ignoreCase = true)) {
+                                        incrementRoomUnread(session.roomHash)
+                                    }
+                                    return@collect
+                                }
+                                val isNewIncoming = decoded.sender != session.activeSender &&
+                                    _uiState.value.messages.none { it.id == decoded.id }
+                                if (decoded.decryptError != null) {
+                                    showErrorToast("Decrypt failed: ${decoded.decryptError}")
+                                }
+                                reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
+                                if (decoded.sender != session.activeSender) {
+                                    triggerAutoSaveForMessages(listOf(decoded), session)
+                                }
+                                val isActivelyViewing = _uiState.value.isAuthenticated &&
+                                    isAppForeground &&
+                                    !notificationManager.isScreenLockedOrOff()
+                                if (isNewIncoming && !isActivelyViewing) {
+                                    if (unreadMessageIds.add(decoded.id)) {
+                                        unreadCount = unreadMessageIds.size
+                                        notificationManager.postUnreadBadgeNotification(unreadCount)
+                                    }
+                                    if (!_uiState.value.isAuthenticated) {
+                                        incrementRoomUnread(session.roomHash)
+                                    }
+                                } else {
+                                    clearRoomUnread(session.roomHash)
+                                    markRoomAsSeen()
+                                }
                             }
                         }
 
@@ -4468,42 +4526,149 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshOtherRoomsUnread() {
+    private fun incrementRoomUnread(roomHash: String, delta: Int = 1) {
         try {
-            val activeHash = activeSession?.roomHash.orEmpty()
-            val otherRooms = _uiState.value.savedRooms
-                .filter { it.roomHash.isNotBlank() && it.roomHash != activeHash }
-                .take(8)
-            if (otherRooms.isEmpty()) return
-
-            viewModelScope.launch(Dispatchers.IO) {
-                val unreadSet = LinkedHashSet<String>()
-                for (room in otherRooms) {
-                    try {
-                        val latestIncoming = apiClient.fetchRoomLatestIncomingTs(
-                            codeHash = room.roomHash,
-                            activeSender = room.sender,
-                            userId = deviceId,
-                        )
-                        val lastRead = sessionStore.getRoomLastReadTs(room.roomHash)
-                        if (latestIncoming != null && latestIncoming > 0L && latestIncoming > lastRead) {
-                            unreadSet.add(room.roomHash)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        // Skip individual room failure silently
-                    }
-                }
-                if (activeSession?.roomHash == activeHash) {
-                    _uiState.update { state ->
-                        val cleaned = unreadSet.filter { it != activeHash }.toSet()
-                        state.copy(unreadRoomHashes = cleaned)
-                    }
+            val clean = roomHash.trim()
+            if (clean.isEmpty() || delta <= 0) return
+            val isActiveAndViewing = activeSession?.roomHash == clean &&
+                _uiState.value.isAuthenticated &&
+                isAppForeground &&
+                !notificationManager.isScreenLockedOrOff()
+            if (isActiveAndViewing) return
+            val nextCount = sessionStore.incrementRoomUnreadCount(clean, delta)
+            if (nextCount > 0) {
+                _uiState.update { state ->
+                    state.copy(unreadRoomCounts = state.unreadRoomCounts + (clean to nextCount))
                 }
             }
         } catch (_: Throwable) {
-            // Non-fatal unread room check
+            // Non-fatal unread increment
+        }
+    }
+
+    private fun clearRoomUnread(roomHash: String) {
+        try {
+            val clean = roomHash.trim()
+            if (clean.isEmpty()) return
+            sessionStore.clearRoomUnreadCount(clean)
+            _uiState.update { state ->
+                if (state.unreadRoomCounts.containsKey(clean)) {
+                    state.copy(unreadRoomCounts = state.unreadRoomCounts - clean)
+                } else {
+                    state
+                }
+            }
+        } catch (_: Throwable) {
+            // Non-fatal unread clear
+        }
+    }
+
+    private fun startOtherRoomsUnreadPolling() {
+        try {
+            otherRoomsUnreadPollJob?.cancel()
+            val savedCount = _uiState.value.savedRooms.size
+            if (!isAppForeground || activeSession == null || savedCount <= 1) return
+
+            otherRoomsUnreadPollJob = viewModelScope.launch {
+                try {
+                    refreshOtherRoomsUnreadInternal(force = false)
+                    while (isActive && isAppForeground && activeSession != null) {
+                        delay(OTHER_ROOMS_UNREAD_POLL_MS)
+                        if (!isAppForeground || activeSession == null) break
+                        refreshOtherRoomsUnreadInternal(force = false)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Non-fatal background unread poll
+                }
+            }
+        } catch (_: Throwable) {
+            // Safe guard
+        }
+    }
+
+    fun refreshOtherRoomsUnread() {
+        refreshOtherRoomsUnreadInternal(force = true)
+    }
+
+    private fun refreshOtherRoomsUnreadInternal(force: Boolean) {
+        try {
+            val activeHash = activeSession?.roomHash.orEmpty()
+            val saved = _uiState.value.savedRooms
+            val otherRooms = saved
+                .filter { it.roomHash.isNotBlank() && it.roomHash != activeHash }
+                .take(8)
+            if (otherRooms.isEmpty()) {
+                if (activeHash.isNotEmpty()) clearRoomUnread(activeHash)
+                return
+            }
+
+            val now = System.currentTimeMillis()
+            val minIntervalMs = if (force) 2_500L else 18_000L
+            if (now - lastOtherRoomsUnreadCheckAtMs < minIntervalMs) return
+            if (!isRefreshingOtherRoomsUnread.compareAndSet(false, true)) return
+            lastOtherRoomsUnreadCheckAtMs = now
+
+            otherRoomsUnreadRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val fetchedCounts = LinkedHashMap<String, Int>()
+                    for (room in otherRooms) {
+                        if (activeSession == null) return@launch
+                        try {
+                            val savedLastRead = sessionStore.getRoomLastReadTs(room.roomHash)
+                            val effectiveSinceTs = if (savedLastRead > 0L) savedLastRead else room.lastUsedAt
+                            val unread = apiClient.fetchRoomUnreadCount(
+                                codeHash = room.roomHash,
+                                activeSender = room.sender,
+                                sinceTs = effectiveSinceTs,
+                                userId = deviceId,
+                            )
+                            if (unread != null) {
+                                fetchedCounts[room.roomHash] = unread.coerceAtLeast(0)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Preserve existing persisted unread count on transient network failure
+                        }
+                    }
+
+                    val currentActiveHash = activeSession?.roomHash ?: return@launch
+                    val validHashes = _uiState.value.savedRooms.map { it.roomHash }.toSet()
+                    val merged = LinkedHashMap<String, Int>()
+                    // Start from current/persisted counts for still-saved inactive rooms
+                    for ((hash, prevCount) in _uiState.value.unreadRoomCounts) {
+                        if (hash.isNotBlank() && hash != currentActiveHash && hash in validHashes && prevCount > 0) {
+                            merged[hash] = prevCount
+                        }
+                    }
+                    // Apply fresh server counts for rooms that responded
+                    for ((hash, freshCount) in fetchedCounts) {
+                        if (hash == currentActiveHash || hash !in validHashes) {
+                            merged.remove(hash)
+                        } else if (freshCount > 0) {
+                            merged[hash] = freshCount
+                        } else {
+                            merged.remove(hash)
+                        }
+                    }
+                    if (activeSession == null) return@launch
+                    sessionStore.saveRoomUnreadCounts(merged)
+                    _uiState.update { state ->
+                        val cleaned = merged.filterKeys { it != state.activeRoomHash }
+                        state.copy(unreadRoomCounts = cleaned)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Non-fatal unread room refresh
+                } finally {
+                    isRefreshingOtherRoomsUnread.set(false)
+                }
+            }
+        } catch (_: Throwable) {
+            isRefreshingOtherRoomsUnread.set(false)
         }
     }
 
@@ -4860,10 +5025,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         syncJob?.cancel()
+        otherRoomsUnreadPollJob?.cancel()
+        otherRoomsUnreadRefreshJob?.cancel()
         updateJob?.cancel()
         recordingTimerJob?.cancel()
         voiceRecorder.cancel()
         voicePlayer.release()
         socketClient.disconnect()
+    }
+
+    companion object {
+        private const val OTHER_ROOMS_UNREAD_POLL_MS = 25_000L
     }
 }
