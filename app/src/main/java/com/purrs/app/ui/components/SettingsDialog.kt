@@ -384,7 +384,7 @@ fun SettingsDrawer(
                                 )
                                 HairlineDivider()
 
-                                // 3. Rooms & Groups
+                                // 3. Rooms & Groups (active room info only; switching & create/join live in left Rooms drawer)
                                 DrawerSectionLabel("Rooms & Groups")
                                 DrawerRoomsSection(
                                     deviceUserId = deviceUserId,
@@ -402,22 +402,12 @@ fun SettingsDrawer(
                                     onCopyGroupCode = {
                                         if (activeSecretCode.isNotEmpty()) {
                                             clipboard.setText(AnnotatedString(activeSecretCode))
-                                            onShowToast("Group code copied")
+                                            onShowToast(if (isCurrentRoomGroup) "Group code copied" else "Room code copied")
                                         }
                                     },
                                     onRequestRemoveMember = { confirmRemoveMember = it },
                                     onRequestExitGroup = { confirmExitGroup = true },
                                     onRequestDeleteGroup = { confirmDeleteGroup = true },
-                                    onSwitchRoom = { room ->
-                                        onDismiss()
-                                        onSwitchRoom(room)
-                                    },
-                                    onOpenCreateGroup = { showCreateGroupDialog = true },
-                                    onOpenJoinGroup = { showJoinGroupDialog = true },
-                                    onJoinAnotherRoom = {
-                                        onDismiss()
-                                        onJoinAnotherRoom()
-                                    },
                                 )
                                 HairlineDivider()
 
@@ -853,10 +843,6 @@ private fun DrawerRoomsSection(
     onRequestRemoveMember: (GroupMember) -> Unit,
     onRequestExitGroup: () -> Unit,
     onRequestDeleteGroup: () -> Unit,
-    onSwitchRoom: (SavedRoom) -> Unit,
-    onOpenCreateGroup: () -> Unit,
-    onOpenJoinGroup: () -> Unit,
-    onJoinAnotherRoom: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
 
@@ -1032,54 +1018,98 @@ private fun DrawerRoomsSection(
                 )
             }
         }
-
-        HorizontalDivider(
-            thickness = 1.dp,
-            color = colors.border,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-    }
-
-    // Saved rooms list
-    savedRooms.forEach { room ->
-        val isActive = room.roomHash == activeRoomHash
-        val roomLabel = when {
-            room.isGroup -> "${room.groupName.ifEmpty { "Group" }} · ${PurrsConstants.senderInitial(room.sender)}"
-            room.isLegacyRoom -> "Room 1 · ${PurrsConstants.senderInitial(room.sender)}"
-            else -> "Room #${room.roomHash.take(6)} · ${PurrsConstants.senderInitial(room.sender)}"
+    } else {
+        // Active 1-on-1 room info (room switching & create/join live in the left Rooms drawer)
+        val activeRoom = remember(savedRooms, activeRoomHash) {
+            savedRooms.firstOrNull { it.roomHash == activeRoomHash }
         }
+        val activeRoomLabel = remember(activeRoom, activeRoomHash, activeSender) {
+            val who = activeRoom?.displayName?.takeIf { it.isNotBlank() }
+                ?: PurrsConstants.senderInitial(activeSender)
+            val title = when {
+                activeRoom != null && activeRoom.partnerLabel.isNotBlank() -> activeRoom.partnerLabel.trim()
+                activeRoom?.isLegacyRoom == true || PurrsConstants.isLegacyTwoUserSender(activeSender) -> "Room 1"
+                activeRoomHash.isNotBlank() -> "Room #${activeRoomHash.take(6)}"
+                else -> "Current Room"
+            }
+            "$title · $who"
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = !isActive) { onSwitchRoom(room) }
-                .padding(horizontal = 16.dp, vertical = 11.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = roomLabel,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                ),
+                text = activeRoomLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (isActive) "Active" else "Switch",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = if (isActive) colors.accent else colors.textMuted,
+                text = "Active",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.accent,
             )
         }
-    }
 
-    // Plain action rows for creating/joining rooms
-    DrawerTextActionRow(label = "Create Group", onClick = onOpenCreateGroup)
-    DrawerTextActionRow(label = "Join Group", onClick = onOpenJoinGroup)
-    DrawerTextActionRow(label = "Join Another 1-on-1 Room", onClick = onJoinAnotherRoom)
+        if (activeSecretCode.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Room code",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                    )
+                    Text(
+                        text = if (revealGroupCode) {
+                            activeSecretCode
+                        } else {
+                            "•".repeat(activeSecretCode.length.coerceIn(6, 14))
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = onToggleRevealGroupCode,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (revealGroupCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (revealGroupCode) "Hide code" else "Show code",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.accent,
+                        modifier = Modifier
+                            .clickable(onClick = onCopyGroupCode)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

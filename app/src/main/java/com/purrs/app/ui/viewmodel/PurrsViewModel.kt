@@ -457,6 +457,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchToSavedRoom(room: SavedRoom) {
+        if (room.roomHash.isBlank() || room.secretCode.isBlank()) return
         if (activeSession?.roomHash == room.roomHash && _uiState.value.isAuthenticated) {
             return
         }

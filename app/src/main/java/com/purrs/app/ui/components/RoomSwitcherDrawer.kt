@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -46,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +59,7 @@ import com.purrs.app.data.RoomSwitcherActions
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 /**
  * Minimal, flat Discord-style left slide-out Room Switcher drawer.
@@ -64,6 +69,7 @@ import kotlinx.coroutines.CancellationException
 @Composable
 fun RoomSwitcherDrawer(
     activeRoomHash: String,
+    activeSecretCode: String,
     activeSender: String,
     activeDisplayName: String,
     isActiveRoomGroup: Boolean,
@@ -71,11 +77,27 @@ fun RoomSwitcherDrawer(
     savedRooms: List<SavedRoom>,
     unreadRoomHashes: Set<String>,
     roomActions: RoomSwitcherActions,
+    onShowToast: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    val clipboard = LocalClipboardManager.current
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showJoinGroupDialog by remember { mutableStateOf(false) }
+    var copiedRoomHash by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedRoomHash) {
+        if (copiedRoomHash != null) {
+            try {
+                delay(1500L)
+                copiedRoomHash = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                copiedRoomHash = null
+            }
+        }
+    }
 
     LaunchedEffect(activeRoomHash) {
         try {
@@ -107,6 +129,7 @@ fun RoomSwitcherDrawer(
     val resolvedRooms = remember(
         savedRooms,
         activeRoomHash,
+        activeSecretCode,
         activeSender,
         activeDisplayName,
         isActiveRoomGroup,
@@ -118,7 +141,7 @@ fun RoomSwitcherDrawer(
                 cleaned
             } else {
                 val fallbackActive = SavedRoom(
-                    secretCode = "",
+                    secretCode = activeSecretCode,
                     roomHash = activeRoomHash,
                     sender = activeSender.ifBlank { "me" },
                     displayName = activeDisplayName,
@@ -132,7 +155,7 @@ fun RoomSwitcherDrawer(
             if (activeRoomHash.isNotBlank()) {
                 listOf(
                     SavedRoom(
-                        secretCode = "",
+                        secretCode = activeSecretCode,
                         roomHash = activeRoomHash,
                         sender = activeSender.ifBlank { "me" },
                         displayName = activeDisplayName,
@@ -271,10 +294,30 @@ fun RoomSwitcherDrawer(
                                     room = room,
                                     isActive = isActive,
                                     hasUnread = hasUnread,
+                                    isCopied = copiedRoomHash == room.roomHash,
+                                    onCopyRoomCode = {
+                                        try {
+                                            val codeToCopy = room.secretCode.trim()
+                                                .ifEmpty { if (isActive) activeSecretCode.trim() else "" }
+                                                .ifEmpty { "#${room.roomHash.take(6)}" }
+                                            if (codeToCopy.isNotEmpty()) {
+                                                clipboard.setText(AnnotatedString(codeToCopy))
+                                                copiedRoomHash = room.roomHash
+                                                onShowToast("Room code copied")
+                                            }
+                                        } catch (_: Throwable) {
+                                            // Safe guard
+                                        }
+                                    },
                                     onClick = {
-                                        onDismiss()
-                                        if (!isActive && room.secretCode.isNotBlank()) {
-                                            roomActions.onSwitchRoom(room)
+                                        // Safe no-op when tapping the already-active room: just close drawer cleanly
+                                        if (isActive) {
+                                            onDismiss()
+                                        } else {
+                                            onDismiss()
+                                            if (room.secretCode.isNotBlank()) {
+                                                roomActions.onSwitchRoom(room)
+                                            }
                                         }
                                     },
                                 )
@@ -293,10 +336,30 @@ fun RoomSwitcherDrawer(
                                     room = room,
                                     isActive = isActive,
                                     hasUnread = hasUnread,
+                                    isCopied = copiedRoomHash == room.roomHash,
+                                    onCopyRoomCode = {
+                                        try {
+                                            val codeToCopy = room.secretCode.trim()
+                                                .ifEmpty { if (isActive) activeSecretCode.trim() else "" }
+                                                .ifEmpty { "#${room.roomHash.take(6)}" }
+                                            if (codeToCopy.isNotEmpty()) {
+                                                clipboard.setText(AnnotatedString(codeToCopy))
+                                                copiedRoomHash = room.roomHash
+                                                onShowToast("Group code copied")
+                                            }
+                                        } catch (_: Throwable) {
+                                            // Safe guard
+                                        }
+                                    },
                                     onClick = {
-                                        onDismiss()
-                                        if (!isActive && room.secretCode.isNotBlank()) {
-                                            roomActions.onSwitchRoom(room)
+                                        // Safe no-op when tapping the already-active room: just close drawer cleanly
+                                        if (isActive) {
+                                            onDismiss()
+                                        } else {
+                                            onDismiss()
+                                            if (room.secretCode.isNotBlank()) {
+                                                roomActions.onSwitchRoom(room)
+                                            }
                                         }
                                     },
                                 )
@@ -389,25 +452,37 @@ private fun RoomRailItem(
     room: SavedRoom,
     isActive: Boolean,
     hasUnread: Boolean,
+    isCopied: Boolean,
+    onCopyRoomCode: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    val title = remember(room) {
+    val shortCodeTag = remember(room.roomHash) {
+        val short = room.roomHash.take(6)
+        if (short.isNotEmpty()) "#$short" else ""
+    }
+    val title = remember(room, shortCodeTag) {
         try {
             when {
                 room.isGroup -> room.groupName.trim().ifEmpty { "Group" }
                 room.partnerLabel.isNotBlank() -> room.partnerLabel.trim()
                 room.isLegacyRoom -> "Room 1"
-                else -> "Room #${room.roomHash.take(6).ifEmpty { "chat" }}"
+                shortCodeTag.isNotEmpty() -> "Room $shortCodeTag"
+                else -> "Room"
             }
         } catch (_: Throwable) {
             "Room"
         }
     }
-    val subtitle = remember(room) {
+    val subtitle = remember(room, shortCodeTag, title) {
         try {
             val who = room.displayName.trim().ifEmpty { PurrsConstants.senderInitial(room.sender) }
-            if (room.isGroup) "Group · $who" else "1-on-1 · $who"
+            val kind = if (room.isGroup) "Group" else "1-on-1"
+            if (shortCodeTag.isNotEmpty() && !title.contains(shortCodeTag)) {
+                "$kind · $shortCodeTag"
+            } else {
+                "$kind · $who"
+            }
         } catch (_: Throwable) {
             if (room.isGroup) "Group" else "1-on-1"
         }
@@ -494,6 +569,23 @@ private fun RoomRailItem(
                         .clip(CircleShape)
                         .background(colors.accent),
                 )
+            }
+
+            if (room.roomHash.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable(onClick = onCopyRoomCode),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy room code",
+                        tint = if (isCopied) colors.accent else colors.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
     }

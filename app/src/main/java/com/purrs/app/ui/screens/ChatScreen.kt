@@ -877,6 +877,7 @@ fun ChatScreen(
         if (showRoomSwitcher) {
             RoomSwitcherDrawer(
                 activeRoomHash = state.activeRoomHash,
+                activeSecretCode = state.activeSecretCode,
                 activeSender = state.activeSender,
                 activeDisplayName = state.activeDisplayName,
                 isActiveRoomGroup = state.isCurrentRoomGroup,
@@ -884,6 +885,7 @@ fun ChatScreen(
                 savedRooms = state.savedRooms,
                 unreadRoomHashes = state.unreadRoomHashes,
                 roomActions = roomActions,
+                onShowToast = onShowToast,
                 onDismiss = { showRoomSwitcher = false },
             )
         }
