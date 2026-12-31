@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +22,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +37,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +56,9 @@ import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.media.EncryptedMediaRequest
 import com.purrs.app.ui.theme.PurrsThemeTokens
+import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.text.BreakIterator
 
 /**
  * Bottom tray with 3 tabs: Emojis, Stickers, and Doodle (Games moved exclusively to top header gamepad button).
@@ -61,11 +67,13 @@ import java.io.File
 @Composable
 fun StickerEmojiSheet(
     savedStickers: List<SavedSticker>,
+    draftText: String,
     initialTab: Int = 0,
     doodleBaseBitmap: Bitmap? = null,
     onClearDoodleBase: () -> Unit = {},
     onDismiss: () -> Unit,
     onSelectEmoji: (String) -> Unit,
+    onDraftChanged: (String) -> Unit,
     onSelectEmojiSticker: (String) -> Unit,
     onSelectSavedSticker: (SavedSticker) -> Unit,
     onDeleteSavedSticker: (SavedSticker) -> Unit,
@@ -121,15 +129,75 @@ fun StickerEmojiSheet(
 
             when (activeTab) {
                 0 -> {
+                    val previewScroll = rememberScrollState()
+                    LaunchedEffect(draftText) {
+                        try {
+                            previewScroll.scrollTo(previewScroll.maxValue)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Non-fatal preview scroll
+                        }
+                    }
+
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        // Compact flat live preview strip showing current input text & added emojis
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceSubtle)
+                                .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onDismiss)
+                                    .horizontalScroll(previewScroll)
+                                    .padding(vertical = 2.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = draftText.ifEmpty { "Tap emojis to add…" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (draftText.isEmpty()) colors.textMuted else colors.text,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+
+                            if (draftText.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onDraftChanged(removeLastGrapheme(draftText))
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                                        contentDescription = "Backspace",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(7),
-                            contentPadding = PaddingValues(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(220.dp),
+                                .height(216.dp),
                         ) {
                             items(PurrsConstants.QUICK_EMOJIS) { emoji ->
                                 Box(
@@ -247,6 +315,23 @@ fun StickerEmojiSheet(
                 }
             }
         }
+    }
+}
+
+private fun removeLastGrapheme(text: String): String {
+    if (text.isEmpty()) return text
+    return try {
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        val end = iterator.last()
+        val prev = iterator.previous()
+        if (prev != BreakIterator.DONE && prev >= 0 && prev < end) {
+            text.substring(0, prev)
+        } else {
+            text.dropLast(1)
+        }
+    } catch (_: Throwable) {
+        text.dropLast(1)
     }
 }
 

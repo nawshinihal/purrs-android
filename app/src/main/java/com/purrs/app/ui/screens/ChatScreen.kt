@@ -895,6 +895,7 @@ fun ChatScreen(
     if (showEmojiSheet) {
         StickerEmojiSheet(
             savedStickers = state.savedStickers,
+            draftText = state.draftText,
             initialTab = emojiSheetInitialTab,
             doodleBaseBitmap = doodleBaseBitmap,
             onClearDoodleBase = { doodleBaseBitmap = null },
@@ -903,6 +904,7 @@ fun ChatScreen(
                 doodleBaseBitmap = null
             },
             onSelectEmoji = onAppendEmoji,
+            onDraftChanged = onDraftChanged,
             onSelectEmojiSticker = onSendEmojiSticker,
             onSelectSavedSticker = onSendSavedSticker,
             onDeleteSavedSticker = onDeleteSavedSticker,
