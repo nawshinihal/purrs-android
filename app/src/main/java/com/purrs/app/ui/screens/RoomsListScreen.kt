@@ -198,19 +198,19 @@ fun RoomsListScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             RoomsActionButton(
-                label = "Create Group",
+                label = "Create Room",
                 icon = Icons.Rounded.Add,
+                onClick = onOpenByCode,
+                modifier = Modifier.weight(1f),
+            )
+            RoomsActionButton(
+                label = "Create Group",
+                icon = Icons.Rounded.GroupAdd,
                 onClick = { showCreateGroupDialog = true },
                 modifier = Modifier.weight(1f),
             )
             RoomsActionButton(
-                label = "Join Group",
-                icon = Icons.Rounded.GroupAdd,
-                onClick = { showJoinGroupDialog = true },
-                modifier = Modifier.weight(1f),
-            )
-            RoomsActionButton(
-                label = "Open by Code",
+                label = "Join with Code",
                 icon = Icons.Rounded.Key,
                 onClick = onOpenByCode,
                 modifier = Modifier.weight(1f),
@@ -317,7 +317,7 @@ fun RoomsListScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Create a group, join one with a code, or open a 1-on-1 room above.",
+                            text = "Create a room, create a group, or join one with a code above.",
                             color = colors.textMuted,
                             fontSize = if (isComfort) 14.sp else 13.sp,
                             lineHeight = 19.sp,
