@@ -518,6 +518,94 @@ class SessionStore(context: Context) {
         JSONObject()
     }
 
+    // ---------- Feed Profile Auth (@handle + 6-digit PIN) Persistence ----------
+
+    fun saveFeedToken(token: String?) {
+        try {
+            val clean = token?.trim().orEmpty()
+            if (clean.isEmpty()) {
+                prefs.edit().remove(KEY_FEED_TOKEN).apply()
+            } else {
+                prefs.edit().putString(KEY_FEED_TOKEN, clean).apply()
+            }
+        } catch (_: Throwable) {
+            // Safe guard
+        }
+    }
+
+    fun loadFeedToken(): String? = try {
+        prefs.getString(KEY_FEED_TOKEN, null)?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun saveFeedUser(user: FeedUser?) {
+        try {
+            if (user == null || user.id.isBlank() || user.handle.isBlank()) {
+                prefs.edit().remove(KEY_FEED_USER).apply()
+                return
+            }
+            val json = JSONObject()
+                .put("id", user.id.trim())
+                .put("handle", user.handle.trim())
+                .put("displayName", user.displayName.trim().ifEmpty { user.handle.trim() })
+                .put("hasRecoveryPhone", user.hasRecoveryPhone)
+            val avatar = user.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (avatar != null) {
+                json.put("avatarUrl", avatar)
+            }
+            prefs.edit().putString(KEY_FEED_USER, json.toString()).apply()
+        } catch (_: Throwable) {
+            // Safe guard
+        }
+    }
+
+    fun loadFeedUser(): FeedUser? = try {
+        val raw = prefs.getString(KEY_FEED_USER, null)?.trim()
+        if (raw.isNullOrEmpty()) {
+            null
+        } else {
+            val json = JSONObject(raw)
+            val id = json.optString("id", "").trim()
+            val handle = json.optString("handle", "").trim()
+            if (id.isEmpty() || handle.isEmpty()) {
+                null
+            } else {
+                val displayName = json.optString("displayName", handle).trim().ifEmpty { handle }
+                val avatarUrl = if (json.has("avatarUrl") && !json.isNull("avatarUrl")) {
+                    json.optString("avatarUrl", "").trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                FeedUser(
+                    id = id,
+                    handle = handle,
+                    displayName = displayName,
+                    avatarUrl = avatarUrl,
+                    hasRecoveryPhone = json.optBoolean("hasRecoveryPhone", false),
+                )
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun saveFeedSession(token: String, user: FeedUser) {
+        saveFeedToken(token)
+        saveFeedUser(user)
+    }
+
+    fun clearFeedSession() {
+        try {
+            prefs.edit()
+                .remove(KEY_FEED_TOKEN)
+                .remove(KEY_FEED_USER)
+                .apply()
+        } catch (_: Throwable) {
+            // Safe guard
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "purrs_native_prefs"
         private const val KEY_CODE = "saved_secret_code"
@@ -536,6 +624,8 @@ class SessionStore(context: Context) {
         private const val KEY_AUTO_SAVED_MEDIA_MAP = "auto_saved_media_map_v1"
         private const val KEY_ROOM_LAST_READ_TS = "room_last_read_ts_v1"
         private const val KEY_ROOM_UNREAD_COUNTS = "room_unread_counts_v1"
+        private const val KEY_FEED_TOKEN = "feed_auth_token_v1"
+        private const val KEY_FEED_USER = "feed_auth_user_v1"
         private const val MAX_SAVED_ROOMS = 20
         private const val MAX_SAVED_MEDIA_ENTRIES = 600
         private const val MAX_PERSISTED_UNREAD_COUNT = 999

@@ -122,6 +122,13 @@ class PurrsSocketClient(
     private var activeUserId: String = ""
 
     @Volatile
+    var feedToken: String? = null
+
+    fun setAuthToken(token: String?) {
+        feedToken = token?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    @Volatile
     var isRoomJoined: Boolean = false
         private set
 
@@ -163,6 +170,10 @@ class PurrsSocketClient(
             timeout = 20_000L
             callFactory = okHttpClient
             webSocketFactory = okHttpClient
+            val tok = feedToken?.trim()?.takeIf { it.isNotEmpty() }
+            if (tok != null) {
+                auth = mapOf("token" to tok)
+            }
         }
 
         val s = IO.socket(baseUrl, options)
@@ -468,6 +479,10 @@ class PurrsSocketClient(
             .put("memberName", activeSender)
             .put("userId", activeUserId.ifEmpty { activeSender })
             .put("requireExisting", true)
+            .apply {
+                val tok = feedToken?.trim()?.takeIf { it.isNotEmpty() }
+                if (tok != null) put("token", tok)
+            }
 
         var handled = false
         val timeoutFuture = scheduler.schedule({

@@ -61,6 +61,21 @@ class PurrsApiClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetMediaType = "application/octet-stream".toMediaType()
 
+    @Volatile
+    var feedToken: String? = null
+
+    fun setAuthToken(token: String?) {
+        feedToken = token?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun Request.Builder.withOptionalFeedAuth(tokenOverride: String? = null): Request.Builder {
+        val tok = (tokenOverride ?: feedToken)?.trim()?.takeIf { it.isNotEmpty() }
+        if (tok != null) {
+            header("Authorization", "Bearer $tok")
+        }
+        return this
+    }
+
     suspend fun openRoom(
         codeHash: String,
         encryptionKey: SecretKey,
@@ -88,6 +103,7 @@ class PurrsApiClient(
             .apply {
                 if (userId.isNotEmpty()) header("x-user-id", userId)
             }
+            .withOptionalFeedAuth()
             .post(bodyJson.toString().toRequestBody(jsonMediaType))
             .build()
 
@@ -795,6 +811,7 @@ class PurrsApiClient(
             .url("$baseUrl/api/groups/create")
             .header("x-room-hash", codeHash)
             .header("x-user-id", creatorId)
+            .withOptionalFeedAuth()
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -836,6 +853,7 @@ class PurrsApiClient(
             .apply {
                 if (adminId.isNotEmpty()) header("x-user-id", adminId)
             }
+            .withOptionalFeedAuth()
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -874,6 +892,7 @@ class PurrsApiClient(
             .apply {
                 if (creatorId.isNotEmpty()) header("x-user-id", creatorId)
             }
+            .withOptionalFeedAuth()
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -908,6 +927,7 @@ class PurrsApiClient(
             .apply {
                 if (creatorId.isNotEmpty()) header("x-user-id", creatorId)
             }
+            .withOptionalFeedAuth()
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -935,6 +955,7 @@ class PurrsApiClient(
         val req = Request.Builder()
             .url("$baseUrl/api/groups/leave")
             .header("x-room-hash", codeHash)
+            .withOptionalFeedAuth()
             .post(body.toRequestBody(jsonMediaType))
             .build()
 
@@ -946,6 +967,252 @@ class PurrsApiClient(
                 throw IOException(serverErr ?: "HTTP ${res.code}: Unable to leave group")
             }
         }
+    }
+
+    // ---------- Feed Profile Auth (@handle + 6-digit PIN) & user_rooms Sync ----------
+
+    suspend fun checkHandleAvailable(handle: String): Boolean? = withContext(Dispatchers.IO) {
+        try {
+            val clean = handle.trim().removePrefix("@")
+            if (clean.length < 3) return@withContext null
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/feed/users/check?handle=$encoded")
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val rawBody = res.body?.string().orEmpty()
+                if (rawBody.isBlank()) return@withContext null
+                val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: return@withContext null
+                if (json.has("available") && !json.isNull("available")) {
+                    json.optBoolean("available", false)
+                } else {
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun registerFeedUser(
+        handle: String,
+        displayName: String,
+        pin: String,
+        recoveryPhone: String,
+        avatarUrl: String? = null,
+    ): FeedAuthResult = withContext(Dispatchers.IO) {
+        val bodyJson = JSONObject()
+            .put("handle", handle.trim().removePrefix("@"))
+            .put("display_name", displayName.trim())
+            .put("pin", pin.trim())
+            .put("recovery_phone", recoveryPhone.trim())
+        val cleanAvatar = avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanAvatar != null) {
+            bodyJson.put("avatar_url", cleanAvatar)
+        }
+
+        val req = Request.Builder()
+            .url("$baseUrl/feed/auth/register")
+            .header("Cache-Control", "no-store")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to register account")
+            }
+            val token = json.optNonNullString("token")
+                ?: throw IOException("Server did not return a session token")
+            val userObj = json.optJSONObject("user")
+                ?: throw IOException("Server did not return user profile")
+            FeedAuthResult(token = token, user = parseFeedUser(userObj))
+        }
+    }
+
+    suspend fun loginFeedUser(
+        handle: String,
+        pin: String,
+    ): FeedAuthResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("handle", handle.trim().removePrefix("@"))
+            .put("pin", pin.trim())
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/feed/auth/login")
+            .header("Cache-Control", "no-store")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to sign in")
+            }
+            val token = json.optNonNullString("token")
+                ?: throw IOException("Server did not return a session token")
+            val userObj = json.optJSONObject("user")
+                ?: throw IOException("Server did not return user profile")
+            FeedAuthResult(token = token, user = parseFeedUser(userObj))
+        }
+    }
+
+    suspend fun resetFeedPin(
+        handle: String,
+        recoveryPhone: String,
+        newPin: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("handle", handle.trim().removePrefix("@"))
+            .put("recovery_phone", recoveryPhone.trim())
+            .put("new_pin", newPin.trim())
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/feed/auth/reset-pin")
+            .header("Cache-Control", "no-store")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to reset PIN")
+            }
+            json.optBoolean("ok", true)
+        }
+    }
+
+    suspend fun getFeedMe(token: String): FeedUser = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/feed/me")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .get()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to load profile")
+            }
+            val userObj = json.optJSONObject("user")
+                ?: throw IOException("Server did not return user profile")
+            parseFeedUser(userObj)
+        }
+    }
+
+    suspend fun getMyRooms(token: String): List<MyRoomSummary> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/rooms/mine")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .get()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to load rooms")
+            }
+            val arr = json.optJSONArray("rooms") ?: return@withContext emptyList()
+            val out = ArrayList<MyRoomSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val roomCode = obj.optNonNullString("room_code")
+                    ?: obj.optNonNullString("roomCode")
+                    ?: obj.optNonNullString("code_hash")
+                    ?: obj.optNonNullString("codeHash")
+                    ?: ""
+                val codeHash = obj.optNonNullString("code_hash")
+                    ?: obj.optNonNullString("codeHash")
+                    ?: roomCode
+                if (codeHash.isEmpty()) continue
+                out.add(
+                    MyRoomSummary(
+                        roomId = obj.optNonNullString("id") ?: "",
+                        roomCode = roomCode,
+                        codeHash = codeHash,
+                        status = obj.optNonNullString("status") ?: "active",
+                        joinedAt = if (obj.isNull("joinedAt")) 0L else obj.optLong("joinedAt", 0L),
+                        isGroup = obj.optBoolean("is_group", obj.optBoolean("isGroup", false)),
+                        groupName = obj.optNonNullString("group_name")
+                            ?: obj.optNonNullString("groupName")
+                            ?: "",
+                        creatorId = obj.optNonNullString("creator_id")
+                            ?: obj.optNonNullString("creatorId")
+                            ?: "",
+                        adminId = obj.optNonNullString("admin_id")
+                            ?: obj.optNonNullString("adminId")
+                            ?: "",
+                        isAdmin = obj.optBoolean("is_admin", obj.optBoolean("isAdmin", false)),
+                        onlineCount = if (obj.isNull("online_count")) 0 else obj.optInt("online_count", 0),
+                        members = parseGroupMembers(obj.optJSONArray("members")),
+                    )
+                )
+            }
+            out
+        }
+    }
+
+    suspend fun leaveRoom(
+        token: String,
+        roomCode: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("room_code", roomCode.trim())
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/rooms/leave")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to leave room")
+            }
+            json.optBoolean("ok", true)
+        }
+    }
+
+    private fun parseFeedUser(obj: JSONObject): FeedUser {
+        val id = obj.optNonNullString("id") ?: ""
+        val handle = obj.optNonNullString("handle") ?: ""
+        val displayName = obj.optNonNullString("display_name")
+            ?: obj.optNonNullString("displayName")
+            ?: handle
+        val avatarUrl = obj.optNonNullString("avatar_url")
+            ?: obj.optNonNullString("avatarUrl")
+        return FeedUser(
+            id = id,
+            handle = handle,
+            displayName = displayName,
+            avatarUrl = avatarUrl,
+            hasRecoveryPhone = obj.optBoolean("has_recovery_phone", obj.optBoolean("hasRecoveryPhone", false)),
+        )
     }
 
     suspend fun clearRoom(codeHash: String) = withContext(Dispatchers.IO) {

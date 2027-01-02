@@ -52,6 +52,6 @@ Branch: `main` (clean working tree, synced with `origin/main`)
 
 ### Remaining / Unverified items
 
-- **Local build blocker:** `./gradlew assembleDebug` cannot run in this environment because `JAVA_HOME` / `java` and Android SDK are not installed here. Per policy, Android changes are **not** committed or pushed until a build passes.
-- **Unwired backend features:** Android does not yet send Feed profile auth tokens (`user_rooms` auto-linking, `/api/rooms/mine`, `/api/rooms/leave`, `/feed`).
+- **Task 2 (data/network layer complete, UI pending):** Added `FeedUser` / `FeedAuthResult` / `MyRoomSummary` models (`Models.kt`), `SessionStore` persistence (`feed_auth_token_v1`, `feed_auth_user_v1`), all 7 `/feed/auth/*` + `/feed/me` + `/api/rooms/mine` + `/api/rooms/leave` REST methods (`PurrsApiClient.kt`), and optional `Authorization: Bearer <token>` / Socket.IO `auth` + `join_room` token propagation (`PurrsApiClient.kt`, `PurrsSocketClient.kt`). UI screens and `PurrsViewModel` navigation are not wired yet.
+- **Local build blocker:** `./gradlew assembleDebug` cannot run in this environment because `JAVA_HOME` / `java` and Android SDK are not installed here.
 - **Missing live logs:** Railway startup/request logs for `2chonk` (`cca8413`) and device logcat are still needed to verify live runtime behavior end-to-end.

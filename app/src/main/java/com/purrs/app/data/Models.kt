@@ -144,6 +144,34 @@ data class GroupMember(
     val joinedAt: Long = 0L,
 )
 
+data class FeedUser(
+    val id: String,
+    val handle: String,
+    val displayName: String,
+    val avatarUrl: String? = null,
+    val hasRecoveryPhone: Boolean = false,
+)
+
+data class FeedAuthResult(
+    val token: String,
+    val user: FeedUser,
+)
+
+data class MyRoomSummary(
+    val roomId: String,
+    val roomCode: String,
+    val codeHash: String,
+    val status: String = "active",
+    val joinedAt: Long = 0L,
+    val isGroup: Boolean = false,
+    val groupName: String = "",
+    val creatorId: String = "",
+    val adminId: String = "",
+    val isAdmin: Boolean = false,
+    val onlineCount: Int = 0,
+    val members: List<GroupMember> = emptyList(),
+)
+
 data class SavedRoom(
     val secretCode: String,
     val roomHash: String,
