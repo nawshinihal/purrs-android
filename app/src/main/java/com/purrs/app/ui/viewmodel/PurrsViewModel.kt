@@ -50,6 +50,10 @@ import com.purrs.app.data.StorageFullException
 import com.purrs.app.data.TangoEngine
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.data.isMediaExpiredError
+import com.purrs.app.data.local.LocalChatStore
+import com.purrs.app.data.local.MessageEntity
+import com.purrs.app.data.local.RoomEntity
+import com.purrs.app.data.local.SyncStatus
 import com.purrs.app.media.HumanCheckResult
 import com.purrs.app.media.HumanContentChecker
 import com.purrs.app.media.ImageProcessor
@@ -265,6 +269,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val socketClient = app.socketClient
     private val mediaRepository = app.mediaRepository
     private val sessionStore = app.sessionStore
+    private val localChatStore = LocalChatStore(application)
     private val appUpdater = app.appUpdater
     private val notificationManager = app.notificationManager
 
@@ -336,6 +341,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var syncJob: Job? = null
     private var updateJob: Job? = null
     private var pendingConnectErrorJob: Job? = null
+    private var outboxRetryJob: Job? = null
+    private var localRoomsObserverJob: Job? = null
     private var otherRoomsUnreadPollJob: Job? = null
     private var otherRoomsUnreadRefreshJob: Job? = null
     private val isRefreshingOtherRoomsUnread = AtomicBoolean(false)
@@ -343,6 +350,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var lastOtherRoomsUnreadCheckAtMs: Long = 0L
 
     init {
+        try {
+            observeCachedRooms()
+        } catch (_: Throwable) {
+            // Safe startup guard
+        }
         if (initialFeedSignedIn) {
             try {
                 apiClient.setAuthToken(initialFeedToken)
@@ -353,6 +365,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
         try {
             observeSocketEvents()
+        } catch (_: Throwable) {
+            // Safe startup guard
+        }
+        try {
+            observeCachedRooms()
         } catch (_: Throwable) {
             // Safe startup guard
         }
@@ -543,6 +560,19 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val rooms = apiClient.getMyRooms(token)
                 val saved = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList())
+                runCatching {
+                    localChatStore.upsertRooms(
+                        rooms.map { r ->
+                            RoomEntity(
+                                roomCode = r.codeHash.ifBlank { r.roomCode },
+                                title = r.groupName.ifBlank { "Room #${r.codeHash.take(6)}" },
+                                isGroup = r.isGroup,
+                                updatedAt = r.joinedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                isBlocked = false,
+                            )
+                        }
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         myRooms = rooms,
@@ -2134,6 +2164,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         runCatching { syncJob?.cancel() }
         runCatching { pendingConnectErrorJob?.cancel() }
+        runCatching { outboxRetryJob?.cancel() }
         pendingTextQueue.clear()
         isFlushingTextQueue = false
         runCatching { voicePlayer.stop() }
@@ -2147,6 +2178,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         val (sortedMessages, refreshedRooms) = withContext(Dispatchers.IO) {
             val enriched = attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
+            runCatching {
+                localChatStore.upsertMessages(enriched.map { it.toMessageEntity(session.roomHash) })
+            }
             try {
                 val latestMsgTs = enriched.maxOfOrNull { it.ts } ?: 0L
                 if (latestMsgTs > 0L) {
@@ -2262,6 +2296,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private fun enterRoom(session: ActiveSession) {
         runCatching { syncJob?.cancel() }
         runCatching { pendingConnectErrorJob?.cancel() }
+        runCatching { outboxRetryJob?.cancel() }
         pendingTextQueue.clear()
         isFlushingTextQueue = false
         runCatching { socketClient.disconnect() }
@@ -2329,6 +2364,25 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        // Hydrate cached local messages from Room immediately so chat works offline right away
+        viewModelScope.launch {
+            try {
+                val cached = withContext(Dispatchers.IO) {
+                    localChatStore.getMessages(session.roomHash)
+                }
+                if (cached.isNotEmpty() && activeSession?.roomHash == session.roomHash && _uiState.value.messages.isEmpty()) {
+                    val mapped = cached.map { it.toChatMessage() }
+                    _uiState.update { s ->
+                        if (s.messages.isEmpty()) s.copy(messages = mapped) else s
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal offline cache read
+            }
+        }
+
         viewModelScope.launch {
             try {
                 val snapshot = apiClient.openRoom(
@@ -2351,6 +2405,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
                 val (sortedMessages, refreshedRooms) = withContext(Dispatchers.IO) {
                     val enriched = attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
+            runCatching {
+                localChatStore.upsertMessages(enriched.map { it.toMessageEntity(session.roomHash) })
+            }
                     try {
                         val latestMsgTs = enriched.maxOfOrNull { it.ts } ?: 0L
                         if (latestMsgTs > 0L) {
@@ -2873,6 +2930,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                 syncRoomFromServer(showStatusOnSuccess = false)
                             }
                             flushPendingTextQueue(session)
+                            scheduleOutboxRetryLoop(session)
                             markRoomAsSeen()
                         }
 
@@ -2966,6 +3024,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                     showErrorToast("Decrypt failed: ${decoded.decryptError}")
                                 }
                                 reconcileServerMessage(decoded = decoded, preferredOptimisticId = null)
+                                viewModelScope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        localChatStore.upsertMessages(listOf(decoded.toMessageEntity(session.roomHash)))
+                                    }
+                                }
                                 if (decoded.sender != session.activeSender) {
                                     triggerAutoSaveForMessages(listOf(decoded), session)
                                 }
@@ -3442,17 +3505,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
         setLocalTyping(false)
 
-        // Optimistic UI: shows "Sending…" (NEVER "Sent") until server ACKs ok:true with saved message.
-        // If reconnecting, queue the message instead of dropping it and flush automatically on JoinedRoom.
+        // Optimistic UI + persistent Room outbox: shows "Sending…" until server ACKs ok:true.
+        // Persisted via LocalChatStore so offline/reconnecting sends survive and retry with exponential backoff.
         val replySnapshot = state.replyTarget
-        val tempId = "opt-${UUID.randomUUID()}"
+        val tempId = UUID.randomUUID().toString()
+        val nowMs = System.currentTimeMillis()
         val optimisticMsg = ChatMessage(
             id = tempId,
             sender = session.activeSender,
             type = "text",
             text = trimmed,
             replyTo = replySnapshot,
-            ts = System.currentTimeMillis(),
+            ts = nowMs,
             isOptimistic = true,
             sendFailed = false,
         )
@@ -3472,14 +3536,34 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             replyTo = replySnapshot,
         )
 
-        if (!socketClient.isReadyForRoom) {
-            enqueuePendingText(pendingItem)
-            socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
-            return
-        }
+        val payloadJson = buildOutboxPayloadJson(trimmed, replySnapshot)
+        val pendingEntity = MessageEntity(
+            clientId = tempId,
+            serverId = null,
+            roomCode = session.roomHash,
+            senderId = deviceId,
+            senderName = session.activeSender,
+            body = trimmed,
+            mediaUrl = null,
+            mediaType = "text",
+            createdAt = nowMs,
+            syncStatus = SyncStatus.PENDING,
+        )
 
         viewModelScope.launch {
-            dispatchTextMessage(session, pendingItem)
+            withContext(Dispatchers.IO) {
+                runCatching { localChatStore.enqueueOutgoingMessage(pendingEntity, payloadJson) }
+            }
+            if (!socketClient.isReadyForRoom) {
+                enqueuePendingText(pendingItem)
+                socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                scheduleOutboxRetryLoop(session)
+                return@launch
+            }
+            val ok = dispatchTextMessage(session, pendingItem, retryCount = 0)
+            if (!ok) {
+                scheduleOutboxRetryLoop(session)
+            }
         }
     }
 
@@ -3529,7 +3613,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun dispatchTextMessage(session: ActiveSession, item: PendingOutgoingText): Boolean {
+    private suspend fun dispatchTextMessage(
+        session: ActiveSession,
+        item: PendingOutgoingText,
+        retryCount: Int = 0,
+    ): Boolean {
         return try {
             val enc = withContext(Dispatchers.Default) {
                 PurrsCrypto.encryptStringParts(
@@ -3544,16 +3632,31 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         PurrsApiClient.decodeServerMessage(serverMsgJson, session.encryptionKey)
                     }
                     reconcileServerMessage(decoded = decoded, preferredOptimisticId = item.tempId)
+                    withContext(Dispatchers.IO) {
+                        runCatching { localChatStore.markMessageSent(item.tempId, decoded.id) }
+                    }
                     true
                 },
                 onFailure = { err ->
+                    val nextRetry = retryCount + 1
+                    val nextRetryAt = System.currentTimeMillis() + computeOutboxBackoffMs(retryCount)
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            localChatStore.markMessageFailed(
+                                clientId = item.tempId,
+                                retryCount = nextRetry,
+                                nextRetryAt = nextRetryAt,
+                                lastError = err.message,
+                            )
+                        }
+                    }
                     if (!socketClient.isReadyForRoom) {
                         // Connection dropped mid-send — keep queued for automatic retry on reconnect
                         enqueuePendingText(item)
                         socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
                     } else {
                         markOptimisticSendFailed(item.tempId)
-                        showErrorToast(err.message ?: "Message failed to send — tap to retry")
+                        showErrorToast(err.message ?: "Message failed to send — retrying…")
                     }
                     false
                 },
@@ -3561,16 +3664,180 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            val nextRetry = retryCount + 1
+            val nextRetryAt = System.currentTimeMillis() + computeOutboxBackoffMs(retryCount)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    localChatStore.markMessageFailed(
+                        clientId = item.tempId,
+                        retryCount = nextRetry,
+                        nextRetryAt = nextRetryAt,
+                        lastError = t.message,
+                    )
+                }
+            }
             if (!socketClient.isReadyForRoom) {
                 enqueuePendingText(item)
                 socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
             } else {
                 markOptimisticSendFailed(item.tempId)
-                showErrorToast(t.message ?: "Unable to send message — tap to retry")
+                showErrorToast(t.message ?: "Unable to send message — retrying…")
             }
             false
         }
     }
+
+    private fun observeCachedRooms() {
+        localRoomsObserverJob?.cancel()
+        localRoomsObserverJob = viewModelScope.launch {
+            try {
+                localChatStore.observeVisibleRooms().collect { entities ->
+                    if (entities.isEmpty()) return@collect
+                    _uiState.update { state ->
+                        if (state.myRooms.isNotEmpty()) {
+                            state
+                        } else {
+                            state.copy(
+                                myRooms = entities.map { e ->
+                                    MyRoomSummary(
+                                        roomId = "",
+                                        roomCode = e.roomCode,
+                                        codeHash = e.roomCode,
+                                        status = "active",
+                                        joinedAt = e.updatedAt,
+                                        isGroup = e.isGroup,
+                                        groupName = if (e.isGroup) e.title else "",
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal offline cache observer
+            }
+        }
+    }
+
+    private fun computeOutboxBackoffMs(retryCount: Int): Long {
+        val shift = retryCount.coerceIn(0, 5)
+        return (2_000L shl shift).coerceAtMost(60_000L)
+    }
+
+    private fun buildOutboxPayloadJson(text: String, replyTo: ReplySnapshot?): String {
+        val obj = JSONObject().put("text", text)
+        if (replyTo != null) {
+            obj.put(
+                "replyTo",
+                JSONObject()
+                    .put("id", replyTo.id)
+                    .put("sender", replyTo.sender)
+                    .put("text", replyTo.text)
+            )
+        }
+        return obj.toString()
+    }
+
+    private fun parseOutboxPayload(payloadJson: String): Pair<String, ReplySnapshot?> {
+        val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "" to null
+        val text = obj.optString("text", "")
+        val replyObj = obj.optJSONObject("replyTo")
+        val reply = if (replyObj != null) {
+            ReplySnapshot(
+                id = replyObj.optString("id", ""),
+                sender = replyObj.optString("sender", ""),
+                text = replyObj.optString("text", ""),
+            )
+        } else {
+            null
+        }
+        return text to reply
+    }
+
+    private fun scheduleOutboxRetryLoop(session: ActiveSession) {
+        if (outboxRetryJob?.isActive == true) return
+        outboxRetryJob = viewModelScope.launch {
+            try {
+                while (activeSession?.roomHash == session.roomHash) {
+                    val now = System.currentTimeMillis()
+                    val due = withContext(Dispatchers.IO) {
+                        runCatching { localChatStore.getDueOutboxItems(nowMs = now, limit = 20) }
+                            .getOrDefault(emptyList())
+                            .filter { it.roomCode == session.roomHash }
+                    }
+                    if (due.isEmpty()) {
+                        val anyRemaining = withContext(Dispatchers.IO) {
+                            runCatching { localChatStore.getDueOutboxItems(nowMs = Long.MAX_VALUE, limit = 1) }
+                                .getOrDefault(emptyList())
+                                .firstOrNull { it.roomCode == session.roomHash }
+                        } ?: break
+                        val waitMs = (anyRemaining.nextRetryAt - System.currentTimeMillis()).coerceIn(2_000L, 60_000L)
+                        delay(waitMs)
+                        continue
+                    }
+
+                    if (!socketClient.isReadyForRoom) {
+                        socketClient.ensureConnected(session.roomHash, session.activeSender, deviceId)
+                        delay(2_000L)
+                        continue
+                    }
+
+                    for (entry in due) {
+                        if (activeSession?.roomHash != session.roomHash || !socketClient.isReadyForRoom) break
+                        val (text, reply) = parseOutboxPayload(entry.payloadJson)
+                        if (text.isBlank()) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { localChatStore.markMessageSent(entry.clientId, null) }
+                            }
+                            continue
+                        }
+                        val item = PendingOutgoingText(
+                            tempId = entry.clientId,
+                            roomHash = session.roomHash,
+                            text = text,
+                            replyTo = reply,
+                        )
+                        dispatchTextMessage(session, item, retryCount = entry.retryCount)
+                    }
+                    delay(2_000L)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal background retry loop
+            }
+        }
+    }
+
+    private fun ChatMessage.toMessageEntity(roomCode: String): MessageEntity = MessageEntity(
+        clientId = id,
+        serverId = if (isOptimistic) null else id,
+        roomCode = roomCode,
+        senderId = sender,
+        senderName = sender,
+        body = text,
+        mediaUrl = mediaKey,
+        mediaType = type,
+        createdAt = ts,
+        syncStatus = when {
+            sendFailed -> SyncStatus.FAILED
+            isOptimistic -> SyncStatus.PENDING
+            else -> SyncStatus.SENT
+        },
+    )
+
+    private fun MessageEntity.toChatMessage(): ChatMessage = ChatMessage(
+        id = serverId ?: clientId,
+        sender = senderName,
+        type = mediaType ?: "text",
+        text = body,
+        mediaKey = mediaUrl,
+        ts = createdAt,
+        isOptimistic = syncStatus != SyncStatus.SENT,
+        sendFailed = syncStatus == SyncStatus.FAILED,
+    )
 
     private fun flushPendingTextQueue(session: ActiveSession) {
         if (isFlushingTextQueue || pendingTextQueue.isEmpty()) return
