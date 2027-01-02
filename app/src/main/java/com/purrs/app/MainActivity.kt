@@ -22,6 +22,7 @@ import com.purrs.app.ui.components.UpdateDialog
 import com.purrs.app.ui.screens.AuthScreen
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
+import com.purrs.app.ui.screens.RoomsListScreen
 import com.purrs.app.ui.screens.WelcomeScreen
 import com.purrs.app.ui.theme.PurrsTheme
 import com.purrs.app.ui.viewmodel.PurrsViewModel
@@ -76,7 +77,7 @@ class MainActivity : ComponentActivity() {
                             onResetPin = viewModel::resetFeedPin,
                             onClearFeedback = viewModel::clearAuthFeedback,
                         )
-                    } else {
+                    } else if (state.showGateScreen) {
                         GateScreen(
                             state = state,
                             onSecretCodeChanged = viewModel::onSecretCodeChanged,
@@ -84,6 +85,19 @@ class MainActivity : ComponentActivity() {
                             onStayLoggedInChanged = viewModel::onStayLoggedInChanged,
                             onSubmitGate = viewModel::submitGate,
                             onCancelJoinAnotherRoom = viewModel::cancelJoinAnotherRoom,
+                        )
+                    } else {
+                        RoomsListScreen(
+                            state = state,
+                            onRefreshRooms = viewModel::fetchMyRooms,
+                            onOpenSavedRoom = viewModel::switchToSavedRoom,
+                            onUnlockSyncedRoom = viewModel::unlockMyRoom,
+                            onClearUnlockRoomError = viewModel::clearUnlockMyRoomError,
+                            onOpenByCode = viewModel::openGateScreenFromRooms,
+                            onCreateGroup = viewModel::createGroupRoom,
+                            onJoinGroup = viewModel::joinGroupRoom,
+                            onCheckRoomCodeAvailable = viewModel::checkRoomCodeAvailable,
+                            onSignOut = viewModel::signOutFeedAccount,
                         )
                     }
                 } else {

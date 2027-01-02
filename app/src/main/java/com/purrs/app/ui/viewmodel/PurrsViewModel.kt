@@ -30,6 +30,7 @@ import com.purrs.app.data.FeedUser
 import com.purrs.app.data.GameStateData
 import com.purrs.app.data.GroupMember
 import com.purrs.app.data.MediaExpiredException
+import com.purrs.app.data.MyRoomSummary
 import com.purrs.app.data.PinnedItem
 import com.purrs.app.data.PurrsAccent
 import com.purrs.app.data.PurrsApiClient
@@ -104,6 +105,14 @@ data class PurrsUiState(
     val authError: String? = null,
     val authSuccessMessage: String? = null,
     val authResetSuccessNonce: Int = 0,
+    // Synced Rooms List state (GET /api/rooms/mine)
+    val showGateScreen: Boolean = false,
+    val myRooms: List<MyRoomSummary> = emptyList(),
+    val isLoadingMyRooms: Boolean = false,
+    val myRoomsError: String? = null,
+    val isUnlockingMyRoom: Boolean = false,
+    val unlockMyRoomError: String? = null,
+    val unlockMyRoomSuccessNonce: Int = 0,
     // Gate state
     val secretCodeInput: String = "",
     val displayNameInput: String = "",
@@ -323,6 +332,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (initialFeedSignedIn) {
             try {
+                fetchMyRooms()
+            } catch (_: Throwable) {
+                // Safe startup guard
+            }
+            try {
                 tryAutoResumeSession()
             } catch (_: Throwable) {
                 // Safe startup guard
@@ -368,12 +382,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isAuthLoading = false,
                         isFeedSignedIn = true,
                         feedUser = result.user,
+                        showGateScreen = false,
+                        isJoiningAnotherRoom = false,
                         authError = null,
                         authSuccessMessage = null,
                         displayNameInput = state.displayNameInput.ifBlank { result.user.displayName },
                     )
                 }
-                tryAutoResumeSession()
+                fetchMyRooms()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -418,12 +434,14 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         isAuthLoading = false,
                         isFeedSignedIn = true,
                         feedUser = result.user,
+                        showGateScreen = false,
+                        isJoiningAnotherRoom = false,
                         authError = null,
                         authSuccessMessage = null,
                         displayNameInput = state.displayNameInput.ifBlank { result.user.displayName },
                     )
                 }
-                tryAutoResumeSession()
+                fetchMyRooms()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -472,6 +490,203 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isAuthLoading = false,
                         authError = t.message ?: "Unable to reset PIN.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun fetchMyRooms() {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMyRooms = true, myRoomsError = null) }
+            try {
+                val rooms = apiClient.getMyRooms(token)
+                val saved = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        myRooms = rooms,
+                        savedRooms = saved,
+                        isLoadingMyRooms = false,
+                        myRoomsError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingMyRooms = false,
+                        myRoomsError = t.message ?: "Unable to load rooms.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openGateScreenFromRooms() {
+        _uiState.update { state ->
+            state.copy(
+                showGateScreen = true,
+                isJoiningAnotherRoom = true,
+                secretCodeInput = "",
+                displayNameInput = state.displayNameInput.ifBlank {
+                    state.feedUser?.displayName?.ifBlank { state.feedUser.handle }.orEmpty()
+                },
+                gateError = null,
+            )
+        }
+    }
+
+    fun clearUnlockMyRoomError() {
+        _uiState.update { it.copy(unlockMyRoomError = null) }
+    }
+
+    fun unlockMyRoom(room: MyRoomSummary, secretCode: String) {
+        val cleanCode = secretCode.trim()
+        if (cleanCode.isEmpty()) {
+            _uiState.update { it.copy(unlockMyRoomError = "Please enter the secret code.") }
+            return
+        }
+
+        val previousSession = activeSession
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUnlockingMyRoom = true, unlockMyRoomError = null) }
+            try {
+                val (hash, key) = withContext(Dispatchers.Default) {
+                    val h = PurrsCrypto.sha256Hex(cleanCode)
+                    val k = PurrsCrypto.deriveEncryptionKey(cleanCode, h)
+                    h to k
+                }
+
+                val expectedHash = room.codeHash.trim()
+                if (expectedHash.length == 64 && !hash.equals(expectedHash, ignoreCase = true)) {
+                    _uiState.update {
+                        it.copy(
+                            isUnlockingMyRoom = false,
+                            unlockMyRoomError = "That secret code doesn't match this room.",
+                        )
+                    }
+                    return@launch
+                }
+
+                val rawName = _uiState.value.feedUser?.displayName?.trim().orEmpty()
+                    .ifEmpty { _uiState.value.feedUser?.handle?.trim().orEmpty() }
+                    .take(32)
+                val cleanDisplayName = if (rawName.isNotEmpty() && VALID_DISPLAY_NAME_REGEX.matches(rawName)) {
+                    rawName
+                } else {
+                    val fallbackHandle = _uiState.value.feedUser?.handle?.trim().orEmpty().take(32)
+                    if (fallbackHandle.isNotEmpty() && VALID_DISPLAY_NAME_REGEX.matches(fallbackHandle)) {
+                        fallbackHandle
+                    } else {
+                        "User"
+                    }
+                }
+
+                val resolvedSender = if (room.isGroup) {
+                    cleanDisplayName
+                } else {
+                    val probe = apiClient.openRoom(
+                        codeHash = hash,
+                        encryptionKey = key,
+                        activeSender = "me",
+                        userId = deviceId,
+                        requireExisting = true,
+                        isGroup = false,
+                    )
+                    val isLegacyRoom1 = !probe.isGroup &&
+                        probe.messages.any { PurrsConstants.isLegacyTwoUserSender(it.sender) }
+                    if (isLegacyRoom1) {
+                        if (cleanDisplayName.equals("him", ignoreCase = true) ||
+                            cleanDisplayName.startsWith("h", ignoreCase = true)
+                        ) {
+                            "him"
+                        } else {
+                            "me"
+                        }
+                    } else {
+                        cleanDisplayName
+                    }
+                }
+
+                val snapshot = apiClient.openRoom(
+                    codeHash = hash,
+                    encryptionKey = key,
+                    activeSender = resolvedSender,
+                    userId = deviceId,
+                    requireExisting = true,
+                    isGroup = room.isGroup,
+                )
+
+                isAwaitingCandidateJoin = true
+                val joinOutcome = try {
+                    connectAndAwaitRoomJoin(hash, resolvedSender, deviceId)
+                } catch (e: CancellationException) {
+                    runCatching { socketClient.disconnect() }
+                    isAwaitingCandidateJoin = false
+                    if (previousSession != null) {
+                        runCatching {
+                            socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                        }
+                    }
+                    throw e
+                }
+
+                when (joinOutcome) {
+                    is SocketJoinOutcome.Failed -> {
+                        runCatching { socketClient.disconnect() }
+                        isAwaitingCandidateJoin = false
+                        if (previousSession != null) {
+                            runCatching {
+                                socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                            }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isUnlockingMyRoom = false,
+                                unlockMyRoomError = joinOutcome.message,
+                            )
+                        }
+                    }
+
+                    is SocketJoinOutcome.Joined -> {
+                        sessionStore.saveSession(
+                            secretCode = cleanCode,
+                            sender = resolvedSender,
+                            roomHash = hash,
+                            isGroup = snapshot.isGroup || room.isGroup,
+                            groupName = snapshot.groupName.ifBlank { room.groupName },
+                            displayName = cleanDisplayName,
+                        )
+                        val session = ActiveSession(
+                            secretCode = cleanCode,
+                            roomHash = hash,
+                            encryptionKey = key,
+                            activeSender = resolvedSender,
+                            displayName = cleanDisplayName,
+                        )
+                        commitHydratedRoom(session, snapshot, joinOutcome.event)
+                        isAwaitingCandidateJoin = false
+                        _uiState.update {
+                            it.copy(
+                                isUnlockingMyRoom = false,
+                                unlockMyRoomError = null,
+                                unlockMyRoomSuccessNonce = it.unlockMyRoomSuccessNonce + 1,
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                isAwaitingCandidateJoin = false
+                throw e
+            } catch (t: Throwable) {
+                isAwaitingCandidateJoin = false
+                _uiState.update {
+                    it.copy(
+                        isUnlockingMyRoom = false,
+                        unlockMyRoomError = t.message ?: "Unable to unlock room.",
                     )
                 }
             }
@@ -846,6 +1061,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 clearRoomUnread(room.roomHash)
                 _uiState.update {
                     it.copy(
+                        showGateScreen = false,
                         isJoiningAnotherRoom = false,
                         savedRooms = sessionStore.loadSavedRooms(),
                         unreadRoomCounts = it.unreadRoomCounts - room.roomHash,
@@ -864,19 +1080,32 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isAuthenticated = false,
+                showGateScreen = true,
                 isJoiningAnotherRoom = true,
                 secretCodeInput = "",
-                displayNameInput = it.activeDisplayName,
+                displayNameInput = it.activeDisplayName.ifBlank {
+                    it.feedUser?.displayName?.ifBlank { it.feedUser.handle }.orEmpty()
+                },
                 gateError = null,
             )
         }
     }
 
     fun cancelJoinAnotherRoom() {
-        if (activeSession == null) return
+        if (activeSession == null) {
+            _uiState.update {
+                it.copy(
+                    showGateScreen = false,
+                    isJoiningAnotherRoom = false,
+                    gateError = null,
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 isAuthenticated = true,
+                showGateScreen = false,
                 isJoiningAnotherRoom = false,
                 gateError = null,
             )
@@ -1410,6 +1639,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isAuthenticated = true,
+                showGateScreen = false,
                 isJoiningAnotherRoom = false,
                 isUnlocking = false,
                 secretCodeInput = "",
@@ -1499,6 +1729,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isAuthenticated = true,
+                showGateScreen = false,
                 isJoiningAnotherRoom = false,
                 isUnlocking = false,
                 activeSender = session.activeSender,
@@ -1862,6 +2093,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 showWelcome = false,
                 isFeedSignedIn = it.isFeedSignedIn,
                 feedUser = it.feedUser,
+                myRooms = it.myRooms,
                 deviceUserId = deviceId,
                 preferences = it.preferences,
                 savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
@@ -1869,6 +2101,9 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )
+        }
+        if (_uiState.value.isFeedSignedIn) {
+            fetchMyRooms()
         }
     }
 
