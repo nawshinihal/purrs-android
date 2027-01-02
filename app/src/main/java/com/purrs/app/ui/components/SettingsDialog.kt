@@ -199,14 +199,6 @@ fun SettingsDrawer(
     LaunchedEffect(visible) {
         if (!visible) {
             subView = SettingsSubView.MAIN
-        } else {
-            try {
-                storageActions.onRefreshStorageUsage()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Non-fatal storage readout refresh
-            }
         }
     }
 
@@ -417,30 +409,8 @@ fun SettingsDrawer(
                                 )
                                 HairlineDivider()
 
-                                // 4. Appearance
-                                DrawerSectionLabel("Appearance")
-                                DrawerAppearanceSection(
-                                    preferences = preferences,
-                                    onSelectExperienceMode = appearanceActions.onSelectExperienceMode,
-                                    onSetLargeText = appearanceActions.onSetLargeText,
-                                    onSetDarkMode = appearanceActions.onSetDarkMode,
-                                    onSetAccent = appearanceActions.onSetAccent,
-                                    onSetCompactMode = appearanceActions.onSetCompactMode,
-                                )
-                                HairlineDivider()
-
-                                // 5. Storage & Media
-                                DrawerSectionLabel("Storage & Media")
-                                DrawerStorageMediaSection(
-                                    preferences = preferences,
-                                    storageUsage = storageActions.storageUsage,
-                                    onSetAutoSaveMedia = storageActions.onSetAutoSaveMedia,
-                                    onSetSaveVideosWifiOnly = storageActions.onSetSaveVideosWifiOnly,
-                                )
-                                HairlineDivider()
-
-                                // 6. Diagnostics & App Update
-                                DrawerSectionLabel("Diagnostics & App Update")
+                                // 4. Room Sync & Diagnostics (app-wide settings moved to AppSettingsDialog)
+                                DrawerSectionLabel("Room Sync & Diagnostics")
                                 DrawerDiagnosticsSection(
                                     activeSender = activeSender,
                                     serverRoomId = serverRoomId,
@@ -449,7 +419,6 @@ fun SettingsDrawer(
                                     connectionStatus = connectionStatus,
                                     lastSyncSummary = lastSyncSummary,
                                     lastSyncError = lastSyncError,
-                                    updateState = updateState,
                                     onCopyDiagnostics = {
                                         val summary = buildString {
                                             appendLine("server=${BuildConfig.PURRS_BASE_URL}")
@@ -467,22 +436,13 @@ fun SettingsDrawer(
                                         onDismiss()
                                         onReconnectAndSync()
                                     },
-                                    onCheckForUpdates = {
-                                        onDismiss()
-                                        onCheckForUpdates()
-                                    },
                                 )
                                 HairlineDivider()
 
-                                // 6. Security
-                                DrawerSectionLabel("Security")
+                                // 5. Room Security
+                                DrawerSectionLabel("Room Security")
                                 DrawerSecuritySection(
                                     preferences = preferences,
-                                    feedHandle = feedHandle,
-                                    onSignOut = {
-                                        onDismiss()
-                                        onSignOut()
-                                    },
                                     onLogout = {
                                         onDismiss()
                                         onLogout()
@@ -748,12 +708,12 @@ fun SettingsDrawer(
 }
 
 @Composable
-private fun HairlineDivider() {
+internal fun HairlineDivider() {
     HorizontalDivider(thickness = 1.dp, color = PurrsThemeTokens.colors.border)
 }
 
 @Composable
-private fun DrawerSectionLabel(text: String) {
+internal fun DrawerSectionLabel(text: String) {
     val colors = PurrsThemeTokens.colors
     Text(
         text = text,
@@ -1196,7 +1156,7 @@ private fun DrawerTextActionRow(
 }
 
 @Composable
-private fun DrawerAppearanceSection(
+internal fun DrawerAppearanceSection(
     preferences: UserPreferences,
     onSelectExperienceMode: (ExperienceMode) -> Unit,
     onSetLargeText: (Boolean) -> Unit,
@@ -1276,7 +1236,7 @@ private fun DrawerAppearanceSection(
 }
 
 @Composable
-private fun DrawerStorageMediaSection(
+internal fun DrawerStorageMediaSection(
     preferences: UserPreferences,
     storageUsage: CloudStorageUsage?,
     onSetAutoSaveMedia: (Boolean) -> Unit,
@@ -1478,47 +1438,11 @@ private fun DrawerDiagnosticsSection(
     connectionStatus: String,
     lastSyncSummary: String,
     lastSyncError: String?,
-    updateState: UpdateState,
     onCopyDiagnostics: () -> Unit,
     onReconnectAndSync: () -> Unit,
-    onCheckForUpdates: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     var showTechnicalDetails by remember { mutableStateOf(false) }
-
-    // Version + Check for Updates row
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = "App Version",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.text,
-            )
-            Text(
-                text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted,
-            )
-        }
-        val updateLabel = when (updateState) {
-            is UpdateState.Checking -> "Checking…"
-            is UpdateState.Downloading -> "Downloading…"
-            is UpdateState.Available -> "Update v${updateState.info.versionName}"
-            is UpdateState.ReadyToInstall -> "Install v${updateState.info.versionName}"
-            else -> "Check for Updates"
-        }
-        FlatChipButton(
-            label = updateLabel,
-            primary = updateState is UpdateState.Available || updateState is UpdateState.ReadyToInstall,
-            onClick = onCheckForUpdates,
-        )
-    }
 
     // Directly visible Sync Now action
     DrawerTextActionRow(
@@ -1592,19 +1516,10 @@ private fun DrawerDiagnosticsSection(
 @Composable
 private fun DrawerSecuritySection(
     preferences: UserPreferences,
-    feedHandle: String? = null,
-    onSignOut: () -> Unit = {},
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-
-    val signOutLabel = if (!feedHandle.isNullOrBlank()) "Sign out (@$feedHandle)" else "Sign out"
-    DrawerTextActionRow(
-        label = signOutLabel,
-        tint = colors.text,
-        onClick = onSignOut,
-    )
 
     DrawerTextActionRow(
         label = "Log Out (Forget Room)",

@@ -26,13 +26,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -67,8 +67,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.purrs.app.data.AppearanceActions
 import com.purrs.app.data.MyRoomSummary
 import com.purrs.app.data.SavedRoom
+import com.purrs.app.data.StorageMediaActions
+import com.purrs.app.ui.components.AppSettingsDialog
 import com.purrs.app.ui.components.CreateGroupDialog
 import com.purrs.app.ui.components.JoinGroupDialog
 import com.purrs.app.ui.theme.PurrsThemeTokens
@@ -87,6 +90,9 @@ fun RoomsListScreen(
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
     onJoinGroup: (secretCode: String, displayName: String) -> Unit,
     onCheckRoomCodeAvailable: suspend (String) -> Boolean?,
+    appearanceActions: AppearanceActions,
+    storageActions: StorageMediaActions,
+    onCheckForUpdates: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -96,7 +102,7 @@ fun RoomsListScreen(
 
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showJoinGroupDialog by remember { mutableStateOf(false) }
-    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showAppSettingsDialog by remember { mutableStateOf(false) }
     var roomToUnlock by remember { mutableStateOf<MyRoomSummary?>(null) }
     var roomToLeave by remember { mutableStateOf<MyRoomSummary?>(null) }
 
@@ -164,11 +170,11 @@ fun RoomsListScreen(
                     )
                 }
                 IconButton(
-                    onClick = { showSignOutConfirm = true },
+                    onClick = { showAppSettingsDialog = true },
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = "Sign out",
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "App settings",
                         tint = colors.textMuted,
                         modifier = Modifier.size(20.dp),
                     )
@@ -418,14 +424,19 @@ fun RoomsListScreen(
         )
     }
 
-    if (showSignOutConfirm) {
-        SignOutConfirmDialog(
-            handle = handle,
-            onDismiss = { showSignOutConfirm = false },
-            onConfirm = {
-                showSignOutConfirm = false
-                onSignOut()
+    if (showAppSettingsDialog) {
+        AppSettingsDialog(
+            feedHandle = handle,
+            preferences = state.preferences,
+            storageActions = storageActions,
+            appearanceActions = appearanceActions,
+            updateState = state.updateState,
+            onCheckForUpdates = {
+                showAppSettingsDialog = false
+                onCheckForUpdates()
             },
+            onSignOut = onSignOut,
+            onDismiss = { showAppSettingsDialog = false },
         )
     }
 }
@@ -871,72 +882,6 @@ private fun LeaveRoomConfirmDialog(
                 ) {
                     Text(
                         text = actionLabel,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SignOutConfirmDialog(
-    handle: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val colors = PurrsThemeTokens.colors
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.surface)
-                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = if (handle.isNotBlank()) "Sign out of @$handle?" else "Sign out?",
-                color = colors.text,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = "Your saved room codes will remain on this device.",
-                color = colors.textMuted,
-                fontSize = 13.sp,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = "Cancel",
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                Button(
-                    onClick = onConfirm,
-                    shape = RoundedCornerShape(10.dp),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.error,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(
-                        text = "Sign out",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )

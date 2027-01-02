@@ -98,6 +98,20 @@ class MainActivity : ComponentActivity() {
                             onCreateGroup = viewModel::createGroupRoom,
                             onJoinGroup = viewModel::joinGroupRoom,
                             onCheckRoomCodeAvailable = viewModel::checkRoomCodeAvailable,
+                            appearanceActions = AppearanceActions(
+                                onSelectExperienceMode = viewModel::selectExperienceMode,
+                                onSetDarkMode = viewModel::setDarkMode,
+                                onSetAccent = viewModel::setAccent,
+                                onSetCompactMode = viewModel::setCompactMode,
+                                onSetLargeText = viewModel::setLargeText,
+                            ),
+                            storageActions = StorageMediaActions(
+                                storageUsage = state.storageUsage,
+                                onSetAutoSaveMedia = viewModel::setAutoSaveMedia,
+                                onSetSaveVideosWifiOnly = viewModel::setSaveVideosWifiOnly,
+                                onRefreshStorageUsage = { viewModel.refreshStorageUsage(forceRefresh = true) },
+                            ),
+                            onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                             onSignOut = viewModel::signOutFeedAccount,
                         )
                     }
