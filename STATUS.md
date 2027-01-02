@@ -1,0 +1,56 @@
+# Purrs Status
+
+Last updated: `2027-01-02`  
+Repository: `purrs-android` (Android app at root + Node/Express/Socket.IO/Postgres/R2 backend in `/2chonk/`)  
+Branch: `main` (clean working tree, synced with `origin/main`)
+
+## 1. Versions & Latest Commits
+
+| Component | Version | Latest Commit | Notes |
+| --- | --- | --- | --- |
+| `purrs-android` | `1.0.60` (`versionCode` / `MIN_CODE` = `60`) | `f87d126` (`v1.0.60: Add live debounced secret-code availability check on Create Group input`) | Configured in `app/build.gradle.kts` & `.github/workflows/build-apk.yml`. Local Gradle build could not be run in this environment (`JAVA_HOME` / `java` missing). |
+| `2chonk` backend | `2.0.0` (`2chonk/package.json`) | `cca8413` (`Add feed auth, profiles, PIN reset, and user_rooms`) | `node --check 2chonk/server.js` passes. Live Railway deploy/startup logs are not available here. |
+
+## 2. Feature Check Table
+
+| Area | Feature | Status | Details |
+| --- | --- | --- | --- |
+| Core Chat | 1-on-1 encrypted messaging, typing, seen, reactions, edit/unsend, replies, pins | Unverified at runtime | Implemented in `PurrsViewModel.kt`, `PurrsApiClient.kt`, `PurrsSocketClient.kt`, `2chonk/server.js`. |
+| Rooms | Left Room Switcher drawer, active room no-op tap, copy room code | Implemented (static) | `RoomSwitcherDrawer.kt` + `SessionStore.kt`. |
+| Rooms | Per-room unread counts & numeric badges (`1`, `2`, `9+`) | Implemented (static) | Added in `ac47792` (`v1.0.59`), persisted in `SharedPreferences` (`room_unread_counts_v1`). |
+| Groups | Group Admin Controls (`admin_id`, add/remove member, delete group, `isAdmin`) | Implemented (static) | Backend `94387d3`, Android `59f82d5` (`v1.0.58`). |
+| Rooms | Duplicate secret-code live check (`GET /api/rooms/check?code=...`) | Implemented (static) | Backend `0160992`, Android `f87d126` (`v1.0.60`), debounced 400ms on `CreateGroupDialog` only. |
+| Rooms | 48h empty 1-on-1 room auto-cleanup | Backend only | Implemented in `3803b53` (`cleanupEmptyOneOnOneRooms`, startup + 6h interval). |
+| Rooms | `POST /api/rooms/create`, `GET /api/rooms/mine`, `POST /api/rooms/leave` | Backend only (unwired in Android) | Zero references in `app/src/`. |
+| Global Feed | `GET/POST /feed`, react, preset comments, report, delete + Socket.IO broadcasts | Backend only (unwired in Android) | Implemented in `043877e`; zero references in `app/src/`. |
+| Feed Auth | `@handle` + 6-digit PIN + phone recovery, sessions, rate limit (5/15m), `user_rooms` | Backend only (unwired in Android) | Implemented in `cca8413`; Android sends no profile auth token. |
+| Media & Storage | Direct-to-R2 presigned uploads, auto-save toggles, storage quota readout, expiry cards | Implemented (static) | Backend + Android wired; unverified against live R2 here. |
+| Mini-Games | Tic-Tac-Toe, Guess My Answer, Queens, Hangman, Tango | Implemented (static) | Unverified at runtime here. |
+| Crash Reporter | `last_crash_trace` capture + copy/dismiss dialog | Implemented (static) | `CrashRecorder` in `MainActivity.kt`. |
+| Updates | Rolling OTA manifest (`latest.json`) on R2 | Implemented (static) | Guards in `AppUpdater.kt`. |
+
+## 3. Task 1 Fixes (Create Group, Join Group, Join 1-on-1 Room)
+
+### Fixed in working tree (pending Gradle build verification before commit/push)
+
+1. **Create Group (`createGroupRoom` + `CreateGroupDialog`)**
+   - `PurrsViewModel.submitGate()` now probes existing rooms strictly with `openRoom(..., requireExisting = true, isGroup = false)` so checking a code no longer creates phantom `is_group = FALSE` rooms on the server that caused `409 Conflict` on later **Create Group** attempts.
+   - `CreateGroupDialog` stays open with loading state (`"Creating..."`, disabled inputs/buttons) and inline error display until the API + Socket.IO `join_room` ack succeed; `409` responses also mark the code taken inline.
+   - `displayName` is trimmed and validated against `^[\\p{L}\\p{N}_ .-]{1,32}$` (matching backend `SENDER_RE`) before submit.
+   - On Socket.IO `join_room` failure/timeout, the previous active room's socket is cleanly restored without entering a broken chat screen.
+
+2. **Join Group (`joinGroupRoom` + `JoinGroupDialog`)**
+   - `JoinGroupDialog` stays open with loading state (`"Joining..."`) and inline error display until `openRoom(requireExisting = true, isGroup = true)` and Socket.IO `join_room` ack succeed.
+   - `displayName` is trimmed and validated against `SENDER_RE` before submit.
+   - Rejects 1-on-1 room codes entered in **Join Group** with a clear inline error (`"That code belongs to a 1-on-1 room, not a group."`), handles `404` (`RoomNotFoundException`) and `403` (`RoomBannedException`) cleanly, and restores the previous socket on failure.
+
+3. **Join 1-on-1 Room (`GateScreen` + `submitGate` + `enterRoom`)**
+   - `submitGate()` probes with `requireExisting = true, isGroup = false` (no phantom room created on probe), runs `openRoom`, and waits for Socket.IO `join_room` ack via `connectAndAwaitRoomJoin(...)` before committing to `ChatScreen` (`commitHydratedRoom`).
+   - Any `openRoom` or `join_room` failure/timeout keeps the user on `GateScreen` with `gateError` and restores any previous room socket cleanly; `GateScreen` disables `"Back to chat"` while unlocking.
+   - `enterRoom()` also rolls back to `GateScreen` with `gateError` if initial `openRoom` fails on an unhydrated room.
+
+### Remaining / Unverified items
+
+- **Local build blocker:** `./gradlew assembleDebug` cannot run in this environment because `JAVA_HOME` / `java` and Android SDK are not installed here. Per policy, Android changes are **not** committed or pushed until a build passes.
+- **Unwired backend features:** Android does not yet send Feed profile auth tokens (`user_rooms` auto-linking, `/api/rooms/mine`, `/api/rooms/leave`, `/feed`).
+- **Missing live logs:** Railway startup/request logs for `2chonk` (`cca8413`) and device logcat are still needed to verify live runtime behavior end-to-end.

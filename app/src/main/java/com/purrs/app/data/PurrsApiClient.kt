@@ -35,6 +35,14 @@ class RoomCodeConflictException(
     message: String = "That secret code is already in use. Please choose another.",
 ) : IOException(message)
 
+class RoomNotFoundException(
+    message: String = "Room or group not found.",
+) : IOException(message)
+
+class RoomBannedException(
+    message: String = "You have been removed from this group.",
+) : IOException(message)
+
 fun Throwable.isMediaExpiredError(): Boolean {
     var cur: Throwable? = this
     var depth = 0
@@ -59,6 +67,7 @@ class PurrsApiClient(
         activeSender: String,
         userId: String = "",
         requireExisting: Boolean = false,
+        isGroup: Boolean = requireExisting,
     ): RoomSnapshot = withContext(Dispatchers.IO) {
         val bodyJson = JSONObject()
             .put("codeHash", codeHash)
@@ -68,6 +77,8 @@ class PurrsApiClient(
         }
         if (requireExisting) {
             bodyJson.put("requireExisting", true)
+        }
+        if (isGroup) {
             bodyJson.put("isGroup", true)
         }
         val req = Request.Builder()
@@ -85,8 +96,28 @@ class PurrsApiClient(
             val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
             if (!res.isSuccessful) {
                 val serverErr = json.optNonNullString("error")
-                val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Unable to open room"
-                throw IOException(msg)
+                val code = json.optNonNullString("code")
+                when {
+                    res.code == 404 || code == "GROUP_NOT_FOUND" -> {
+                        throw RoomNotFoundException(
+                            serverErr ?: "Group does not exist or has been deleted."
+                        )
+                    }
+                    res.code == 403 || code == "BANNED" -> {
+                        throw RoomBannedException(
+                            serverErr ?: "You have been removed from this group."
+                        )
+                    }
+                    res.code == 409 || code == "ROOM_EXISTS" -> {
+                        throw RoomCodeConflictException(
+                            serverErr ?: "That secret code is already in use. Please choose another."
+                        )
+                    }
+                    else -> {
+                        val msg = if (serverErr != null) "HTTP ${res.code}: $serverErr" else "HTTP ${res.code}: Unable to open room"
+                        throw IOException(msg)
+                    }
+                }
             }
 
             val room = json.optJSONObject("room") ?: JSONObject()

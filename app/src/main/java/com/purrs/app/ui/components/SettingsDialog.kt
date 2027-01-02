@@ -167,6 +167,9 @@ fun SettingsDrawer(
     appearanceActions: AppearanceActions,
     storageActions: StorageMediaActions,
     roomActions: RoomSwitcherActions,
+    isGroupActionLoading: Boolean = false,
+    groupActionError: String? = null,
+    groupActionSuccessNonce: Int = 0,
     onRemoveGroupMember: (GroupMember) -> Unit,
     onDeleteGroup: () -> Unit,
     onExitGroup: () -> Unit,
@@ -581,10 +584,15 @@ fun SettingsDrawer(
         CreateGroupDialog(
             initialDisplayName = defaultGroupDisplayName,
             onCheckRoomCodeAvailable = roomActions.onCheckRoomCodeAvailable,
+            isSubmitting = isGroupActionLoading,
+            submitError = groupActionError,
+            successNonce = groupActionSuccessNonce,
             onDismiss = { showCreateGroupDialog = false },
-            onConfirm = { groupName, code, displayName ->
+            onSuccess = {
                 showCreateGroupDialog = false
                 onDismiss()
+            },
+            onConfirm = { groupName, code, displayName ->
                 roomActions.onCreateGroup(groupName, code, displayName)
             },
         )
@@ -594,10 +602,15 @@ fun SettingsDrawer(
     if (showJoinGroupDialog) {
         JoinGroupDialog(
             initialDisplayName = defaultGroupDisplayName,
+            isSubmitting = isGroupActionLoading,
+            submitError = groupActionError,
+            successNonce = groupActionSuccessNonce,
             onDismiss = { showJoinGroupDialog = false },
-            onConfirm = { code, displayName ->
+            onSuccess = {
                 showJoinGroupDialog = false
                 onDismiss()
+            },
+            onConfirm = { code, displayName ->
                 roomActions.onJoinGroup(code, displayName)
             },
         )
@@ -2255,6 +2268,17 @@ private fun MemoryDocumentRow(
     }
 }
 
+private val GROUP_DISPLAY_NAME_REGEX = Regex("^[\\p{L}\\p{N}_ .-]{1,32}$")
+
+private fun validateGroupDisplayName(raw: String): String? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return "Please enter your display name."
+    if (clean.length > 32 || !GROUP_DISPLAY_NAME_REGEX.matches(clean)) {
+        return "Display name: use letters, numbers, spaces, '.', '_', or '-' only."
+    }
+    return null
+}
+
 private sealed interface RoomCodeAvailability {
     data object Idle : RoomCodeAvailability
     data class Checking(val code: String) : RoomCodeAvailability
@@ -2266,7 +2290,11 @@ private sealed interface RoomCodeAvailability {
 internal fun CreateGroupDialog(
     initialDisplayName: String,
     onCheckRoomCodeAvailable: suspend (String) -> Boolean? = { null },
+    isSubmitting: Boolean = false,
+    submitError: String? = null,
+    successNonce: Int = 0,
     onDismiss: () -> Unit,
+    onSuccess: () -> Unit = onDismiss,
     onConfirm: (groupName: String, secretCode: String, displayName: String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -2275,6 +2303,27 @@ internal fun CreateGroupDialog(
     var displayName by remember { mutableStateOf(initialDisplayName) }
     var showCode by remember { mutableStateOf(false) }
     var availability by remember { mutableStateOf<RoomCodeAvailability>(RoomCodeAvailability.Idle) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    var hasSubmitted by remember { mutableStateOf(false) }
+    val initialSuccessNonce = remember { successNonce }
+
+    LaunchedEffect(successNonce) {
+        if (hasSubmitted && successNonce > initialSuccessNonce) {
+            onSuccess()
+        }
+    }
+
+    LaunchedEffect(submitError, hasSubmitted) {
+        if (hasSubmitted && !submitError.isNullOrBlank()) {
+            val trimmed = secretCode.trim()
+            if (trimmed.isNotEmpty() &&
+                (submitError.contains("already in use", ignoreCase = true) ||
+                    submitError.contains("already exists", ignoreCase = true))
+            ) {
+                availability = RoomCodeAvailability.Taken(trimmed)
+            }
+        }
+    }
 
     LaunchedEffect(secretCode) {
         val trimmed = secretCode.trim()
@@ -2301,13 +2350,15 @@ internal fun CreateGroupDialog(
     }
 
     val isCodeTaken = availability is RoomCodeAvailability.Taken
-    val canCreate = groupName.isNotBlank() &&
+    val canCreate = !isSubmitting &&
+        groupName.trim().isNotEmpty() &&
         secretCode.trim().isNotEmpty() &&
-        displayName.isNotBlank() &&
+        displayName.trim().isNotEmpty() &&
         !isCodeTaken
+    val activeError = localError ?: if (hasSubmitted) submitError else null
     val availableGreen = if (colors.isDark) Color(0xFFA6C4B0) else Color(0xFF4D6B57)
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2327,7 +2378,12 @@ internal fun CreateGroupDialog(
                 label = "Group Name",
                 value = groupName,
                 placeholder = "e.g. Family Chat",
-                onValueChange = { groupName = it.take(64) },
+                enabled = !isSubmitting,
+                onValueChange = {
+                    groupName = it.take(64)
+                    localError = null
+                    hasSubmitted = false
+                },
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2335,7 +2391,12 @@ internal fun CreateGroupDialog(
                     label = "Group Secret Code",
                     value = secretCode,
                     placeholder = "Choose a private group code",
-                    onValueChange = { secretCode = it },
+                    enabled = !isSubmitting,
+                    onValueChange = {
+                        secretCode = it
+                        localError = null
+                        hasSubmitted = false
+                    },
                     isSecret = !showCode,
                     trailing = {
                         IconButton(
@@ -2391,8 +2452,21 @@ internal fun CreateGroupDialog(
                 label = "Your Display Name",
                 value = displayName,
                 placeholder = "e.g. Nawshin, Mom, Dad",
-                onValueChange = { displayName = it.take(32) },
+                enabled = !isSubmitting,
+                onValueChange = {
+                    displayName = it.take(32)
+                    localError = null
+                    hasSubmitted = false
+                },
             )
+
+            if (!activeError.isNullOrBlank()) {
+                Text(
+                    text = activeError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2401,16 +2475,29 @@ internal fun CreateGroupDialog(
                 FlatChipButton(
                     label = "Cancel",
                     primary = false,
+                    enabled = !isSubmitting,
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                 )
                 FlatChipButton(
-                    label = "Create",
+                    label = if (isSubmitting) "Creating..." else "Create",
                     primary = true,
                     enabled = canCreate,
                     onClick = {
-                        if (canCreate) {
-                            onConfirm(groupName, secretCode, displayName)
+                        val cleanGroup = groupName.trim()
+                        val cleanCode = secretCode.trim()
+                        val cleanName = displayName.trim()
+                        val nameErr = validateGroupDisplayName(cleanName)
+                        when {
+                            cleanGroup.isEmpty() -> localError = "Please enter a group name."
+                            cleanCode.isEmpty() -> localError = "Please enter a group secret code."
+                            nameErr != null -> localError = nameErr
+                            isCodeTaken -> localError = "\"$cleanCode\" already exists!"
+                            else -> {
+                                localError = null
+                                hasSubmitted = true
+                                onConfirm(cleanGroup, cleanCode, cleanName)
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f),
@@ -2423,15 +2510,33 @@ internal fun CreateGroupDialog(
 @Composable
 internal fun JoinGroupDialog(
     initialDisplayName: String,
+    isSubmitting: Boolean = false,
+    submitError: String? = null,
+    successNonce: Int = 0,
     onDismiss: () -> Unit,
+    onSuccess: () -> Unit = onDismiss,
     onConfirm: (secretCode: String, displayName: String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
     var secretCode by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf(initialDisplayName) }
     var showCode by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    var hasSubmitted by remember { mutableStateOf(false) }
+    val initialSuccessNonce = remember { successNonce }
 
-    Dialog(onDismissRequest = onDismiss) {
+    LaunchedEffect(successNonce) {
+        if (hasSubmitted && successNonce > initialSuccessNonce) {
+            onSuccess()
+        }
+    }
+
+    val canJoin = !isSubmitting &&
+        secretCode.trim().isNotEmpty() &&
+        displayName.trim().isNotEmpty()
+    val activeError = localError ?: if (hasSubmitted) submitError else null
+
+    Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2451,7 +2556,12 @@ internal fun JoinGroupDialog(
                 label = "Group Secret Code",
                 value = secretCode,
                 placeholder = "Enter group secret code",
-                onValueChange = { secretCode = it },
+                enabled = !isSubmitting,
+                onValueChange = {
+                    secretCode = it
+                    localError = null
+                    hasSubmitted = false
+                },
                 isSecret = !showCode,
                 trailing = {
                     IconButton(
@@ -2472,8 +2582,21 @@ internal fun JoinGroupDialog(
                 label = "Your Display Name",
                 value = displayName,
                 placeholder = "e.g. Nawshin, Mom, Dad",
-                onValueChange = { displayName = it.take(32) },
+                enabled = !isSubmitting,
+                onValueChange = {
+                    displayName = it.take(32)
+                    localError = null
+                    hasSubmitted = false
+                },
             )
+
+            if (!activeError.isNullOrBlank()) {
+                Text(
+                    text = activeError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2482,15 +2605,26 @@ internal fun JoinGroupDialog(
                 FlatChipButton(
                     label = "Cancel",
                     primary = false,
+                    enabled = !isSubmitting,
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                 )
                 FlatChipButton(
-                    label = "Join",
+                    label = if (isSubmitting) "Joining..." else "Join",
                     primary = true,
+                    enabled = canJoin,
                     onClick = {
-                        if (secretCode.isNotBlank() && displayName.isNotBlank()) {
-                            onConfirm(secretCode, displayName)
+                        val cleanCode = secretCode.trim()
+                        val cleanName = displayName.trim()
+                        val nameErr = validateGroupDisplayName(cleanName)
+                        when {
+                            cleanCode.isEmpty() -> localError = "Please enter the group secret code."
+                            nameErr != null -> localError = nameErr
+                            else -> {
+                                localError = null
+                                hasSubmitted = true
+                                onConfirm(cleanCode, cleanName)
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f),
@@ -2571,6 +2705,7 @@ private fun SettingsInputField(
     placeholder: String,
     onValueChange: (String) -> Unit,
     isSecret: Boolean = false,
+    enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -2600,6 +2735,7 @@ private fun SettingsInputField(
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
+                    enabled = enabled,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                     cursorBrush = SolidColor(colors.accent),

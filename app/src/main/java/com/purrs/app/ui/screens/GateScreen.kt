@@ -298,6 +298,7 @@ fun GateScreen(
                 ) {
                     SmallOutlineAction(
                         label = "Back to chat",
+                        enabled = !state.isUnlocking,
                         onClick = onCancelJoinAnotherRoom,
                     )
                 }
@@ -342,6 +343,7 @@ private fun StayLoggedInRow(
 @Composable
 private fun SmallOutlineAction(
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -349,13 +351,13 @@ private fun SmallOutlineAction(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = colors.textMuted,
+            color = if (enabled) colors.textMuted else colors.placeholder,
         )
     }
 }

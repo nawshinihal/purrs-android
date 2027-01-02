@@ -78,6 +78,9 @@ fun RoomSwitcherDrawer(
     savedRooms: List<SavedRoom>,
     unreadRoomCounts: Map<String, Int>,
     roomActions: RoomSwitcherActions,
+    isGroupActionLoading: Boolean = false,
+    groupActionError: String? = null,
+    groupActionSuccessNonce: Int = 0,
     onShowToast: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -412,10 +415,15 @@ fun RoomSwitcherDrawer(
         CreateGroupDialog(
             initialDisplayName = defaultGroupDisplayName,
             onCheckRoomCodeAvailable = roomActions.onCheckRoomCodeAvailable,
+            isSubmitting = isGroupActionLoading,
+            submitError = groupActionError,
+            successNonce = groupActionSuccessNonce,
             onDismiss = { showCreateGroupDialog = false },
-            onConfirm = { groupName, code, displayName ->
+            onSuccess = {
                 showCreateGroupDialog = false
                 onDismiss()
+            },
+            onConfirm = { groupName, code, displayName ->
                 roomActions.onCreateGroup(groupName, code, displayName)
             },
         )
@@ -424,10 +432,15 @@ fun RoomSwitcherDrawer(
     if (showJoinGroupDialog) {
         JoinGroupDialog(
             initialDisplayName = defaultGroupDisplayName,
+            isSubmitting = isGroupActionLoading,
+            submitError = groupActionError,
+            successNonce = groupActionSuccessNonce,
             onDismiss = { showJoinGroupDialog = false },
-            onConfirm = { code, displayName ->
+            onSuccess = {
                 showJoinGroupDialog = false
                 onDismiss()
+            },
+            onConfirm = { code, displayName ->
                 roomActions.onJoinGroup(code, displayName)
             },
         )

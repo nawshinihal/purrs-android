@@ -36,7 +36,10 @@ import com.purrs.app.data.PurrsConstants
 import com.purrs.app.data.PurrsSocketEvent
 import com.purrs.app.data.QueensEngine
 import com.purrs.app.data.ReplySnapshot
+import com.purrs.app.data.RoomBannedException
 import com.purrs.app.data.RoomCodeConflictException
+import com.purrs.app.data.RoomNotFoundException
+import com.purrs.app.data.RoomSnapshot
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.SavedSticker
 import com.purrs.app.data.StorageFullException
@@ -50,18 +53,23 @@ import com.purrs.app.media.VoiceRecorderManager
 import com.purrs.app.update.InstallLaunchResult
 import com.purrs.app.update.UpdateState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -96,6 +104,9 @@ data class PurrsUiState(
     val isUnlocking: Boolean = false,
     val gateError: String? = null,
     val gateShakeNonce: Int = 0,
+    val isGroupActionLoading: Boolean = false,
+    val groupActionError: String? = null,
+    val groupActionSuccessNonce: Int = 0,
     // Chat state
     val deviceUserId: String = "",
     val activeSender: String = "me",
@@ -249,6 +260,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     private var activeSession: ActiveSession? = null
     @Volatile
+    private var isAwaitingCandidateJoin: Boolean = false
+    @Volatile
     private var evictingRoomHash: String? = null
     private var recentAdminActionKey: String? = null
     private var recentAdminActionAtMs: Long = 0L
@@ -367,6 +380,60 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(stayLoggedIn = checked) }
     }
 
+    private sealed interface SocketJoinOutcome {
+        data class Joined(val event: PurrsSocketEvent.JoinedRoom) : SocketJoinOutcome
+        data class Failed(val message: String) : SocketJoinOutcome
+    }
+
+    private fun validateDisplayName(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return "Please enter your display name."
+        if (clean.length > 32 || !VALID_DISPLAY_NAME_REGEX.matches(clean)) {
+            return "Display name: use letters, numbers, spaces, '.', '_', or '-' only."
+        }
+        return null
+    }
+
+    private suspend fun connectAndAwaitRoomJoin(
+        codeHash: String,
+        sender: String,
+        userId: String,
+        timeoutMs: Long = 12_000L,
+    ): SocketJoinOutcome {
+        val waitDeferred = viewModelScope.async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(timeoutMs) {
+                socketClient.events
+                    .mapNotNull { ev ->
+                        when (ev) {
+                            is PurrsSocketEvent.JoinedRoom -> SocketJoinOutcome.Joined(ev)
+                            is PurrsSocketEvent.GroupRemoved -> SocketJoinOutcome.Failed(
+                                ev.reason.ifBlank { "You have been removed from this group." }
+                            )
+                            is PurrsSocketEvent.GroupDeleted -> SocketJoinOutcome.Failed(
+                                ev.reason.ifBlank { "This group does not exist or has been deleted." }
+                            )
+                            is PurrsSocketEvent.JoinFailed -> {
+                                if (!ev.silent ||
+                                    ev.message.contains("Invalid room join", ignoreCase = true) ||
+                                    ev.message.contains("removed", ignoreCase = true) ||
+                                    ev.message.contains("deleted", ignoreCase = true)
+                                ) {
+                                    SocketJoinOutcome.Failed(ev.message.ifBlank { "Unable to join room." })
+                                } else {
+                                    null
+                                }
+                            }
+                            else -> null
+                        }
+                    }
+                    .first()
+            } ?: SocketJoinOutcome.Failed("Timed out waiting for room connection. Please try again.")
+        }
+
+        socketClient.connect(codeHash, sender, userId)
+        return waitDeferred.await()
+    }
+
     fun submitGate() {
         val code = _uiState.value.secretCodeInput.trim()
         val cleanName = _uiState.value.displayNameInput.trim()
@@ -380,25 +447,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (cleanName.isEmpty()) {
+        val nameError = validateDisplayName(cleanName)
+        if (nameError != null) {
             _uiState.update {
                 it.copy(
                     gateShakeNonce = it.gateShakeNonce + 1,
-                    gateError = "Please enter your display name.",
-                )
-            }
-            return
-        }
-        if (cleanName.length > 32 || !cleanName.matches(Regex("^[\\p{L}\\p{N}_ .-]{1,32}$"))) {
-            _uiState.update {
-                it.copy(
-                    gateShakeNonce = it.gateShakeNonce + 1,
-                    gateError = "Use letters, numbers, or spaces only.",
+                    gateError = nameError,
                 )
             }
             return
         }
 
+        val previousSession = activeSession
         viewModelScope.launch {
             _uiState.update { it.copy(isUnlocking = true, gateError = null) }
             try {
@@ -413,12 +473,30 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 val resolvedSender = if (existingSaved != null) {
                     existingSaved.sender
                 } else {
-                    // Probe whether this secret code corresponds to legacy Room 1 (me/him history)
-                    // and derive the compatible backend role key behind the scenes so history & sync stay intact.
-                    val isLegacyRoom1 = runCatching {
-                        val probe = apiClient.openRoom(hash, key, "me")
-                        probe.messages.any { PurrsConstants.isLegacyTwoUserSender(it.sender) }
-                    }.getOrDefault(false)
+                    // Probe existing room strictly with requireExisting = true so checking a code
+                    // NEVER creates a phantom 1-on-1 room that would later cause 409 on Create Group.
+                    val existingProbe: RoomSnapshot? = try {
+                        apiClient.openRoom(
+                            codeHash = hash,
+                            encryptionKey = key,
+                            activeSender = "me",
+                            userId = deviceId,
+                            requireExisting = true,
+                            isGroup = false,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (banned: RoomBannedException) {
+                        throw banned
+                    } catch (_: RoomNotFoundException) {
+                        null
+                    } catch (_: Throwable) {
+                        null
+                    }
+
+                    val isLegacyRoom1 = existingProbe != null &&
+                        !existingProbe.isGroup &&
+                        existingProbe.messages.any { PurrsConstants.isLegacyTwoUserSender(it.sender) }
 
                     if (isLegacyRoom1) {
                         if (cleanName.equals("him", ignoreCase = true) ||
@@ -433,54 +511,98 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                if (_uiState.value.stayLoggedIn) {
-                    sessionStore.saveSession(
-                        secretCode = code,
-                        sender = resolvedSender,
-                        roomHash = hash,
-                        displayName = cleanName,
-                    )
-                } else {
-                    sessionStore.rememberRoom(
-                        SavedRoom(
-                            secretCode = code,
-                            roomHash = hash,
-                            sender = resolvedSender,
-                            displayName = cleanName,
-                            isLegacyRoom = existingSaved?.isLegacyRoom
-                                ?: PurrsConstants.isLegacyTwoUserSender(resolvedSender),
-                            isGroup = existingSaved?.isGroup ?: false,
-                            groupName = existingSaved?.groupName ?: "",
-                            lastUsedAt = System.currentTimeMillis(),
-                        )
-                    )
-                    sessionStore.clearSession()
-                }
-
-                val session = ActiveSession(
-                    secretCode = code,
-                    roomHash = hash,
+                // Open room via REST first before committing to ChatScreen
+                val snapshot = apiClient.openRoom(
+                    codeHash = hash,
                     encryptionKey = key,
                     activeSender = resolvedSender,
-                    displayName = cleanName,
+                    userId = deviceId,
+                    requireExisting = false,
+                    isGroup = false,
                 )
-                _uiState.update {
-                    it.copy(
-                        isUnlocking = false,
-                        secretCodeInput = "",
-                        displayNameInput = "",
-                        isJoiningAnotherRoom = false,
-                        savedRooms = sessionStore.loadSavedRooms(),
-                    )
+
+                // Wait for Socket.IO join_room ack before leaving GateScreen
+                isAwaitingCandidateJoin = true
+                val joinOutcome = try {
+                    connectAndAwaitRoomJoin(hash, resolvedSender, deviceId)
+                } catch (e: CancellationException) {
+                    runCatching { socketClient.disconnect() }
+                    isAwaitingCandidateJoin = false
+                    if (previousSession != null) {
+                        runCatching {
+                            socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                        }
+                    }
+                    throw e
                 }
-                enterRoom(session)
+
+                when (joinOutcome) {
+                    is SocketJoinOutcome.Failed -> {
+                        runCatching { socketClient.disconnect() }
+                        isAwaitingCandidateJoin = false
+                        if (previousSession != null) {
+                            runCatching {
+                                socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                            }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isUnlocking = false,
+                                gateShakeNonce = it.gateShakeNonce + 1,
+                                gateError = joinOutcome.message,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    is SocketJoinOutcome.Joined -> {
+                        if (_uiState.value.stayLoggedIn) {
+                            sessionStore.saveSession(
+                                secretCode = code,
+                                sender = resolvedSender,
+                                roomHash = hash,
+                                isGroup = snapshot.isGroup,
+                                groupName = snapshot.groupName,
+                                displayName = cleanName,
+                            )
+                        } else {
+                            sessionStore.rememberRoom(
+                                SavedRoom(
+                                    secretCode = code,
+                                    roomHash = hash,
+                                    sender = resolvedSender,
+                                    displayName = cleanName,
+                                    isLegacyRoom = if (snapshot.isGroup) false else (existingSaved?.isLegacyRoom
+                                        ?: PurrsConstants.isLegacyTwoUserSender(resolvedSender)),
+                                    isGroup = snapshot.isGroup,
+                                    groupName = snapshot.groupName,
+                                    lastUsedAt = System.currentTimeMillis(),
+                                )
+                            )
+                            sessionStore.clearSession()
+                        }
+
+                        val session = ActiveSession(
+                            secretCode = code,
+                            roomHash = hash,
+                            encryptionKey = key,
+                            activeSender = resolvedSender,
+                            displayName = cleanName,
+                        )
+                        commitHydratedRoom(session, snapshot, joinOutcome.event)
+                        isAwaitingCandidateJoin = false
+                    }
+                }
             } catch (e: CancellationException) {
+                isAwaitingCandidateJoin = false
                 throw e
             } catch (t: Throwable) {
+                isAwaitingCandidateJoin = false
                 _uiState.update {
                     it.copy(
                         isUnlocking = false,
-                        gateError = t.message ?: "Unable to derive encryption key.",
+                        gateShakeNonce = it.gateShakeNonce + 1,
+                        gateError = t.message ?: "Unable to open room.",
                     )
                 }
             }
@@ -567,19 +689,22 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val cleanCode = secretCode.trim()
         val cleanDisplayName = displayName.trim().take(32)
         if (cleanGroupName.isEmpty()) {
-            showErrorToast("Please enter a group name")
+            _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = "Please enter a group name.") }
             return
         }
         if (cleanCode.isEmpty()) {
-            showErrorToast("Please enter a group secret code")
+            _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = "Please enter a group secret code.") }
             return
         }
-        if (cleanDisplayName.isEmpty()) {
-            showErrorToast("Please enter your display name")
+        val nameError = validateDisplayName(cleanDisplayName)
+        if (nameError != null) {
+            _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = nameError) }
             return
         }
 
+        val previousSession = activeSession
         viewModelScope.launch {
+            _uiState.update { it.copy(isGroupActionLoading = true, groupActionError = null) }
             try {
                 val (hash, key) = withContext(Dispatchers.Default) {
                     val h = PurrsCrypto.sha256Hex(cleanCode)
@@ -592,29 +717,85 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     creatorId = deviceId,
                     creatorName = cleanDisplayName,
                 )
-                sessionStore.saveSession(
-                    secretCode = cleanCode,
-                    sender = cleanDisplayName,
-                    roomHash = hash,
-                    isGroup = true,
-                    groupName = cleanGroupName,
-                )
-                val session = ActiveSession(
-                    secretCode = cleanCode,
-                    roomHash = hash,
+                val snapshot = apiClient.openRoom(
+                    codeHash = hash,
                     encryptionKey = key,
                     activeSender = cleanDisplayName,
+                    userId = deviceId,
+                    requireExisting = true,
+                    isGroup = true,
                 )
-                enterRoom(session)
-                showToast("Created \"$cleanGroupName\"")
+
+                isAwaitingCandidateJoin = true
+                val joinOutcome = try {
+                    connectAndAwaitRoomJoin(hash, cleanDisplayName, deviceId)
+                } catch (e: CancellationException) {
+                    runCatching { socketClient.disconnect() }
+                    isAwaitingCandidateJoin = false
+                    if (previousSession != null) {
+                        runCatching {
+                            socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                        }
+                    }
+                    throw e
+                }
+
+                when (joinOutcome) {
+                    is SocketJoinOutcome.Failed -> {
+                        runCatching { socketClient.disconnect() }
+                        isAwaitingCandidateJoin = false
+                        if (previousSession != null) {
+                            runCatching {
+                                socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                            }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isGroupActionLoading = false,
+                                groupActionError = joinOutcome.message,
+                            )
+                        }
+                    }
+
+                    is SocketJoinOutcome.Joined -> {
+                        sessionStore.saveSession(
+                            secretCode = cleanCode,
+                            sender = cleanDisplayName,
+                            roomHash = hash,
+                            isGroup = true,
+                            groupName = cleanGroupName,
+                            displayName = cleanDisplayName,
+                        )
+                        val session = ActiveSession(
+                            secretCode = cleanCode,
+                            roomHash = hash,
+                            encryptionKey = key,
+                            activeSender = cleanDisplayName,
+                            displayName = cleanDisplayName,
+                        )
+                        commitHydratedRoom(session, snapshot, joinOutcome.event)
+                        isAwaitingCandidateJoin = false
+                        _uiState.update {
+                            it.copy(
+                                isGroupActionLoading = false,
+                                groupActionError = null,
+                                groupActionSuccessNonce = it.groupActionSuccessNonce + 1,
+                            )
+                        }
+                        showToast("Created \"$cleanGroupName\"")
+                    }
+                }
             } catch (e: CancellationException) {
+                isAwaitingCandidateJoin = false
                 throw e
             } catch (conflict: RoomCodeConflictException) {
-                showErrorToast(
-                    conflict.message ?: "That secret code is already in use. Please choose another."
-                )
+                isAwaitingCandidateJoin = false
+                val msg = conflict.message ?: "That secret code is already in use. Please choose another."
+                _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = msg) }
             } catch (t: Throwable) {
-                showErrorToast(t.message ?: "Unable to create group")
+                isAwaitingCandidateJoin = false
+                val msg = t.message ?: "Unable to create group."
+                _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = msg) }
             }
         }
     }
@@ -626,15 +807,18 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         val cleanCode = secretCode.trim()
         val cleanDisplayName = displayName.trim().take(32)
         if (cleanCode.isEmpty()) {
-            showErrorToast("Please enter the group secret code")
+            _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = "Please enter the group secret code.") }
             return
         }
-        if (cleanDisplayName.isEmpty()) {
-            showErrorToast("Please enter your display name")
+        val nameError = validateDisplayName(cleanDisplayName)
+        if (nameError != null) {
+            _uiState.update { it.copy(isGroupActionLoading = false, groupActionError = nameError) }
             return
         }
 
+        val previousSession = activeSession
         viewModelScope.launch {
+            _uiState.update { it.copy(isGroupActionLoading = true, groupActionError = null) }
             try {
                 val (hash, key) = withContext(Dispatchers.Default) {
                     val h = PurrsCrypto.sha256Hex(cleanCode)
@@ -648,27 +832,105 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     activeSender = cleanDisplayName,
                     userId = deviceId,
                     requireExisting = true,
+                    isGroup = true,
                 )
-                sessionStore.saveSession(
-                    secretCode = cleanCode,
-                    sender = cleanDisplayName,
-                    roomHash = hash,
-                    isGroup = snapshot.isGroup,
-                    groupName = snapshot.groupName,
-                )
-                val session = ActiveSession(
-                    secretCode = cleanCode,
-                    roomHash = hash,
-                    encryptionKey = key,
-                    activeSender = cleanDisplayName,
-                )
-                enterRoom(session)
-                val label = snapshot.groupName.ifEmpty { "group" }
-                showToast("Joined \"$label\"")
+                if (!snapshot.isGroup) {
+                    _uiState.update {
+                        it.copy(
+                            isGroupActionLoading = false,
+                            groupActionError = "That code belongs to a 1-on-1 room, not a group.",
+                        )
+                    }
+                    return@launch
+                }
+
+                isAwaitingCandidateJoin = true
+                val joinOutcome = try {
+                    connectAndAwaitRoomJoin(hash, cleanDisplayName, deviceId)
+                } catch (e: CancellationException) {
+                    runCatching { socketClient.disconnect() }
+                    isAwaitingCandidateJoin = false
+                    if (previousSession != null) {
+                        runCatching {
+                            socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                        }
+                    }
+                    throw e
+                }
+
+                when (joinOutcome) {
+                    is SocketJoinOutcome.Failed -> {
+                        runCatching { socketClient.disconnect() }
+                        isAwaitingCandidateJoin = false
+                        if (previousSession != null) {
+                            runCatching {
+                                socketClient.connect(previousSession.roomHash, previousSession.activeSender, deviceId)
+                            }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isGroupActionLoading = false,
+                                groupActionError = joinOutcome.message,
+                            )
+                        }
+                    }
+
+                    is SocketJoinOutcome.Joined -> {
+                        sessionStore.saveSession(
+                            secretCode = cleanCode,
+                            sender = cleanDisplayName,
+                            roomHash = hash,
+                            isGroup = true,
+                            groupName = snapshot.groupName,
+                            displayName = cleanDisplayName,
+                        )
+                        val session = ActiveSession(
+                            secretCode = cleanCode,
+                            roomHash = hash,
+                            encryptionKey = key,
+                            activeSender = cleanDisplayName,
+                            displayName = cleanDisplayName,
+                        )
+                        commitHydratedRoom(session, snapshot, joinOutcome.event)
+                        isAwaitingCandidateJoin = false
+                        _uiState.update {
+                            it.copy(
+                                isGroupActionLoading = false,
+                                groupActionError = null,
+                                groupActionSuccessNonce = it.groupActionSuccessNonce + 1,
+                            )
+                        }
+                        val label = snapshot.groupName.ifEmpty { "group" }
+                        showToast("Joined \"$label\"")
+                    }
+                }
             } catch (e: CancellationException) {
+                isAwaitingCandidateJoin = false
                 throw e
+            } catch (notFound: RoomNotFoundException) {
+                isAwaitingCandidateJoin = false
+                _uiState.update {
+                    it.copy(
+                        isGroupActionLoading = false,
+                        groupActionError = notFound.message ?: "Group not found. Check the secret code.",
+                    )
+                }
+            } catch (banned: RoomBannedException) {
+                isAwaitingCandidateJoin = false
+                _uiState.update {
+                    it.copy(
+                        isGroupActionLoading = false,
+                        groupActionError = banned.message ?: "You have been removed from this group.",
+                    )
+                }
             } catch (t: Throwable) {
-                showErrorToast(t.message ?: "Unable to join group")
+                isAwaitingCandidateJoin = false
+                _uiState.update {
+                    it.copy(
+                        isGroupActionLoading = false,
+                        groupActionError = t.message ?: "Unable to join group.",
+                    )
+                }
             }
         }
     }
@@ -877,6 +1139,136 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Room Lifecycle & Sync ----------
 
+    private suspend fun commitHydratedRoom(
+        session: ActiveSession,
+        snapshot: RoomSnapshot,
+        joinedEvent: PurrsSocketEvent.JoinedRoom,
+    ) {
+        runCatching { syncJob?.cancel() }
+        runCatching { pendingConnectErrorJob?.cancel() }
+        pendingTextQueue.clear()
+        isFlushingTextQueue = false
+        runCatching { voicePlayer.stop() }
+        runCatching { voiceRecorder.cancel() }
+        evictingRoomHash = null
+        activeSession = session
+        hasCompletedInitialJoin = true
+        runCatching { clearUnreadNotifications() }
+        clearRoomUnread(session.roomHash)
+        runCatching { mediaRepository.setSession(session) }
+
+        val (sortedMessages, refreshedRooms) = withContext(Dispatchers.IO) {
+            val enriched = attachLocalSavedPaths(snapshot.messages.sortedBy { m -> m.ts })
+            try {
+                val latestMsgTs = enriched.maxOfOrNull { it.ts } ?: 0L
+                if (latestMsgTs > 0L) {
+                    sessionStore.setRoomLastReadTs(session.roomHash, latestMsgTs)
+                }
+                if (!snapshot.isGroup) {
+                    val mergedOnline = joinedEvent.onlineMembers.ifEmpty { snapshot.onlineMembers }
+                    val realPartner = (
+                        enriched.asReversed().map { it.sender } + mergedOnline
+                        ).firstOrNull { it.isNotBlank() && !it.equals(session.activeSender, ignoreCase = true) }
+                    if (realPartner != null) {
+                        val partnerLabel = PurrsConstants.displayName(realPartner, snapshot.nicknames)
+                        sessionStore.updateRoomPartnerLabel(session.roomHash, partnerLabel)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Non-fatal room metadata update
+            }
+            val rooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
+            enriched to rooms
+        }
+        val linkedPins = linkPinnedItems(snapshot.pinnedItems, sortedMessages)
+        val other = PurrsConstants.otherSender(session.activeSender)
+        val resolvedOnlineMembers = joinedEvent.onlineMembers.ifEmpty { snapshot.onlineMembers }
+        val resolvedLastSeen = snapshot.memberLastSeen + joinedEvent.lastSeen
+        val otherOnlineNow = if (other.isNotEmpty()) {
+            joinedEvent.online[other] ?: snapshot.otherOnline
+        } else {
+            resolvedOnlineMembers.any { it != session.activeSender }
+        }
+        val otherPresenceLastSeenNow = if (other.isNotEmpty()) {
+            joinedEvent.lastSeen[other] ?: snapshot.otherPresenceLastSeen
+        } else {
+            resolvedLastSeen.filterKeys { it != session.activeSender }.values.maxOrNull()
+                ?: snapshot.otherPresenceLastSeen
+        }
+
+        _uiState.update {
+            it.copy(
+                isAuthenticated = true,
+                isJoiningAnotherRoom = false,
+                isUnlocking = false,
+                secretCodeInput = "",
+                displayNameInput = "",
+                gateError = null,
+                activeSender = session.activeSender,
+                activeDisplayName = session.displayName,
+                activeRoomHash = session.roomHash,
+                activeSecretCode = session.secretCode,
+                serverRoomId = joinedEvent.roomId.ifEmpty { snapshot.roomId },
+                roomHashPrefix = session.roomHash.take(16),
+                codeLength = session.secretCode.length,
+                savedRooms = refreshedRooms,
+                unreadRoomCounts = it.unreadRoomCounts - session.roomHash,
+                isCurrentRoomGroup = joinedEvent.isGroup || snapshot.isGroup,
+                currentGroupName = joinedEvent.groupName.ifEmpty { snapshot.groupName },
+                currentGroupCreatorId = joinedEvent.creatorId.ifEmpty { snapshot.creatorId },
+                currentGroupAdminId = joinedEvent.adminId.ifEmpty {
+                    snapshot.adminId.ifEmpty { snapshot.creatorId }
+                },
+                currentGroupIsAdmin = joinedEvent.isAdmin ?: snapshot.isAdmin,
+                currentGroupMembers = joinedEvent.members.ifEmpty { snapshot.groupMembers },
+                isLoadingRoom = false,
+                roomError = null,
+                isConnected = true,
+                connectionStatus = "Connected",
+                connectionNotice = null,
+                lastSyncSummary = "HTTP 200 · ${snapshot.messages.size} msgs",
+                lastSyncError = if (snapshot.decryptErrorCount > 0) {
+                    "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
+                } else {
+                    null
+                },
+                otherReadTs = snapshot.otherLastSeen,
+                otherOnline = otherOnlineNow,
+                otherPresenceLastSeen = otherPresenceLastSeenNow,
+                otherIsTyping = false,
+                typingMembers = emptySet(),
+                onlineMembers = resolvedOnlineMembers,
+                memberLastSeen = resolvedLastSeen,
+                messages = sortedMessages,
+                savedStickers = snapshot.stickers,
+                myMood = snapshot.myMood,
+                otherMood = snapshot.otherMood,
+                allMoods = snapshot.allMoods,
+                nicknames = snapshot.nicknames,
+                pinnedItems = linkedPins,
+                draftText = "",
+                replyTarget = null,
+                editTarget = null,
+                pendingImageUri = null,
+                stickerStudioUri = null,
+                gifStudioUri = null,
+                isRecordingVoice = false,
+                recordingElapsedSec = 0,
+                lightboxItems = emptyList(),
+                lightboxInitialIndex = 0,
+            )
+        }
+        if (snapshot.decryptErrorCount > 0) {
+            showErrorToast(
+                "Decrypt failed (${snapshot.decryptErrorCount}): ${snapshot.lastDecryptError ?: "Key mismatch"}"
+            )
+        } else {
+            clearErrorBanner()
+        }
+        markRoomAsSeen()
+        startOtherRoomsUnreadPolling()
+    }
+
     private fun enterRoom(session: ActiveSession) {
         runCatching { syncJob?.cancel() }
         runCatching { pendingConnectErrorJob?.cancel() }
@@ -1036,10 +1428,29 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             } catch (t: Throwable) {
                 if (activeSession?.roomHash != session.roomHash) return@launch
                 val err = t.message ?: "Unable to connect to Purrs."
-                if (err.contains("removed from this group", ignoreCase = true) ||
+                if (t is RoomBannedException ||
+                    t is RoomNotFoundException ||
+                    err.contains("removed from this group", ignoreCase = true) ||
                     err.contains("has been deleted", ignoreCase = true)
                 ) {
                     handleEvictedFromActiveGroup(session.roomHash, err)
+                    return@launch
+                }
+                if (!hasCompletedInitialJoin && _uiState.value.messages.isEmpty()) {
+                    // Roll back to GateScreen with clear error instead of trapping user in an unjoined ChatScreen
+                    runCatching { socketClient.disconnect() }
+                    activeSession = null
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticated = false,
+                            isLoadingRoom = false,
+                            isUnlocking = false,
+                            gateError = err,
+                            connectionStatus = "Disconnected",
+                            lastSyncSummary = "Open failed",
+                            lastSyncError = err,
+                        )
+                    }
                     return@launch
                 }
                 _uiState.update {
@@ -1226,6 +1637,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             sessionStore.removeSavedRoom(prevRoomHash)
         }
         sessionStore.clearSession()
+        isAwaitingCandidateJoin = false
         evictingRoomHash = null
         activeSession = null
         hasCompletedInitialJoin = false
@@ -1267,6 +1679,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { socketClient.disconnect() }
         runCatching { clearUnreadNotifications() }
 
+        isAwaitingCandidateJoin = false
         evictingRoomHash = null
         activeSession = null
         hasCompletedInitialJoin = false
@@ -1347,6 +1760,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeSocketEvents() {
         viewModelScope.launch {
             socketClient.events.collect { event ->
+                if (isAwaitingCandidateJoin) return@collect
                 val session = activeSession ?: return@collect
                 val other = PurrsConstants.otherSender(session.activeSender)
 
@@ -5049,5 +5463,6 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val OTHER_ROOMS_UNREAD_POLL_MS = 25_000L
+        private val VALID_DISPLAY_NAME_REGEX = Regex("^[\\p{L}\\p{N}_ .-]{1,32}$")
     }
 }
