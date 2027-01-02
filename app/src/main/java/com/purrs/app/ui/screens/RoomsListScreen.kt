@@ -68,12 +68,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.purrs.app.data.AppearanceActions
+import com.purrs.app.data.BlockedEntry
 import com.purrs.app.data.MyRoomSummary
 import com.purrs.app.data.SavedRoom
 import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.ui.components.AppSettingsDialog
 import com.purrs.app.ui.components.CreateGroupDialog
 import com.purrs.app.ui.components.JoinGroupDialog
+import com.purrs.app.ui.components.ReportReasonDialog
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.PurrsUiState
 
@@ -86,6 +88,9 @@ fun RoomsListScreen(
     onUnlockSyncedRoom: (MyRoomSummary, String) -> Unit,
     onClearUnlockRoomError: () -> Unit,
     onLeaveSyncedRoom: (MyRoomSummary) -> Unit,
+    onReportSyncedRoom: (MyRoomSummary, String, String) -> Unit,
+    onBlockSyncedRoom: (MyRoomSummary, String) -> Unit,
+    onUnblockUser: (BlockedEntry) -> Unit,
     onOpenByCode: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
     onJoinGroup: (secretCode: String, displayName: String) -> Unit,
@@ -105,6 +110,8 @@ fun RoomsListScreen(
     var showAppSettingsDialog by remember { mutableStateOf(false) }
     var roomToUnlock by remember { mutableStateOf<MyRoomSummary?>(null) }
     var roomToLeave by remember { mutableStateOf<MyRoomSummary?>(null) }
+    var roomToReport by remember { mutableStateOf<Pair<MyRoomSummary, String>?>(null) }
+    var roomToBlock by remember { mutableStateOf<Pair<MyRoomSummary, String>?>(null) }
 
     LaunchedEffect(Unit) {
         onRefreshRooms()
@@ -114,6 +121,14 @@ fun RoomsListScreen(
         state.savedRooms
             .filter { it.roomHash.isNotBlank() && it.secretCode.isNotBlank() }
             .associateBy { it.roomHash.lowercase() }
+    }
+    val blockedIds = remember(state.blockedUsers) {
+        state.blockedUsers.map { it.id.lowercase() }.toSet()
+    }
+    val visibleRooms = remember(state.myRooms, blockedIds) {
+        state.myRooms.filterNot { room ->
+            room.codeHash.lowercase() in blockedIds || room.roomCode.lowercase() in blockedIds
+        }
     }
 
     Column(
@@ -231,9 +246,9 @@ fun RoomsListScreen(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
-            if (state.myRooms.isNotEmpty()) {
+            if (visibleRooms.isNotEmpty()) {
                 Text(
-                    text = "${state.myRooms.size}",
+                    text = "${visibleRooms.size}",
                     color = colors.textMuted,
                     fontSize = 12.sp,
                 )
@@ -282,7 +297,7 @@ fun RoomsListScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            if (state.isLoadingMyRooms && state.myRooms.isEmpty()) {
+            if (state.isLoadingMyRooms && visibleRooms.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -293,7 +308,7 @@ fun RoomsListScreen(
                         modifier = Modifier.size(26.dp),
                     )
                 }
-            } else if (state.myRooms.isEmpty()) {
+            } else if (visibleRooms.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -331,13 +346,19 @@ fun RoomsListScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(
-                        items = state.myRooms,
+                        items = visibleRooms,
                         key = { it.codeHash.ifBlank { it.roomId.ifBlank { it.roomCode } } },
                     ) { room ->
                         val hashKey = room.codeHash.lowercase()
                         val codeKey = room.roomCode.lowercase()
                         val savedMatch = savedByHash[hashKey] ?: savedByHash[codeKey]
                         val unread = savedMatch?.roomHash?.let { state.unreadRoomCounts[it] } ?: 0
+                        val roomTitle = if (room.isGroup) {
+                            room.groupName.ifBlank { savedMatch?.groupName.orEmpty().ifBlank { "Group" } }
+                        } else {
+                            savedMatch?.partnerLabel?.ifBlank { null }
+                                ?: "1-on-1 Room #${room.codeHash.take(6)}"
+                        }
                         SyncedRoomCard(
                             room = room,
                             savedMatch = savedMatch,
@@ -350,6 +371,12 @@ fun RoomsListScreen(
                                     onClearUnlockRoomError()
                                     roomToUnlock = room
                                 }
+                            },
+                            onRequestReport = {
+                                roomToReport = room to roomTitle
+                            },
+                            onRequestBlock = {
+                                roomToBlock = room to roomTitle
                             },
                             onRequestLeave = {
                                 roomToLeave = room
@@ -424,12 +451,39 @@ fun RoomsListScreen(
         )
     }
 
+    val pendingReport = roomToReport
+    if (pendingReport != null) {
+        ReportReasonDialog(
+            targetLabel = pendingReport.second,
+            isGroup = pendingReport.first.isGroup,
+            onDismiss = { roomToReport = null },
+            onSubmit = { reason ->
+                roomToReport = null
+                onReportSyncedRoom(pendingReport.first, pendingReport.second, reason)
+            },
+        )
+    }
+
+    val pendingBlock = roomToBlock
+    if (pendingBlock != null) {
+        BlockUserConfirmDialog(
+            label = pendingBlock.second,
+            onDismiss = { roomToBlock = null },
+            onConfirm = {
+                roomToBlock = null
+                onBlockSyncedRoom(pendingBlock.first, pendingBlock.second)
+            },
+        )
+    }
+
     if (showAppSettingsDialog) {
         AppSettingsDialog(
             feedHandle = handle,
             preferences = state.preferences,
             storageActions = storageActions,
             appearanceActions = appearanceActions,
+            blockedUsers = state.blockedUsers,
+            onUnblockUser = onUnblockUser,
             updateState = state.updateState,
             onCheckForUpdates = {
                 showAppSettingsDialog = false
@@ -484,6 +538,8 @@ private fun SyncedRoomCard(
     unreadCount: Int,
     isComfort: Boolean,
     onClick: () -> Unit,
+    onRequestReport: () -> Unit,
+    onRequestBlock: () -> Unit,
     onRequestLeave: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
@@ -630,6 +686,36 @@ private fun SyncedRoomCard(
                 shadowElevation = 0.dp,
                 border = BorderStroke(1.dp, colors.borderStrong),
             ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Report",
+                            color = colors.text,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onRequestReport()
+                    },
+                )
+                if (!room.isGroup) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Block",
+                                color = colors.error,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestBlock()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -810,6 +896,75 @@ private fun UnlockSyncedRoomDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BlockUserConfirmDialog(
+    label: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Block $label?",
+                color = colors.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "This removes the chat from your list and blocks it on this device. You can unblock anytime in App Settings.",
+                color = colors.textMuted,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.textMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Button(
+                    onClick = onConfirm,
+                    shape = RoundedCornerShape(10.dp),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.error,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        text = "Block",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

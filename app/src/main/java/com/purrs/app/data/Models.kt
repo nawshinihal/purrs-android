@@ -137,6 +137,14 @@ data class RoomSwitcherActions(
     val onAddGroupMember: (memberName: String, memberId: String) -> Unit = { _, _ -> },
     val onCheckRoomCodeAvailable: suspend (secretCode: String) -> Boolean? = { null },
     val onBackToRoomsList: () -> Unit = {},
+    val onReportRoom: (targetLabel: String, reason: String) -> Unit = { _, _ -> },
+)
+
+data class BlockedEntry(
+    val id: String,
+    val label: String,
+    val roomCode: String = "",
+    val blockedAt: Long = System.currentTimeMillis(),
 )
 
 data class GroupMember(

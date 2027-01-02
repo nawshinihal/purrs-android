@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -35,13 +36,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.purrs.app.BuildConfig
 import com.purrs.app.data.AppearanceActions
+import com.purrs.app.data.BlockedEntry
 import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.ui.theme.PurrsThemeTokens
@@ -54,6 +58,8 @@ fun AppSettingsDialog(
     preferences: UserPreferences,
     storageActions: StorageMediaActions,
     appearanceActions: AppearanceActions,
+    blockedUsers: List<BlockedEntry>,
+    onUnblockUser: (BlockedEntry) -> Unit,
     updateState: UpdateState,
     onCheckForUpdates: () -> Unit,
     onSignOut: () -> Unit,
@@ -168,7 +174,43 @@ fun AppSettingsDialog(
                 )
                 HairlineDivider()
 
-                // 4. App Update & Version
+                // 4. Blocked Users
+                DrawerSectionLabel("Blocked Users")
+                if (blockedUsers.isEmpty()) {
+                    Text(
+                        text = "No blocked users.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                } else {
+                    blockedUsers.forEach { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = entry.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FlatChipButton(
+                                label = "Unblock",
+                                primary = false,
+                                onClick = { onUnblockUser(entry) },
+                            )
+                        }
+                    }
+                }
+                HairlineDivider()
+
+                // 5. App Update & Version
                 DrawerSectionLabel("About & Updates")
                 Row(
                     modifier = Modifier
@@ -281,6 +323,145 @@ fun AppSettingsDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private val REPORT_REASONS = listOf(
+    "Spam or scam",
+    "Harassment or abuse",
+    "Inappropriate content",
+    "Other",
+)
+
+@Composable
+internal fun ReportReasonDialog(
+    targetLabel: String,
+    isGroup: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    var selectedReason by remember { mutableStateOf(REPORT_REASONS.first()) }
+    var extraNote by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (isGroup) "Report group" else "Report $targetLabel",
+                color = colors.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Select a reason for reporting:",
+                color = colors.textMuted,
+                fontSize = 13.sp,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                REPORT_REASONS.forEach { reason ->
+                    val selected = selectedReason == reason
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) colors.surfaceSubtle else colors.surface)
+                            .border(
+                                BorderStroke(1.dp, if (selected) colors.accent else colors.border),
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { selectedReason = reason }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = reason,
+                            color = colors.text,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceSubtle)
+                    .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                BasicTextField(
+                    value = extraNote,
+                    onValueChange = { extraNote = it.take(180) },
+                    singleLine = false,
+                    maxLines = 3,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.text, fontSize = 13.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (extraNote.isEmpty()) {
+                            Text(
+                                text = "Optional details…",
+                                color = colors.textMuted,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        inner()
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.textMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Button(
+                    onClick = {
+                        val note = extraNote.trim()
+                        val fullReason = if (note.isNotEmpty()) "$selectedReason: $note" else selectedReason
+                        onSubmit(fullReason)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.error,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        text = "Submit Report",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

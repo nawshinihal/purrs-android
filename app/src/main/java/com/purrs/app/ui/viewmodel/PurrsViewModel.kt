@@ -23,6 +23,7 @@ import com.purrs.app.BuildConfig
 import com.purrs.app.PurrsApplication
 import com.purrs.app.crypto.PurrsCrypto
 import com.purrs.app.data.ActiveSession
+import com.purrs.app.data.BlockedEntry
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.CloudStorageUsage
 import com.purrs.app.data.ExperienceMode
@@ -113,6 +114,7 @@ data class PurrsUiState(
     val isUnlockingMyRoom: Boolean = false,
     val unlockMyRoomError: String? = null,
     val unlockMyRoomSuccessNonce: Int = 0,
+    val blockedUsers: List<BlockedEntry> = emptyList(),
     // Gate state
     val secretCodeInput: String = "",
     val displayNameInput: String = "",
@@ -252,6 +254,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val initialPrefs = try { sessionStore.loadPreferences() } catch (_: Throwable) { UserPreferences() }
     private val initialSavedRooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
     private val initialUnreadCounts = try { sessionStore.loadRoomUnreadCounts() } catch (_: Throwable) { emptyMap() }
+    private val initialBlockedUsers = try { sessionStore.loadBlockedUsers() } catch (_: Throwable) { emptyList() }
     private val initialFeedToken = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
     private val initialFeedUser = try { sessionStore.loadFeedUser() } catch (_: Throwable) { null }
     private val initialFeedSignedIn = !initialFeedToken.isNullOrBlank() && initialFeedUser != null
@@ -276,6 +279,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             preferences = initialPrefs,
             savedRooms = initialSavedRooms,
             unreadRoomCounts = initialUnreadCounts,
+            blockedUsers = initialBlockedUsers,
         )
     )
     val uiState: StateFlow<PurrsUiState> = _uiState.asStateFlow()
@@ -582,6 +586,63 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(unlockMyRoomError = null) }
     }
 
+    fun reportSyncedRoom(room: MyRoomSummary, label: String, reason: String) {
+        val cleanReason = reason.trim().ifEmpty { "Reported by user" }
+        val targetId = room.codeHash.ifBlank { room.roomCode.ifBlank { room.roomId } }
+        val targetType = if (room.isGroup) "group" else "room"
+        runCatching {
+            sessionStore.recordLocalReport(
+                targetId = targetId,
+                targetLabel = label,
+                targetType = targetType,
+                reason = cleanReason,
+            )
+        }
+        showToast("Report submitted. Thank you.")
+    }
+
+    fun reportCurrentRoom(targetLabel: String, reason: String) {
+        val state = _uiState.value
+        val cleanReason = reason.trim().ifEmpty { "Reported by user" }
+        val targetId = activeSession?.roomHash ?: state.activeRoomHash
+        val targetType = if (state.isCurrentRoomGroup) "group" else "room"
+        runCatching {
+            sessionStore.recordLocalReport(
+                targetId = targetId,
+                targetLabel = targetLabel,
+                targetType = targetType,
+                reason = cleanReason,
+            )
+        }
+        showToast("Report submitted. Thank you.")
+    }
+
+    fun blockSyncedRoom(room: MyRoomSummary, label: String) {
+        val targetId = room.codeHash.ifBlank { room.roomCode.ifBlank { room.roomId } }.trim()
+        if (targetId.isEmpty()) return
+        val cleanLabel = label.trim().ifEmpty { "Room #${targetId.take(6)}" }
+        val updated = runCatching {
+            sessionStore.addBlockedUser(
+                BlockedEntry(
+                    id = targetId,
+                    label = cleanLabel,
+                    roomCode = room.roomCode.ifBlank { room.codeHash },
+                )
+            )
+        }.getOrDefault(_uiState.value.blockedUsers)
+        _uiState.update { it.copy(blockedUsers = updated) }
+        leaveMyRoom(room)
+        showToast("Blocked $cleanLabel")
+    }
+
+    fun unblockUser(entry: BlockedEntry) {
+        val updated = runCatching {
+            sessionStore.removeBlockedUser(entry.id)
+        }.getOrDefault(_uiState.value.blockedUsers.filterNot { it.id == entry.id })
+        _uiState.update { it.copy(blockedUsers = updated) }
+        showToast("Unblocked ${entry.label}")
+    }
+
     fun leaveMyRoom(room: MyRoomSummary) {
         val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
         if (token.isNullOrBlank()) {
@@ -833,6 +894,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 preferences = it.preferences,
                 savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
                 unreadRoomCounts = runCatching { sessionStore.loadRoomUnreadCounts() }.getOrDefault(emptyMap()),
+                blockedUsers = runCatching { sessionStore.loadBlockedUsers() }.getOrDefault(emptyList()),
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )
@@ -2203,6 +2265,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 preferences = it.preferences,
                 savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
                 unreadRoomCounts = runCatching { sessionStore.loadRoomUnreadCounts() }.getOrDefault(emptyMap()),
+                blockedUsers = runCatching { sessionStore.loadBlockedUsers() }.getOrDefault(emptyList()),
                 updateState = it.updateState,
                 showUpdateDialog = it.showUpdateDialog,
             )

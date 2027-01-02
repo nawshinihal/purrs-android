@@ -194,6 +194,7 @@ fun SettingsDrawer(
     var confirmRemoveMember by remember { mutableStateOf<GroupMember?>(null) }
     var confirmDeleteGroup by remember { mutableStateOf(false) }
     var confirmExitGroup by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
     var revealGroupCode by remember { mutableStateOf(false) }
 
     LaunchedEffect(visible) {
@@ -441,6 +442,11 @@ fun SettingsDrawer(
 
                                 // 5. Room Security
                                 DrawerSectionLabel("Room Security")
+                                DrawerTextActionRow(
+                                    label = if (isCurrentRoomGroup) "Report Group" else "Report Room",
+                                    tint = colors.text,
+                                    onClick = { showReportDialog = true },
+                                )
                                 DrawerSecuritySection(
                                     preferences = preferences,
                                     onLogout = {
@@ -665,6 +671,23 @@ fun SettingsDrawer(
                 TextButton(onClick = { confirmDeleteGroup = false }) {
                     Text("Cancel", color = colors.textMuted)
                 }
+            },
+        )
+    }
+
+    if (showReportDialog) {
+        val reportTargetLabel = if (isCurrentRoomGroup && currentGroupName.isNotBlank()) {
+            currentGroupName
+        } else {
+            "Room #${activeRoomHash.take(6)}"
+        }
+        ReportReasonDialog(
+            targetLabel = reportTargetLabel,
+            isGroup = isCurrentRoomGroup,
+            onDismiss = { showReportDialog = false },
+            onSubmit = { reason ->
+                showReportDialog = false
+                roomActions.onReportRoom(reportTargetLabel, reason)
             },
         )
     }

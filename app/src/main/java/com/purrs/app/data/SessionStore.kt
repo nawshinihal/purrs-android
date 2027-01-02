@@ -606,6 +606,95 @@ class SessionStore(context: Context) {
         }
     }
 
+    fun loadBlockedUsers(): List<BlockedEntry> = try {
+        val raw = prefs.getString(KEY_BLOCKED_USERS, null)?.trim()
+        if (raw.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            val arr = JSONArray(raw)
+            val out = ArrayList<BlockedEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                val label = obj.optString("label", "").trim()
+                if (id.isEmpty() || label.isEmpty()) continue
+                out.add(
+                    BlockedEntry(
+                        id = id,
+                        label = label,
+                        roomCode = obj.optString("roomCode", "").trim(),
+                        blockedAt = obj.optLong("blockedAt", 0L),
+                    )
+                )
+            }
+            out.sortedByDescending { it.blockedAt }
+        }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    private fun saveBlockedUsers(list: List<BlockedEntry>) {
+        try {
+            val arr = JSONArray()
+            list.take(MAX_BLOCKED_USERS).forEach { entry ->
+                arr.put(
+                    JSONObject()
+                        .put("id", entry.id)
+                        .put("label", entry.label)
+                        .put("roomCode", entry.roomCode)
+                        .put("blockedAt", entry.blockedAt)
+                )
+            }
+            prefs.edit().putString(KEY_BLOCKED_USERS, arr.toString()).apply()
+        } catch (_: Throwable) {
+            // Safe guard
+        }
+    }
+
+    fun addBlockedUser(entry: BlockedEntry): List<BlockedEntry> {
+        val cleanId = entry.id.trim()
+        if (cleanId.isEmpty()) return loadBlockedUsers()
+        val current = loadBlockedUsers().filterNot { it.id.equals(cleanId, ignoreCase = true) }
+        val updated = listOf(entry.copy(id = cleanId)) + current
+        saveBlockedUsers(updated)
+        return updated
+    }
+
+    fun removeBlockedUser(id: String): List<BlockedEntry> {
+        val cleanId = id.trim()
+        val updated = loadBlockedUsers().filterNot { it.id.equals(cleanId, ignoreCase = true) }
+        saveBlockedUsers(updated)
+        return updated
+    }
+
+    fun recordLocalReport(
+        targetId: String,
+        targetLabel: String,
+        targetType: String,
+        reason: String,
+    ) {
+        try {
+            val raw = prefs.getString(KEY_SUBMITTED_REPORTS, null)?.trim()
+            val arr = if (!raw.isNullOrEmpty()) runCatching { JSONArray(raw) }.getOrDefault(JSONArray()) else JSONArray()
+            val next = JSONArray()
+            next.put(
+                JSONObject()
+                    .put("targetId", targetId.trim())
+                    .put("targetLabel", targetLabel.trim().take(80))
+                    .put("targetType", targetType.trim())
+                    .put("reason", reason.trim().take(240))
+                    .put("createdAt", System.currentTimeMillis())
+            )
+            val keep = minOf(arr.length(), MAX_LOCAL_REPORTS - 1)
+            for (i in 0 until keep) {
+                arr.optJSONObject(i)?.let { next.put(it) }
+            }
+            prefs.edit().putString(KEY_SUBMITTED_REPORTS, next.toString()).apply()
+        } catch (_: Throwable) {
+            // Safe guard
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "purrs_native_prefs"
         private const val KEY_CODE = "saved_secret_code"
@@ -626,8 +715,12 @@ class SessionStore(context: Context) {
         private const val KEY_ROOM_UNREAD_COUNTS = "room_unread_counts_v1"
         private const val KEY_FEED_TOKEN = "feed_auth_token_v1"
         private const val KEY_FEED_USER = "feed_auth_user_v1"
+        private const val KEY_BLOCKED_USERS = "blocked_users_v1"
+        private const val KEY_SUBMITTED_REPORTS = "submitted_reports_v1"
         private const val MAX_SAVED_ROOMS = 20
         private const val MAX_SAVED_MEDIA_ENTRIES = 600
         private const val MAX_PERSISTED_UNREAD_COUNT = 999
+        private const val MAX_BLOCKED_USERS = 200
+        private const val MAX_LOCAL_REPORTS = 100
     }
 }
