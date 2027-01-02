@@ -45,7 +45,8 @@ Branch: `main` (clean working tree, synced with `origin/main`)
    - Rejects 1-on-1 room codes entered in **Join Group** with a clear inline error (`"That code belongs to a 1-on-1 room, not a group."`), handles `404` (`RoomNotFoundException`) and `403` (`RoomBannedException`) cleanly, and restores the previous socket on failure.
 
 3. **Join 1-on-1 Room (`GateScreen` + `submitGate` + `enterRoom`)**
-   - `submitGate()` probes with `requireExisting = true, isGroup = false` (no phantom room created on probe), runs `openRoom`, and waits for Socket.IO `join_room` ack via `connectAndAwaitRoomJoin(...)` before committing to `ChatScreen` (`commitHydratedRoom`).
+   - `submitGate()` probes with `requireExisting = true, isGroup = false`; on `404` (`RoomNotFoundException`), it stops immediately on `GateScreen` with `"Room not found. Check the code."` instead of falling through to create a phantom room.
+   - Both the second `openRoom(...)` call in `submitGate()` and Socket.IO `join_room` payload in `PurrsSocketClient.kt` now send `requireExisting = true`.
    - Any `openRoom` or `join_room` failure/timeout keeps the user on `GateScreen` with `gateError` and restores any previous room socket cleanly; `GateScreen` disables `"Back to chat"` while unlocking.
    - `enterRoom()` also rolls back to `GateScreen` with `gateError` if initial `openRoom` fails on an unhydrated room.
 

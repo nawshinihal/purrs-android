@@ -475,7 +475,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     // Probe existing room strictly with requireExisting = true so checking a code
                     // NEVER creates a phantom 1-on-1 room that would later cause 409 on Create Group.
-                    val existingProbe: RoomSnapshot? = try {
+                    val existingProbe: RoomSnapshot = try {
                         apiClient.openRoom(
                             codeHash = hash,
                             encryptionKey = key,
@@ -489,13 +489,17 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     } catch (banned: RoomBannedException) {
                         throw banned
                     } catch (_: RoomNotFoundException) {
-                        null
-                    } catch (_: Throwable) {
-                        null
+                        _uiState.update {
+                            it.copy(
+                                isUnlocking = false,
+                                gateShakeNonce = it.gateShakeNonce + 1,
+                                gateError = "Room not found. Check the code.",
+                            )
+                        }
+                        return@launch
                     }
 
-                    val isLegacyRoom1 = existingProbe != null &&
-                        !existingProbe.isGroup &&
+                    val isLegacyRoom1 = !existingProbe.isGroup &&
                         existingProbe.messages.any { PurrsConstants.isLegacyTwoUserSender(it.sender) }
 
                     if (isLegacyRoom1) {
@@ -511,13 +515,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Open room via REST first before committing to ChatScreen
+                // Open existing room via REST first before committing to ChatScreen
                 val snapshot = apiClient.openRoom(
                     codeHash = hash,
                     encryptionKey = key,
                     activeSender = resolvedSender,
                     userId = deviceId,
-                    requireExisting = false,
+                    requireExisting = true,
                     isGroup = false,
                 )
 

@@ -467,6 +467,7 @@ class PurrsSocketClient(
             .put("sender", activeSender)
             .put("memberName", activeSender)
             .put("userId", activeUserId.ifEmpty { activeSender })
+            .put("requireExisting", true)
 
         var handled = false
         val timeoutFuture = scheduler.schedule({
