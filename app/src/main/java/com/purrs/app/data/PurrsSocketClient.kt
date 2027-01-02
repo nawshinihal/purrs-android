@@ -66,6 +66,7 @@ sealed interface PurrsSocketEvent {
         val groupName: String,
         val creatorId: String,
         val adminId: String = "",
+        val adminIds: List<String> = emptyList(),
         val isAdmin: Boolean? = null,
         val members: List<GroupMember>,
     ) : PurrsSocketEvent
@@ -345,6 +346,7 @@ class PurrsSocketClient(
                         groupName = obj.optSafeString("group_name", "groupName"),
                         creatorId = creatorId,
                         adminId = adminId,
+                        adminIds = PurrsApiClient.parseAdminIds(obj.optJSONArray("admin_ids") ?: obj.optJSONArray("adminIds")),
                         isAdmin = obj.optNullableBoolean("is_admin", "isAdmin"),
                         members = PurrsApiClient.parseGroupMembers(obj.optJSONArray("members")),
                     )

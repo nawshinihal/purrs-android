@@ -262,6 +262,7 @@ class PurrsApiClient(
                 else -> null
             }
             val groupMembers = parseGroupMembers(room.optJSONArray("members"))
+            val adminIds = parseAdminIds(room.optJSONArray("admin_ids") ?: room.optJSONArray("adminIds"))
 
             RoomSnapshot(
                 roomId = room.optNonNullString("id") ?: "",
@@ -281,6 +282,7 @@ class PurrsApiClient(
                 groupName = groupName,
                 creatorId = creatorId,
                 adminId = adminId,
+                adminIds = adminIds,
                 isAdmin = isAdmin,
                 groupMembers = groupMembers,
                 decryptErrorCount = decryptErrorCount,
@@ -837,15 +839,20 @@ class PurrsApiClient(
         sender: String,
         targetId: String,
         targetName: String,
+        targetHandle: String = "",
     ): List<GroupMember> = withContext(Dispatchers.IO) {
-        val body = JSONObject()
+        val bodyObj = JSONObject()
             .put("codeHash", codeHash)
             .put("adminId", adminId)
             .put("creatorId", adminId)
             .put("sender", sender)
             .put("targetId", targetId.ifEmpty { targetName })
             .put("targetName", targetName)
-            .toString()
+        val cleanHandle = targetHandle.trim().removePrefix("@")
+        if (cleanHandle.isNotEmpty()) {
+            bodyObj.put("target_handle", cleanHandle)
+        }
+        val body = bodyObj.toString()
 
         val req = Request.Builder()
             .url("$baseUrl/api/groups/add-member")
@@ -865,6 +872,74 @@ class PurrsApiClient(
                 throw IOException(serverErr ?: "HTTP ${res.code}: Unable to add member")
             }
             parseGroupMembers(json.optJSONArray("members"))
+        }
+    }
+
+    suspend fun promoteGroupAdmin(
+        codeHash: String,
+        adminId: String,
+        sender: String,
+        targetId: String,
+        targetName: String,
+    ): List<String> = setGroupAdminRole(
+        endpoint = "/api/groups/promote-admin",
+        codeHash = codeHash,
+        adminId = adminId,
+        sender = sender,
+        targetId = targetId,
+        targetName = targetName,
+    )
+
+    suspend fun demoteGroupAdmin(
+        codeHash: String,
+        adminId: String,
+        sender: String,
+        targetId: String,
+        targetName: String,
+    ): List<String> = setGroupAdminRole(
+        endpoint = "/api/groups/demote-admin",
+        codeHash = codeHash,
+        adminId = adminId,
+        sender = sender,
+        targetId = targetId,
+        targetName = targetName,
+    )
+
+    private suspend fun setGroupAdminRole(
+        endpoint: String,
+        codeHash: String,
+        adminId: String,
+        sender: String,
+        targetId: String,
+        targetName: String,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("codeHash", codeHash)
+            .put("adminId", adminId)
+            .put("creatorId", adminId)
+            .put("sender", sender)
+            .put("targetId", targetId.ifEmpty { targetName })
+            .put("targetName", targetName)
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl$endpoint")
+            .header("x-room-hash", codeHash)
+            .apply {
+                if (adminId.isNotEmpty()) header("x-user-id", adminId)
+            }
+            .withOptionalFeedAuth()
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to update admin role")
+            }
+            parseAdminIds(json.optJSONArray("admin_ids") ?: json.optJSONArray("adminIds"))
         }
     }
 
@@ -1213,6 +1288,127 @@ class PurrsApiClient(
             avatarUrl = avatarUrl,
             hasRecoveryPhone = obj.optBoolean("has_recovery_phone", obj.optBoolean("hasRecoveryPhone", false)),
         )
+    }
+
+    // ---------- Report & Block Endpoints (/api/reports, /api/blocks) ----------
+
+    suspend fun submitReport(
+        token: String,
+        targetType: String,
+        targetId: String,
+        targetLabel: String,
+        reason: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("target_type", targetType)
+            .put("target_id", targetId.trim())
+            .put("target_label", targetLabel.trim())
+            .put("reason", reason.trim())
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/reports")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to submit report")
+            }
+            json.optBoolean("ok", true)
+        }
+    }
+
+    suspend fun getBlockedUsers(token: String): List<BlockedEntry> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/blocks")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .get()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to load blocked users")
+            }
+            val arr = json.optJSONArray("blocks") ?: return@withContext emptyList()
+            val out = ArrayList<BlockedEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val targetId = obj.optNonNullString("target_id") ?: obj.optNonNullString("targetId") ?: continue
+                val label = obj.optNonNullString("target_label") ?: obj.optNonNullString("targetLabel") ?: targetId
+                val roomCode = obj.optNonNullString("room_code") ?: obj.optNonNullString("roomCode") ?: ""
+                val createdAt = if (obj.isNull("createdAt")) 0L else obj.optLong("createdAt", 0L)
+                out.add(BlockedEntry(id = targetId, label = label, roomCode = roomCode, blockedAt = createdAt))
+            }
+            out
+        }
+    }
+
+    suspend fun blockUser(
+        token: String,
+        targetId: String,
+        targetLabel: String,
+        roomCode: String = "",
+    ): BlockedEntry = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("target_id", targetId.trim())
+            .put("target_label", targetLabel.trim())
+            .put("room_code", roomCode.trim())
+            .toString()
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/blocks")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to block user")
+            }
+            val obj = json.optJSONObject("block")
+            BlockedEntry(
+                id = obj?.optNonNullString("target_id") ?: targetId.trim(),
+                label = obj?.optNonNullString("target_label") ?: targetLabel.trim(),
+                roomCode = obj?.optNonNullString("room_code") ?: roomCode.trim(),
+            )
+        }
+    }
+
+    suspend fun unblockUser(
+        token: String,
+        targetId: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val encoded = java.net.URLEncoder.encode(targetId.trim(), "UTF-8")
+        val req = Request.Builder()
+            .url("$baseUrl/api/blocks/$encoded")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .delete()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to unblock user")
+            }
+            json.optBoolean("ok", true)
+        }
     }
 
     // ---------- Non-Humans-Only Global Pet Feed (/feed) ----------
@@ -1790,6 +1986,16 @@ class PurrsApiClient(
                 by = raw.optNonNullString("by") ?: "me",
                 createdAt = if (raw.isNull("created_at")) System.currentTimeMillis() else raw.optLong("created_at", System.currentTimeMillis()),
             )
+        }
+
+        fun parseAdminIds(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) out.add(s)
+            }
+            return out
         }
 
         val FEED_MEDIA_CODE_HASH: String by lazy {

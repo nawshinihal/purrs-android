@@ -229,6 +229,7 @@ data class RoomSnapshot(
     val groupName: String = "",
     val creatorId: String = "",
     val adminId: String = "",
+    val adminIds: List<String> = emptyList(),
     val isAdmin: Boolean? = null,
     val groupMembers: List<GroupMember> = emptyList(),
     val decryptErrorCount: Int = 0,

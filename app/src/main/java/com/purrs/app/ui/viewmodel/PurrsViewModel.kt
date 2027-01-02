@@ -220,9 +220,18 @@ data class PurrsUiState(
             if (!isCurrentRoomGroup) return false
             if (currentGroupIsAdmin != null) return currentGroupIsAdmin
             val admin = effectiveGroupAdminId.trim()
-            if (admin.isEmpty()) return false
-            return admin.equals(deviceUserId, ignoreCase = true) ||
-                admin.equals(activeSender, ignoreCase = true)
+            if (admin.isNotEmpty() &&
+                (admin.equals(deviceUserId, ignoreCase = true) ||
+                    admin.equals(activeSender, ignoreCase = true) ||
+                    admin.equals(feedUser?.id.orEmpty(), ignoreCase = true))
+            ) {
+                return true
+            }
+            if (groupCoAdminIds.isEmpty()) return false
+            val myIds = listOf(deviceUserId, activeSender, feedUser?.id.orEmpty())
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+            return myIds.any { it in groupCoAdminIds }
         }
 
     val totalUnreadOtherRooms: Int
@@ -350,6 +359,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         if (initialFeedSignedIn) {
             try {
                 fetchMyRooms()
+                fetchBlockedUsers()
             } catch (_: Throwable) {
                 // Safe startup guard
             }
@@ -417,6 +427,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 fetchMyRooms()
+                fetchBlockedUsers()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -469,6 +480,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 fetchMyRooms()
+                fetchBlockedUsers()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -609,6 +621,25 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(unlockMyRoomError = null) }
     }
 
+    fun fetchBlockedUsers() {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            try {
+                val remote = apiClient.getBlockedUsers(token)
+                _uiState.update { state ->
+                    val merged = (remote + state.blockedUsers)
+                        .distinctBy { it.id.lowercase() }
+                    state.copy(blockedUsers = merged)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep local blocked list on network error
+            }
+        }
+    }
+
     fun reportSyncedRoom(room: MyRoomSummary, label: String, reason: String) {
         val cleanReason = reason.trim().ifEmpty { "Reported by user" }
         val targetId = room.codeHash.ifBlank { room.roomCode.ifBlank { room.roomId } }
@@ -621,7 +652,21 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 reason = cleanReason,
             )
         }
-        showToast("Report submitted. Thank you.")
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (!token.isNullOrBlank() && targetId.isNotBlank()) {
+            viewModelScope.launch {
+                try {
+                    apiClient.submitReport(token, targetType, targetId, label, cleanReason)
+                    showToast("Report submitted. Thank you.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showErrorToast(t.message ?: "Unable to submit report")
+                }
+            }
+        } else {
+            showToast("Report submitted. Thank you.")
+        }
     }
 
     fun reportCurrentRoom(targetLabel: String, reason: String) {
@@ -637,25 +682,52 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 reason = cleanReason,
             )
         }
-        showToast("Report submitted. Thank you.")
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (!token.isNullOrBlank() && targetId.isNotBlank()) {
+            viewModelScope.launch {
+                try {
+                    apiClient.submitReport(token, targetType, targetId, targetLabel, cleanReason)
+                    showToast("Report submitted. Thank you.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showErrorToast(t.message ?: "Unable to submit report")
+                }
+            }
+        } else {
+            showToast("Report submitted. Thank you.")
+        }
     }
 
     fun blockSyncedRoom(room: MyRoomSummary, label: String) {
         val targetId = room.codeHash.ifBlank { room.roomCode.ifBlank { room.roomId } }.trim()
         if (targetId.isEmpty()) return
         val cleanLabel = label.trim().ifEmpty { "Room #${targetId.take(6)}" }
+        val roomCode = room.roomCode.ifBlank { room.codeHash }
         val updated = runCatching {
             sessionStore.addBlockedUser(
                 BlockedEntry(
                     id = targetId,
                     label = cleanLabel,
-                    roomCode = room.roomCode.ifBlank { room.codeHash },
+                    roomCode = roomCode,
                 )
             )
         }.getOrDefault(_uiState.value.blockedUsers)
         _uiState.update { it.copy(blockedUsers = updated) }
-        leaveMyRoom(room)
-        showToast("Blocked $cleanLabel")
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        viewModelScope.launch {
+            if (!token.isNullOrBlank()) {
+                try {
+                    apiClient.blockUser(token, targetId, cleanLabel, roomCode)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showErrorToast(t.message ?: "Blocked locally; server sync failed")
+                }
+            }
+            leaveMyRoom(room)
+            showToast("Blocked $cleanLabel")
+        }
     }
 
     fun unblockUser(entry: BlockedEntry) {
@@ -663,7 +735,20 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
             sessionStore.removeBlockedUser(entry.id)
         }.getOrDefault(_uiState.value.blockedUsers.filterNot { it.id == entry.id })
         _uiState.update { it.copy(blockedUsers = updated) }
-        showToast("Unblocked ${entry.label}")
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        viewModelScope.launch {
+            if (!token.isNullOrBlank()) {
+                try {
+                    apiClient.unblockUser(token, entry.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    showErrorToast(t.message ?: "Unable to sync unblock with server")
+                }
+            }
+            fetchMyRooms()
+            showToast("Unblocked ${entry.label}")
+        }
     }
 
     // ---------- Non-Humans-Only Pet Feed ----------
@@ -1806,6 +1891,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     sender = session.activeSender,
                     targetId = cleanId,
                     targetName = displayLabel,
+                    targetHandle = normalizedHandle,
                 )
                 if (activeSession?.roomHash == session.roomHash) {
                     _uiState.update { it.copy(currentGroupMembers = updatedMembers) }
@@ -1821,22 +1907,53 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun promoteGroupMember(member: GroupMember) {
-        val key = member.id.trim().ifEmpty { member.name.trim() }.lowercase()
-        if (key.isEmpty()) return
-        _uiState.update { state ->
-            state.copy(groupCoAdminIds = state.groupCoAdminIds + key)
+        val session = activeSession ?: return
+        viewModelScope.launch {
+            try {
+                val updatedAdmins = apiClient.promoteGroupAdmin(
+                    codeHash = session.roomHash,
+                    adminId = deviceId,
+                    sender = session.activeSender,
+                    targetId = member.id,
+                    targetName = member.name,
+                )
+                if (activeSession?.roomHash == session.roomHash) {
+                    _uiState.update { state ->
+                        state.copy(groupCoAdminIds = updatedAdmins.map { it.lowercase() }.toSet())
+                    }
+                }
+                showToast("Promoted ${member.name} to Admin")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to promote admin")
+            }
         }
-        showToast("Promoted ${member.name} to Admin")
     }
 
     fun demoteGroupMember(member: GroupMember) {
-        val key = member.id.trim().ifEmpty { member.name.trim() }.lowercase()
-        val nameKey = member.name.trim().lowercase()
-        if (key.isEmpty() && nameKey.isEmpty()) return
-        _uiState.update { state ->
-            state.copy(groupCoAdminIds = state.groupCoAdminIds - key - nameKey)
+        val session = activeSession ?: return
+        viewModelScope.launch {
+            try {
+                val updatedAdmins = apiClient.demoteGroupAdmin(
+                    codeHash = session.roomHash,
+                    adminId = deviceId,
+                    sender = session.activeSender,
+                    targetId = member.id,
+                    targetName = member.name,
+                )
+                if (activeSession?.roomHash == session.roomHash) {
+                    _uiState.update { state ->
+                        state.copy(groupCoAdminIds = updatedAdmins.map { it.lowercase() }.toSet())
+                    }
+                }
+                showToast("Demoted ${member.name} from Admin")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to demote admin")
+            }
         }
-        showToast("Demoted ${member.name} from Admin")
     }
 
     fun removeGroupMember(member: GroupMember) {
@@ -2093,6 +2210,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 currentGroupIsAdmin = joinedEvent.isAdmin ?: snapshot.isAdmin,
                 currentGroupMembers = joinedEvent.members.ifEmpty { snapshot.groupMembers },
+                groupCoAdminIds = snapshot.adminIds.map { it.lowercase() }.toSet(),
                 isLoadingRoom = false,
                 roomError = null,
                 isConnected = true,
@@ -3044,6 +3162,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                                         currentGroupAdminId = nextAdminId,
                                         currentGroupIsAdmin = nextIsAdmin,
                                         currentGroupMembers = event.members,
+                                        groupCoAdminIds = event.adminIds.map { it.lowercase() }.toSet(),
                                     )
                                 }
                             }
