@@ -203,6 +203,7 @@ class MainActivity : ComponentActivity() {
                             onJoinGroup = viewModel::joinGroupRoom,
                             onAddGroupMember = viewModel::addGroupMember,
                             onCheckRoomCodeAvailable = viewModel::checkRoomCodeAvailable,
+                            onBackToRoomsList = viewModel::backToRoomsList,
                         ),
                         onRemoveGroupMember = viewModel::removeGroupMember,
                         onDeleteGroup = viewModel::deleteCurrentGroup,

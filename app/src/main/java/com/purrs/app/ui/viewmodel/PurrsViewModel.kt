@@ -539,6 +539,45 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun backToRoomsList() {
+        syncJob?.cancel()
+        setLocalTyping(false)
+        cancelVoiceRecording()
+        voicePlayer.stop()
+        socketClient.disconnect()
+        pendingConnectErrorJob?.cancel()
+        pendingTextQueue.clear()
+        isFlushingTextQueue = false
+        isAwaitingCandidateJoin = false
+        evictingRoomHash = null
+        activeSession = null
+        hasCompletedInitialJoin = false
+        pinnedNoteToMessageId.clear()
+
+        _uiState.update { state ->
+            state.copy(
+                isAuthenticated = false,
+                showGateScreen = false,
+                isJoiningAnotherRoom = false,
+                isUnlocking = false,
+                gateError = null,
+                activeRoomHash = "",
+                activeSecretCode = "",
+                serverRoomId = "",
+                messages = emptyList(),
+                pinnedItems = emptyList(),
+                draftText = "",
+                replyTarget = null,
+                editTarget = null,
+                isConnected = false,
+                connectionStatus = "Disconnected",
+                connectionNotice = null,
+                savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(state.savedRooms),
+            )
+        }
+        fetchMyRooms()
+    }
+
     fun clearUnlockMyRoomError() {
         _uiState.update { it.copy(unlockMyRoomError = null) }
     }

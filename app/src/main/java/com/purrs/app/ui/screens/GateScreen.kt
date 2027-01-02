@@ -113,7 +113,7 @@ fun GateScreen(
         ) {
             if (state.isJoiningAnotherRoom) {
                 Text(
-                    text = "Join Another Room",
+                    text = "Enter Room Code",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.text,
                 )
@@ -297,7 +297,7 @@ fun GateScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SmallOutlineAction(
-                        label = "Back to chat",
+                        label = "Back",
                         enabled = !state.isUnlocking,
                         onClick = onCancelJoinAnotherRoom,
                     )

@@ -27,12 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -374,28 +372,18 @@ fun RoomSwitcherDrawer(
 
                 HorizontalDivider(thickness = 1.dp, color = colors.border)
 
-                // Bottom quick actions
+                // Bottom action: return to RoomsListScreen (Create/Join live there now)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                 ) {
                     RoomQuickActionRow(
-                        icon = Icons.Rounded.GroupAdd,
-                        label = "Create Group",
-                        onClick = { showCreateGroupDialog = true },
-                    )
-                    RoomQuickActionRow(
-                        icon = Icons.Rounded.Groups,
-                        label = "Join Group",
-                        onClick = { showJoinGroupDialog = true },
-                    )
-                    RoomQuickActionRow(
-                        icon = Icons.Rounded.PersonAdd,
-                        label = "Join Another 1-on-1 Room",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        label = "All Rooms",
                         onClick = {
                             onDismiss()
-                            roomActions.onJoinAnotherRoom()
+                            roomActions.onBackToRoomsList()
                         },
                     )
                 }
