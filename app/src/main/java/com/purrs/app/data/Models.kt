@@ -136,6 +136,10 @@ data class RoomSwitcherActions(
     val onJoinGroup: (secretCode: String, displayName: String) -> Unit,
     val onAddGroupMember: (memberName: String, memberId: String) -> Unit = { _, _ -> },
     val onCheckRoomCodeAvailable: suspend (secretCode: String) -> Boolean? = { null },
+    val onCheckHandleExists: suspend (handle: String) -> Boolean? = { null },
+    val promotedAdminIds: Set<String> = emptySet(),
+    val onPromoteGroupMember: (GroupMember) -> Unit = {},
+    val onDemoteGroupMember: (GroupMember) -> Unit = {},
     val onBackToRoomsList: () -> Unit = {},
     val onReportRoom: (targetLabel: String, reason: String) -> Unit = { _, _ -> },
 )

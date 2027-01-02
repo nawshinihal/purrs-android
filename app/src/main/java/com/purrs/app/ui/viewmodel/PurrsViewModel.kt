@@ -143,6 +143,7 @@ data class PurrsUiState(
     val currentGroupAdminId: String = "",
     val currentGroupIsAdmin: Boolean? = null,
     val currentGroupMembers: List<GroupMember> = emptyList(),
+    val groupCoAdminIds: Set<String> = emptySet(),
     val isConnected: Boolean = false, // True ONLY when Socket.IO connected AND join_room ACKed ok:true
     val connectionStatus: String = "Disconnected",
     val connectionNotice: String? = null, // Quiet non-inline status/retry notice shown only after grace window
@@ -365,6 +366,16 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         throw e
     } catch (_: Throwable) {
         null
+    }
+
+    suspend fun checkFeedHandleExists(handle: String): Boolean? {
+        val clean = handle.trim().removePrefix("@")
+        if (clean.isEmpty()) return false
+        return when (checkFeedHandleAvailable(clean)) {
+            false -> true
+            true -> false
+            null -> null
+        }
     }
 
     fun loginFeedUser(handle: String, pin: String) {
@@ -1544,13 +1555,13 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addGroupMember(memberName: String, memberId: String = "") {
         val session = activeSession ?: return
-        val cleanName = memberName.trim().take(48)
-        val cleanId = memberId.trim().take(80)
-        if (cleanName.isEmpty() && cleanId.isEmpty()) {
-            showErrorToast("Please enter a member name")
+        val normalizedHandle = memberName.trim().removePrefix("@").trim().take(30)
+        val cleanId = memberId.trim().removePrefix("@").trim().take(80).ifEmpty { normalizedHandle }
+        if (normalizedHandle.isEmpty() && cleanId.isEmpty()) {
+            showErrorToast("Please enter a valid @handle")
             return
         }
-        val displayLabel = cleanName.ifEmpty { cleanId }
+        val displayLabel = if (normalizedHandle.isNotEmpty()) "@$normalizedHandle" else cleanId
         viewModelScope.launch {
             try {
                 recentAdminActionKey = "add:${displayLabel.lowercase()}"
@@ -1559,7 +1570,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                     codeHash = session.roomHash,
                     adminId = deviceId,
                     sender = session.activeSender,
-                    targetId = cleanId.ifEmpty { cleanName },
+                    targetId = cleanId,
                     targetName = displayLabel,
                 )
                 if (activeSession?.roomHash == session.roomHash) {
@@ -1573,6 +1584,25 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 showErrorToast(t.message ?: "Unable to add member")
             }
         }
+    }
+
+    fun promoteGroupMember(member: GroupMember) {
+        val key = member.id.trim().ifEmpty { member.name.trim() }.lowercase()
+        if (key.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(groupCoAdminIds = state.groupCoAdminIds + key)
+        }
+        showToast("Promoted ${member.name} to Admin")
+    }
+
+    fun demoteGroupMember(member: GroupMember) {
+        val key = member.id.trim().ifEmpty { member.name.trim() }.lowercase()
+        val nameKey = member.name.trim().lowercase()
+        if (key.isEmpty() && nameKey.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(groupCoAdminIds = state.groupCoAdminIds - key - nameKey)
+        }
+        showToast("Demoted ${member.name} from Admin")
     }
 
     fun removeGroupMember(member: GroupMember) {

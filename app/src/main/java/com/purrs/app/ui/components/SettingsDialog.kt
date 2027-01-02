@@ -48,12 +48,15 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +112,7 @@ import com.purrs.app.update.UpdateState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -192,6 +197,8 @@ fun SettingsDrawer(
     var showJoinGroupDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var confirmRemoveMember by remember { mutableStateOf<GroupMember?>(null) }
+    var confirmPromoteMember by remember { mutableStateOf<GroupMember?>(null) }
+    var confirmDemoteMember by remember { mutableStateOf<GroupMember?>(null) }
     var confirmDeleteGroup by remember { mutableStateOf(false) }
     var confirmExitGroup by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
@@ -393,6 +400,7 @@ fun SettingsDrawer(
                                     isCurrentRoomGroup = isCurrentRoomGroup,
                                     currentGroupName = currentGroupName,
                                     currentGroupAdminId = currentGroupAdminId,
+                                    promotedAdminIds = roomActions.promotedAdminIds,
                                     isCurrentUserGroupAdmin = isCurrentUserGroupAdmin,
                                     currentGroupMembers = currentGroupMembers,
                                     revealGroupCode = revealGroupCode,
@@ -405,6 +413,8 @@ fun SettingsDrawer(
                                     },
                                     onRequestAddMember = { showAddMemberDialog = true },
                                     onRequestRemoveMember = { confirmRemoveMember = it },
+                                    onRequestPromoteMember = { confirmPromoteMember = it },
+                                    onRequestDemoteMember = { confirmDemoteMember = it },
                                     onRequestExitGroup = { confirmExitGroup = true },
                                     onRequestDeleteGroup = { confirmDeleteGroup = true },
                                 )
@@ -589,19 +599,110 @@ fun SettingsDrawer(
         )
     }
 
-    // ---------- Add Group Member Dialog (Admin Only) ----------
+    // ---------- Add Group Member Dialog (Admin Only, @handle invite) ----------
     if (showAddMemberDialog && isCurrentRoomGroup && isCurrentUserGroupAdmin) {
         AddGroupMemberDialog(
             groupName = currentGroupName,
+            onCheckHandleExists = roomActions.onCheckHandleExists,
             onDismiss = { showAddMemberDialog = false },
-            onConfirm = { memberName ->
+            onConfirm = { normalizedHandle ->
                 showAddMemberDialog = false
-                roomActions.onAddGroupMember(memberName, "")
+                roomActions.onAddGroupMember(normalizedHandle, normalizedHandle)
             },
         )
     }
 
     // ---------- Confirmation Dialogs ----------
+    confirmPromoteMember?.let { member ->
+        Dialog(onDismissRequest = { confirmPromoteMember = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface)
+                    .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Promote ${member.name} to Admin?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                )
+                Text(
+                    text = "${member.name} will be marked as a group admin.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FlatChipButton(
+                        label = "Cancel",
+                        primary = false,
+                        onClick = { confirmPromoteMember = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FlatChipButton(
+                        label = "Promote",
+                        primary = true,
+                        onClick = {
+                            confirmPromoteMember = null
+                            roomActions.onPromoteGroupMember(member)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    confirmDemoteMember?.let { member ->
+        Dialog(onDismissRequest = { confirmDemoteMember = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface)
+                    .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Demote ${member.name} from Admin?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.text,
+                )
+                Text(
+                    text = "${member.name} will return to a regular group member.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FlatChipButton(
+                        label = "Cancel",
+                        primary = false,
+                        onClick = { confirmDemoteMember = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FlatChipButton(
+                        label = "Demote",
+                        primary = true,
+                        onClick = {
+                            confirmDemoteMember = null
+                            roomActions.onDemoteGroupMember(member)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
     confirmRemoveMember?.let { member ->
         AlertDialog(
             onDismissRequest = { confirmRemoveMember = null },
@@ -852,6 +953,7 @@ private fun DrawerRoomsSection(
     isCurrentRoomGroup: Boolean,
     currentGroupName: String,
     currentGroupAdminId: String,
+    promotedAdminIds: Set<String>,
     isCurrentUserGroupAdmin: Boolean,
     currentGroupMembers: List<GroupMember>,
     revealGroupCode: Boolean,
@@ -859,6 +961,8 @@ private fun DrawerRoomsSection(
     onCopyGroupCode: () -> Unit,
     onRequestAddMember: () -> Unit,
     onRequestRemoveMember: (GroupMember) -> Unit,
+    onRequestPromoteMember: (GroupMember) -> Unit,
+    onRequestDemoteMember: (GroupMember) -> Unit,
     onRequestExitGroup: () -> Unit,
     onRequestDeleteGroup: () -> Unit,
 ) {
@@ -979,14 +1083,19 @@ private fun DrawerRoomsSection(
             currentGroupMembers.forEach { member ->
                 val isSelf = member.id.equals(deviceUserId, ignoreCase = true) ||
                     member.name.equals(activeSender, ignoreCase = true)
-                val isAdminRow = currentGroupAdminId.isNotEmpty() && (
+                val isPrimaryAdmin = currentGroupAdminId.isNotEmpty() && (
                     member.id.equals(currentGroupAdminId, ignoreCase = true) ||
                         member.name.equals(currentGroupAdminId, ignoreCase = true)
                     )
+                val isPromotedAdmin = member.id.lowercase() in promotedAdminIds ||
+                    member.name.lowercase() in promotedAdminIds
+                val isAdminRow = isPrimaryAdmin || isPromotedAdmin
+                var memberMenuExpanded by remember(member.id, member.name) { mutableStateOf(false) }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -1020,16 +1129,71 @@ private fun DrawerRoomsSection(
                         }
                     }
 
-                    if (isCurrentUserGroupAdmin && !isSelf && !isAdminRow) {
-                        Text(
-                            text = "Remove",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = colors.error,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onRequestRemoveMember(member) }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
+                    if (isCurrentUserGroupAdmin && !isSelf && !isPrimaryAdmin) {
+                        Box {
+                            IconButton(
+                                onClick = { memberMenuExpanded = true },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Member actions",
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = memberMenuExpanded,
+                                onDismissRequest = { memberMenuExpanded = false },
+                                containerColor = colors.surface,
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                                border = BorderStroke(1.dp, colors.borderStrong),
+                            ) {
+                                if (isPromotedAdmin) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Demote Admin",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.text,
+                                            )
+                                        },
+                                        onClick = {
+                                            memberMenuExpanded = false
+                                            onRequestDemoteMember(member)
+                                        },
+                                    )
+                                } else {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Promote to Admin",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.text,
+                                            )
+                                        },
+                                        onClick = {
+                                            memberMenuExpanded = false
+                                            onRequestPromoteMember(member)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Remove member",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        memberMenuExpanded = false
+                                        onRequestRemoveMember(member)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2588,16 +2752,22 @@ internal fun JoinGroupDialog(
     }
 }
 
+private val GROUP_INVITE_HANDLE_REGEX = Regex("^[a-zA-Z0-9_.-]{3,30}$")
+
 @Composable
 private fun AddGroupMemberDialog(
     groupName: String,
+    onCheckHandleExists: suspend (String) -> Boolean?,
     onDismiss: () -> Unit,
-    onConfirm: (memberName: String) -> Unit,
+    onConfirm: (normalizedHandle: String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
-    var memberName by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var handleInput by remember { mutableStateOf("") }
+    var isChecking by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = { if (!isChecking) onDismiss() }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2614,17 +2784,29 @@ private fun AddGroupMemberDialog(
             )
 
             Text(
-                text = "Add someone to ${groupName.ifEmpty { "this group" }} by name (also restores access if previously removed).",
+                text = "Invite someone to ${groupName.ifEmpty { "this group" }} by their @handle (also restores access if previously removed).",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted,
             )
 
             SettingsInputField(
-                label = "Member Name",
-                value = memberName,
-                placeholder = "e.g. Alex, Mom, Dad",
-                onValueChange = { memberName = it.take(48) },
+                label = "User @handle",
+                value = handleInput,
+                placeholder = "@username",
+                enabled = !isChecking,
+                onValueChange = {
+                    handleInput = it.take(32)
+                    errorMessage = null
+                },
             )
+
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.error,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2633,16 +2815,39 @@ private fun AddGroupMemberDialog(
                 FlatChipButton(
                     label = "Cancel",
                     primary = false,
-                    onClick = onDismiss,
+                    onClick = { if (!isChecking) onDismiss() },
                     modifier = Modifier.weight(1f),
                 )
                 FlatChipButton(
-                    label = "Add",
+                    label = if (isChecking) "Checking…" else "Add",
                     primary = true,
                     onClick = {
-                        val clean = memberName.trim()
-                        if (clean.isNotEmpty()) {
-                            onConfirm(clean)
+                        if (isChecking) return@FlatChipButton
+                        val clean = handleInput.trim().removePrefix("@").trim()
+                        if (clean.isEmpty()) {
+                            errorMessage = "Please enter an @handle."
+                            return@FlatChipButton
+                        }
+                        if (!GROUP_INVITE_HANDLE_REGEX.matches(clean)) {
+                            errorMessage = "Handle must be 3–30 letters, numbers, '.', '_', or '-'."
+                            return@FlatChipButton
+                        }
+                        isChecking = true
+                        errorMessage = null
+                        scope.launch {
+                            val exists = try {
+                                onCheckHandleExists(clean)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            isChecking = false
+                            when (exists) {
+                                true -> onConfirm(clean)
+                                false -> errorMessage = "User @$clean not found."
+                                null -> errorMessage = "Unable to verify @$clean right now. Try again."
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f),
