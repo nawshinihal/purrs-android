@@ -564,11 +564,15 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         runCatching { sessionStore.removeSavedRoom(room.roomCode) }
                     }
                     val currentSaved = runCatching { sessionStore.loadSession() }.getOrNull()
-                    if (currentSaved != null &&
-                        (currentSaved.roomHash.equals(room.codeHash, ignoreCase = true) ||
-                            currentSaved.roomHash.equals(room.roomCode, ignoreCase = true))
-                    ) {
-                        runCatching { sessionStore.clearSession() }
+                    if (currentSaved != null) {
+                        val savedHash = runCatching { PurrsCrypto.sha256Hex(currentSaved.secretCode) }.getOrNull()
+                        if ((!savedHash.isNullOrBlank() &&
+                                (savedHash.equals(room.codeHash, ignoreCase = true) ||
+                                    savedHash.equals(room.roomCode, ignoreCase = true))) ||
+                            currentSaved.secretCode.equals(room.roomCode, ignoreCase = true)
+                        ) {
+                            runCatching { sessionStore.clearSession() }
+                        }
                     }
                 }
                 if (room.codeHash.isNotBlank()) {
