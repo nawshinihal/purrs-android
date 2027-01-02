@@ -26,7 +26,7 @@ const MEDIA_KEY_RE =
 const SENDER_RE = /^[\p{L}\p{N}_ .-]{1,48}$/u;
 const MEMBER_ID_RE = /^[a-zA-Z0-9_.:@ -]{1,80}$/;
 const ROOM_SELECT_COLS =
-  "id, code_hash, created_at, receipts, moods, nicknames, last_seen, is_group, group_name, creator_id, admin_id, members, banned_members";
+  "id, code_hash, created_at, receipts, moods, nicknames, last_seen, is_group, group_name, creator_id, admin_id, admin_ids, members, banned_members";
 const VALID_TYPES = new Set([
   "text",
   "image",
@@ -115,6 +115,7 @@ async function initDb() {
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS group_name TEXT;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS creator_id TEXT;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS admin_id TEXT;`);
+  await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS admin_ids JSONB NOT NULL DEFAULT '[]'::jsonb;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS members JSONB NOT NULL DEFAULT '[]'::jsonb;`);
   await pool.query(`ALTER TABLE rooms ADD COLUMN IF NOT EXISTS banned_members JSONB NOT NULL DEFAULT '[]'::jsonb;`);
 
@@ -351,6 +352,44 @@ async function initDb() {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_user_rooms_user_status
     ON user_rooms (user_id, status);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_reports (
+      id UUID PRIMARY KEY,
+      reporter_id UUID NOT NULL REFERENCES feed_users(id) ON DELETE CASCADE,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_label TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_user_reports_reporter_created
+    ON user_reports (reporter_id, created_at DESC);
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_blocks (
+      id UUID PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES feed_users(id) ON DELETE CASCADE,
+      target_id TEXT NOT NULL,
+      target_label TEXT NOT NULL DEFAULT '',
+      room_code TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_user_blocks_user_target_lower_unique
+    ON user_blocks (user_id, LOWER(target_id));
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_user_blocks_user_created
+    ON user_blocks (user_id, created_at DESC);
   `);
 }
 
@@ -758,16 +797,34 @@ function resolveRoomAdminId(room) {
   return ordered[0]?.id || ordered[0]?.name || null;
 }
 
+function parseAdminIdsList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const id = normalizeMemberId(typeof item === "string" ? item : "");
+    if (!id) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(id);
+  }
+  return out;
+}
+
 function isRoomAdmin(room, callerUserId, callerSender = "") {
   if (!room || !room.is_group) return false;
-  const adminId = resolveRoomAdminId(room);
-  if (!adminId) return false;
-  const adminNorm = adminId.toLowerCase();
+  const primaryAdminId = resolveRoomAdminId(room);
+  const extraAdmins = parseAdminIdsList(room.admin_ids);
+  const allAdmins = new Set();
+  if (primaryAdminId) allAdmins.add(primaryAdminId.toLowerCase());
+  for (const a of extraAdmins) allAdmins.add(a.toLowerCase());
+  if (allAdmins.size === 0) return false;
   const cleanId = normalizeMemberId(callerUserId || "").toLowerCase();
   const cleanSender = normalizeSender(callerSender || "").toLowerCase();
   return Boolean(
-    (cleanId && cleanId === adminNorm) ||
-      (cleanSender && cleanSender === adminNorm)
+    (cleanId && allAdmins.has(cleanId)) ||
+      (cleanSender && allAdmins.has(cleanSender))
   );
 }
 
@@ -775,6 +832,7 @@ function serializeGroupMeta(room, callerUserId = "", callerSender = "", includeC
   const members = parseMembersList(room.members);
   const bannedMembers = parseBannedList(room.banned_members);
   const adminId = resolveRoomAdminId(room);
+  const adminIds = parseAdminIdsList(room.admin_ids);
   const createdBy = room.creator_id || adminId || null;
   const meta = {
     is_group: Boolean(room.is_group),
@@ -787,6 +845,8 @@ function serializeGroupMeta(room, callerUserId = "", callerSender = "", includeC
     createdBy,
     admin_id: adminId,
     adminId,
+    admin_ids: adminIds,
+    adminIds,
     members,
     banned_members: bannedMembers,
     bannedMembers,
@@ -1700,11 +1760,20 @@ app.get("/api/rooms/mine", requireFeedAuth, async (req, res) => {
     const { rows } = await pool.query(
       `SELECT ur.room_code, ur.status, ur.joined_at,
               r.id AS room_id, r.code_hash, r.is_group, r.group_name,
-              r.creator_id, r.admin_id, r.members, r.banned_members, r.last_seen, r.created_at
+              r.creator_id, r.admin_id, r.admin_ids, r.members, r.banned_members, r.last_seen, r.created_at
        FROM user_rooms ur
        JOIN rooms r ON LOWER(r.code_hash) = LOWER(ur.room_code)
        WHERE ur.user_id = $1
          AND ur.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.user_id = $1
+             AND (
+               LOWER(ub.target_id) = LOWER(r.code_hash)
+               OR LOWER(ub.target_id) = LOWER(ur.room_code)
+               OR (ub.room_code <> '' AND (LOWER(ub.room_code) = LOWER(r.code_hash) OR LOWER(ub.room_code) = LOWER(ur.room_code)))
+             )
+         )
        ORDER BY ur.joined_at DESC`,
       [user.id]
     );
@@ -1718,6 +1787,7 @@ app.get("/api/rooms/mine", requireFeedAuth, async (req, res) => {
         group_name: row.group_name,
         creator_id: row.creator_id,
         admin_id: row.admin_id,
+        admin_ids: row.admin_ids,
         members: row.members,
         banned_members: row.banned_members,
         last_seen: row.last_seen,
@@ -2083,8 +2153,45 @@ app.post("/api/groups/info", async (req, res) => {
   }
 });
 
-// Admin-only: Add a member to a group (REST endpoint mirroring Socket.IO add_member)
+// Admin-only: Add a member to a group (supports @handle lookup + user_rooms auto-link)
 app.post("/api/groups/add-member", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const callerAdminId = normalizeMemberId(
+      req.body?.adminId ||
+        req.body?.admin_id ||
+        req.body?.creatorId ||
+        req.body?.creator_id ||
+        req.body?.userId ||
+        req.headers["x-user-id"] ||
+        ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || "");
+    const rawTargetHandle = String(req.body?.target_handle || req.body?.targetHandle || req.body?.handle || "").trim();
+    const targetId = normalizeMemberId(req.body?.targetId || req.body?.targetUserId || req.body?.memberId || "");
+    const targetName = normalizeSender(req.body?.targetName || req.body?.memberName || req.body?.name || "");
+
+    if (!isValidHash(codeHash) || (!callerAdminId && !callerSender) || (!rawTargetHandle && !targetId && !targetName)) {
+      return res.status(400).json({ error: "Invalid add member request." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+
+    const result = await executeAddGroupMember(room, callerAdminId, callerSender, targetId, targetName, rawTargetHandle);
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    return res.json({ ok: true, ...result.meta });
+  } catch (err) {
+    console.error("POST /api/groups/add-member error:", err);
+    return res.status(500).json({ error: "Unable to add member." });
+  }
+});
+
+// Admin-only: Promote a group member to co-admin
+app.post("/api/groups/promote-admin", async (req, res) => {
   try {
     const codeHash = extractRoomKey(req.body, req.headers);
     const callerAdminId = normalizeMemberId(
@@ -2101,21 +2208,184 @@ app.post("/api/groups/add-member", async (req, res) => {
     const targetName = normalizeSender(req.body?.targetName || req.body?.memberName || req.body?.name || "");
 
     if (!isValidHash(codeHash) || (!callerAdminId && !callerSender) || (!targetId && !targetName)) {
-      return res.status(400).json({ error: "Invalid add member request." });
+      return res.status(400).json({ error: "Invalid promote admin request." });
     }
     const room = await findRoomByHash(codeHash);
     if (!room || !room.is_group) {
       return res.status(404).json({ error: "Group not found." });
     }
 
-    const result = await executeAddGroupMember(room, callerAdminId, callerSender, targetId, targetName);
+    const result = await executeSetGroupAdminRole(room, callerAdminId, callerSender, targetId, targetName, true);
     if (result.error) {
       return res.status(result.status || 400).json({ error: result.error });
     }
     return res.json({ ok: true, ...result.meta });
   } catch (err) {
-    console.error("POST /api/groups/add-member error:", err);
-    return res.status(500).json({ error: "Unable to add member." });
+    console.error("POST /api/groups/promote-admin error:", err);
+    return res.status(500).json({ error: "Unable to promote admin." });
+  }
+});
+
+// Admin-only: Demote a co-admin back to regular member (cannot demote primary creator/admin_id)
+app.post("/api/groups/demote-admin", async (req, res) => {
+  try {
+    const codeHash = extractRoomKey(req.body, req.headers);
+    const callerAdminId = normalizeMemberId(
+      req.body?.adminId ||
+        req.body?.admin_id ||
+        req.body?.creatorId ||
+        req.body?.creator_id ||
+        req.body?.userId ||
+        req.headers["x-user-id"] ||
+        ""
+    );
+    const callerSender = normalizeSender(req.body?.sender || "");
+    const targetId = normalizeMemberId(req.body?.targetId || req.body?.targetUserId || req.body?.memberId || "");
+    const targetName = normalizeSender(req.body?.targetName || req.body?.memberName || req.body?.name || "");
+
+    if (!isValidHash(codeHash) || (!callerAdminId && !callerSender) || (!targetId && !targetName)) {
+      return res.status(400).json({ error: "Invalid demote admin request." });
+    }
+    const room = await findRoomByHash(codeHash);
+    if (!room || !room.is_group) {
+      return res.status(404).json({ error: "Group not found." });
+    }
+
+    const result = await executeSetGroupAdminRole(room, callerAdminId, callerSender, targetId, targetName, false);
+    if (result.error) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    return res.json({ ok: true, ...result.meta });
+  } catch (err) {
+    console.error("POST /api/groups/demote-admin error:", err);
+    return res.status(500).json({ error: "Unable to demote admin." });
+  }
+});
+
+// ---------- Report & Block Endpoints (requireFeedAuth) ----------
+app.post("/api/reports", requireFeedAuth, async (req, res) => {
+  try {
+    const reporterId = req.feedUser.id;
+    const rawType = String(req.body?.target_type || req.body?.targetType || "room").trim().toLowerCase();
+    const targetType = ["room", "group", "user"].includes(rawType) ? rawType : "room";
+    const targetId = String(req.body?.target_id || req.body?.targetId || "").trim().slice(0, 128);
+    const targetLabel = String(req.body?.target_label || req.body?.targetLabel || "").trim().slice(0, 120);
+    const reason = String(req.body?.reason || "").trim().slice(0, 500);
+
+    if (!targetId) {
+      return res.status(400).json({ error: "target_id is required." });
+    }
+
+    const id = crypto.randomUUID();
+    const inserted = await pool.query(
+      `INSERT INTO user_reports (id, reporter_id, target_type, target_id, target_label, reason)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, reporter_id, target_type, target_id, target_label, reason, created_at`,
+      [id, reporterId, targetType, targetId, targetLabel, reason]
+    );
+    return res.status(201).json({ ok: true, report: inserted.rows[0] });
+  } catch (err) {
+    console.error("POST /api/reports error:", err);
+    return res.status(500).json({ error: "Unable to submit report." });
+  }
+});
+
+app.get("/api/blocks", requireFeedAuth, async (req, res) => {
+  try {
+    const userId = req.feedUser.id;
+    const { rows } = await pool.query(
+      `SELECT id, target_id, target_label, room_code, created_at
+       FROM user_blocks
+       WHERE user_id = $1
+       ORDER BY created_at DESC`,
+      [userId]
+    );
+    const blocks = rows.map((row) => {
+      const createdDate = row.created_at instanceof Date ? row.created_at : new Date(row.created_at);
+      return {
+        id: row.id,
+        target_id: row.target_id,
+        targetId: row.target_id,
+        target_label: row.target_label,
+        targetLabel: row.target_label,
+        room_code: row.room_code,
+        roomCode: row.room_code,
+        created_at: Number.isNaN(createdDate.getTime()) ? null : createdDate.toISOString(),
+        createdAt: Number.isNaN(createdDate.getTime()) ? 0 : createdDate.getTime(),
+      };
+    });
+    return res.json({ ok: true, blocks });
+  } catch (err) {
+    console.error("GET /api/blocks error:", err);
+    return res.status(500).json({ error: "Unable to load blocked users." });
+  }
+});
+
+app.post("/api/blocks", requireFeedAuth, async (req, res) => {
+  try {
+    const userId = req.feedUser.id;
+    const targetId = String(req.body?.target_id || req.body?.targetId || "").trim().slice(0, 128);
+    const targetLabel = String(req.body?.target_label || req.body?.targetLabel || targetId).trim().slice(0, 120);
+    const roomCode = String(req.body?.room_code || req.body?.roomCode || "").trim().slice(0, 128);
+
+    if (!targetId) {
+      return res.status(400).json({ error: "target_id is required." });
+    }
+
+    const id = crypto.randomUUID();
+    const inserted = await pool.query(
+      `INSERT INTO user_blocks (id, user_id, target_id, target_label, room_code)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id, LOWER(target_id))
+       DO UPDATE SET target_label = EXCLUDED.target_label, room_code = COALESCE(NULLIF(EXCLUDED.room_code, ''), user_blocks.room_code)
+       RETURNING id, target_id, target_label, room_code, created_at`,
+      [id, userId, targetId, targetLabel, roomCode]
+    );
+
+    if (roomCode) {
+      await pool.query(
+        `UPDATE user_rooms SET status = 'left' WHERE user_id = $1 AND LOWER(room_code) = LOWER($2)`,
+        [userId, roomCode]
+      );
+    }
+
+    const row = inserted.rows[0];
+    return res.status(201).json({
+      ok: true,
+      block: {
+        id: row.id,
+        target_id: row.target_id,
+        targetId: row.target_id,
+        target_label: row.target_label,
+        targetLabel: row.target_label,
+        room_code: row.room_code,
+        roomCode: row.room_code,
+        created_at: row.created_at,
+      },
+    });
+  } catch (err) {
+    console.error("POST /api/blocks error:", err);
+    return res.status(500).json({ error: "Unable to block target." });
+  }
+});
+
+app.delete("/api/blocks/:targetId", requireFeedAuth, async (req, res) => {
+  try {
+    const userId = req.feedUser.id;
+    const targetId = String(req.params.targetId || "").trim();
+    if (!targetId) {
+      return res.status(400).json({ error: "targetId is required." });
+    }
+    await pool.query(
+      `DELETE FROM user_blocks
+       WHERE user_id = $1
+         AND (LOWER(target_id) = LOWER($2) OR (room_code <> '' AND LOWER(room_code) = LOWER($2)))`,
+      [userId, targetId]
+    );
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("DELETE /api/blocks/:targetId error:", err);
+    return res.status(500).json({ error: "Unable to unblock target." });
   }
 });
 
@@ -3654,7 +3924,8 @@ async function executeAddGroupMember(
   callerAdminId,
   callerSender,
   rawTargetId,
-  rawTargetName
+  rawTargetName,
+  rawTargetHandle = ""
 ) {
   if (!room || !room.is_group) {
     return { status: 404, error: "Group not found." };
@@ -3663,10 +3934,35 @@ async function executeAddGroupMember(
     return { status: 403, error: "Only the group admin can add members." };
   }
 
-  const cleanTargetId = normalizeMemberId(rawTargetId || "");
-  const cleanTargetName = normalizeSender(rawTargetName || "");
-  const resolvedName = cleanTargetName || cleanTargetId;
-  const resolvedId = cleanTargetId || cleanTargetName;
+  let resolvedId = "";
+  let resolvedName = "";
+  let linkedFeedUserId = null;
+
+  const explicitHandle = String(rawTargetHandle || "").trim().replace(/^@+/, "");
+  const inferredHandle =
+    !explicitHandle && String(rawTargetName || "").trim().startsWith("@")
+      ? String(rawTargetName || "").trim().replace(/^@+/, "")
+      : "";
+  const lookupHandle = explicitHandle || inferredHandle;
+
+  if (lookupHandle) {
+    const userRes = await pool.query(
+      `SELECT id, handle, display_name FROM feed_users WHERE LOWER(handle) = LOWER($1) LIMIT 1`,
+      [lookupHandle]
+    );
+    if (userRes.rows.length === 0) {
+      return { status: 404, error: `User @${lookupHandle} not found.` };
+    }
+    const feedUser = userRes.rows[0];
+    linkedFeedUserId = feedUser.id;
+    resolvedId = String(feedUser.id);
+    resolvedName = `@${feedUser.handle}`;
+  } else {
+    const cleanTargetId = normalizeMemberId(rawTargetId || "");
+    const cleanTargetName = normalizeSender(rawTargetName || "");
+    resolvedName = cleanTargetName || cleanTargetId;
+    resolvedId = cleanTargetId || cleanTargetName;
+  }
 
   if (!resolvedId && !resolvedName) {
     return { status: 400, error: "Target member not specified." };
@@ -3696,8 +3992,21 @@ async function executeAddGroupMember(
     [room.id, JSON.stringify(nextMembers), JSON.stringify(nextBanned)]
   );
   const updatedRoom = updatedRes.rows[0];
-  // Re-invited/unbanned member: restore user_rooms status to 'active' if previously marked 'removed'
-  await setUserRoomsStatusForMember(updatedRoom.code_hash, resolvedId, resolvedName, "active");
+
+  // Auto-link invited @handle user into user_rooms as 'active' so the group appears in GET /api/rooms/mine
+  if (linkedFeedUserId) {
+    await pool.query(
+      `INSERT INTO user_rooms (id, user_id, room_code, status)
+       VALUES ($1, $2, $3, 'active')
+       ON CONFLICT (user_id, LOWER(room_code))
+       DO UPDATE SET status = 'active'`,
+      [crypto.randomUUID(), linkedFeedUserId, updatedRoom.code_hash]
+    );
+  } else {
+    // Re-invited/unbanned member: restore user_rooms status to 'active' if previously marked 'removed'
+    await setUserRoomsStatusForMember(updatedRoom.code_hash, resolvedId, resolvedName, "active");
+  }
+
   const meta = serializeGroupMeta(updatedRoom, callerAdminId, callerSender);
   const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
 
@@ -3707,6 +4016,80 @@ async function executeAddGroupMember(
     memberName: resolvedName,
     ...broadcastMeta,
   });
+  io.to(room.id).emit("group_updated", {
+    room_id: room.id,
+    ...broadcastMeta,
+  });
+
+  return { ok: true, meta };
+}
+
+async function executeSetGroupAdminRole(
+  room,
+  callerAdminId,
+  callerSender,
+  rawTargetId,
+  rawTargetName,
+  promote
+) {
+  if (!room || !room.is_group) {
+    return { status: 404, error: "Group not found." };
+  }
+  if (!isRoomAdmin(room, callerAdminId, callerSender)) {
+    return { status: 403, error: "Only a group admin can manage admin roles." };
+  }
+
+  const cleanTargetId = normalizeMemberId(rawTargetId || "");
+  const cleanTargetName = normalizeSender(rawTargetName || "");
+  if (!cleanTargetId && !cleanTargetName) {
+    return { status: 400, error: "Target member not specified." };
+  }
+
+  const members = parseMembersList(room.members);
+  const targetMember = members.find(
+    (m) =>
+      (cleanTargetId && m.id.toLowerCase() === cleanTargetId.toLowerCase()) ||
+      (cleanTargetName && m.name.toLowerCase() === cleanTargetName.toLowerCase())
+  );
+  if (!targetMember) {
+    return { status: 404, error: "Member not found in this group." };
+  }
+
+  const primaryAdmin = (resolveRoomAdminId(room) || "").toLowerCase();
+  const creatorId = normalizeMemberId(room.creator_id || "").toLowerCase();
+  const targetIdNorm = targetMember.id.toLowerCase();
+  const targetNameNorm = targetMember.name.toLowerCase();
+
+  if (!promote) {
+    if (
+      (primaryAdmin && (targetIdNorm === primaryAdmin || targetNameNorm === primaryAdmin)) ||
+      (creatorId && (targetIdNorm === creatorId || targetNameNorm === creatorId))
+    ) {
+      return { status: 403, error: "Cannot demote the group creator or primary admin." };
+    }
+  }
+
+  const currentAdminIds = parseAdminIdsList(room.admin_ids);
+  let nextAdminIds;
+  if (promote) {
+    const alreadyAdmin = currentAdminIds.some(
+      (a) => a.toLowerCase() === targetIdNorm || a.toLowerCase() === targetNameNorm
+    );
+    nextAdminIds = alreadyAdmin ? currentAdminIds : [...currentAdminIds, targetMember.id];
+  } else {
+    nextAdminIds = currentAdminIds.filter(
+      (a) => a.toLowerCase() !== targetIdNorm && a.toLowerCase() !== targetNameNorm
+    );
+  }
+
+  const updatedRes = await pool.query(
+    `UPDATE rooms SET admin_ids = $2 WHERE id = $1 RETURNING ${ROOM_SELECT_COLS}`,
+    [room.id, JSON.stringify(nextAdminIds)]
+  );
+  const updatedRoom = updatedRes.rows[0];
+  const meta = serializeGroupMeta(updatedRoom, callerAdminId, callerSender);
+  const broadcastMeta = serializeGroupMeta(updatedRoom, "", "", false);
+
   io.to(room.id).emit("group_updated", {
     room_id: room.id,
     ...broadcastMeta,
