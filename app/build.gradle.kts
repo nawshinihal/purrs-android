@@ -123,5 +123,9 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     implementation("com.google.android.gms:play-services-base:18.5.0")
 
+    // On-device ML Kit Face & Pose Detection for non-humans-only Pet Feed gate
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

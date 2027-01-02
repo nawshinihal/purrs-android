@@ -1215,6 +1215,205 @@ class PurrsApiClient(
         )
     }
 
+    // ---------- Non-Humans-Only Global Pet Feed (/feed) ----------
+
+    suspend fun getFeedPosts(
+        token: String,
+        limit: Int = 30,
+        offset: Int = 0,
+    ): List<FeedPost> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/feed?limit=$limit&offset=$offset")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .get()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to load feed")
+            }
+            val arr = json.optJSONArray("posts") ?: return@withContext emptyList()
+            val out = ArrayList<FeedPost>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseFeedPost(obj)?.let { out.add(it) }
+            }
+            out
+        }
+    }
+
+    suspend fun uploadFeedPhotoBytes(jpegBytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val presigned = requestPresignedUpload(FEED_MEDIA_CODE_HASH, jpegBytes.size.toLong(), "image")
+        val putReq = Request.Builder()
+            .url(presigned.uploadUrl)
+            .put(jpegBytes.toRequestBody("image/jpeg".toMediaType()))
+            .build()
+        httpClient.newCall(putReq).execute().use { res ->
+            if (!res.isSuccessful) {
+                val body = res.body?.string().orEmpty().take(200)
+                throw IOException("HTTP ${res.code}: Photo upload failed ($body)")
+            }
+        }
+        "$baseUrl/api/media/${presigned.mediaKey}"
+    }
+
+    suspend fun createFeedPost(
+        token: String,
+        caption: String,
+        mediaUrl: String?,
+        mediaType: String?,
+    ): FeedPost = withContext(Dispatchers.IO) {
+        val bodyObj = JSONObject().put("caption", caption.trim())
+        if (!mediaUrl.isNullOrBlank()) {
+            bodyObj.put("media_url", mediaUrl)
+            bodyObj.put("media_type", mediaType ?: "image")
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/feed")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .post(bodyObj.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to create post")
+            }
+            val postObj = json.optJSONObject("post")
+                ?: throw IOException("Server returned no post payload")
+            parseFeedPost(postObj) ?: throw IOException("Invalid post payload")
+        }
+    }
+
+    suspend fun reactToFeedPost(
+        token: String,
+        postId: String,
+        reactionType: String,
+    ): Pair<Map<String, Int>, String?> = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("reaction_type", reactionType).toString()
+        val req = Request.Builder()
+            .url("$baseUrl/feed/$postId/react")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to update reaction")
+            }
+            val countsObj = json.optJSONObject("reaction_counts")
+                ?: json.optJSONObject("reactionCounts")
+                ?: json.optJSONObject("reactions")
+            val counts = mutableMapOf<String, Int>()
+            if (countsObj != null) {
+                val keys = countsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    counts[k] = countsObj.optInt(k, 0)
+                }
+            }
+            val myReaction = json.optNonNullString("my_reaction")
+                ?: json.optNonNullString("myReaction")
+            counts to myReaction
+        }
+    }
+
+    suspend fun reportFeedPost(
+        token: String,
+        postId: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/feed/$postId/report")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .post("{}".toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to report post")
+            }
+            json.optBoolean("ok", true)
+        }
+    }
+
+    suspend fun deleteFeedPost(
+        token: String,
+        postId: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/feed/$postId")
+            .header("Cache-Control", "no-store")
+            .withOptionalFeedAuth(token)
+            .delete()
+            .build()
+
+        httpClient.newCall(req).execute().use { res ->
+            val rawBody = res.body?.string().orEmpty()
+            val json = runCatching { JSONObject(rawBody) }.getOrNull() ?: JSONObject()
+            if (!res.isSuccessful) {
+                val serverErr = json.optNonNullString("error")
+                throw IOException(serverErr ?: "HTTP ${res.code}: Unable to delete post")
+            }
+            json.optBoolean("ok", true)
+        }
+    }
+
+    private fun parseFeedPost(obj: JSONObject): FeedPost? {
+        val id = obj.optNonNullString("id") ?: return null
+        val authorId = obj.optNonNullString("author_id") ?: obj.optNonNullString("authorId") ?: ""
+        val authorName = obj.optNonNullString("author_name") ?: obj.optNonNullString("authorName") ?: ""
+        val authorHandle = obj.optNonNullString("author_handle") ?: obj.optNonNullString("authorHandle") ?: ""
+        val caption = obj.optNonNullString("caption") ?: ""
+        val mediaUrl = obj.optNonNullString("media_url") ?: obj.optNonNullString("mediaUrl")
+        val mediaType = obj.optNonNullString("media_type") ?: obj.optNonNullString("mediaType")
+        val countsObj = obj.optJSONObject("reaction_counts")
+            ?: obj.optJSONObject("reactionCounts")
+            ?: obj.optJSONObject("reactions")
+        val counts = mutableMapOf<String, Int>()
+        if (countsObj != null) {
+            val keys = countsObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                counts[k] = countsObj.optInt(k, 0)
+            }
+        }
+        val myReaction = obj.optNonNullString("my_reaction") ?: obj.optNonNullString("myReaction")
+        val commentCount = obj.optInt("comment_count", obj.optInt("commentCount", 0))
+        val createdAt = if (obj.isNull("created_at")) {
+            obj.optLong("createdAt", 0L)
+        } else {
+            obj.optLong("created_at", 0L)
+        }
+        return FeedPost(
+            id = id,
+            authorId = authorId,
+            authorName = authorName,
+            authorHandle = authorHandle,
+            caption = caption,
+            mediaUrl = mediaUrl,
+            mediaType = mediaType,
+            reactionCounts = counts,
+            myReaction = myReaction,
+            commentCount = commentCount,
+            createdAt = createdAt,
+        )
+    }
+
     suspend fun clearRoom(codeHash: String) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("codeHash", codeHash).toString()
         val req = Request.Builder()
@@ -1591,6 +1790,10 @@ class PurrsApiClient(
                 by = raw.optNonNullString("by") ?: "me",
                 createdAt = if (raw.isNull("created_at")) System.currentTimeMillis() else raw.optLong("created_at", System.currentTimeMillis()),
             )
+        }
+
+        val FEED_MEDIA_CODE_HASH: String by lazy {
+            PurrsCrypto.sha256Hex("purrs-global-pet-feed-v1")
         }
     }
 }

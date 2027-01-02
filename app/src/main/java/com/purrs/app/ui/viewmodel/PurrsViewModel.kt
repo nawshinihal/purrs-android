@@ -27,6 +27,7 @@ import com.purrs.app.data.BlockedEntry
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.CloudStorageUsage
 import com.purrs.app.data.ExperienceMode
+import com.purrs.app.data.FeedPost
 import com.purrs.app.data.FeedUser
 import com.purrs.app.data.GameStateData
 import com.purrs.app.data.GroupMember
@@ -49,6 +50,8 @@ import com.purrs.app.data.StorageFullException
 import com.purrs.app.data.TangoEngine
 import com.purrs.app.data.UserPreferences
 import com.purrs.app.data.isMediaExpiredError
+import com.purrs.app.media.HumanCheckResult
+import com.purrs.app.media.HumanContentChecker
 import com.purrs.app.media.ImageProcessor
 import com.purrs.app.media.VoicePlaybackState
 import com.purrs.app.media.VoicePlayerManager
@@ -115,6 +118,15 @@ data class PurrsUiState(
     val unlockMyRoomError: String? = null,
     val unlockMyRoomSuccessNonce: Int = 0,
     val blockedUsers: List<BlockedEntry> = emptyList(),
+    // Non-humans-only Pet Feed state (/feed)
+    val showPetFeedScreen: Boolean = false,
+    val feedPosts: List<FeedPost> = emptyList(),
+    val isLoadingFeed: Boolean = false,
+    val feedError: String? = null,
+    val isPostingFeed: Boolean = false,
+    val feedPostStatus: String? = null,
+    val feedPostError: String? = null,
+    val feedPostSuccessNonce: Int = 0,
     // Gate state
     val secretCodeInput: String = "",
     val displayNameInput: String = "",
@@ -652,6 +664,228 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrDefault(_uiState.value.blockedUsers.filterNot { it.id == entry.id })
         _uiState.update { it.copy(blockedUsers = updated) }
         showToast("Unblocked ${entry.label}")
+    }
+
+    // ---------- Non-Humans-Only Pet Feed ----------
+
+    fun openPetFeed() {
+        _uiState.update {
+            it.copy(
+                showPetFeedScreen = true,
+                showGateScreen = false,
+                feedError = null,
+            )
+        }
+        fetchFeedPosts()
+    }
+
+    fun closePetFeed() {
+        _uiState.update {
+            it.copy(
+                showPetFeedScreen = false,
+                feedPostError = null,
+                feedPostStatus = null,
+            )
+        }
+    }
+
+    fun clearFeedPostFeedback() {
+        _uiState.update { it.copy(feedPostError = null, feedPostStatus = null) }
+    }
+
+    fun fetchFeedPosts() {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingFeed = true, feedError = null) }
+            try {
+                val posts = apiClient.getFeedPosts(token)
+                _uiState.update {
+                    it.copy(
+                        feedPosts = posts,
+                        isLoadingFeed = false,
+                        feedError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingFeed = false,
+                        feedError = t.message ?: "Unable to load Pet Feed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitPetFeedPost(imageUri: Uri, caption: String) {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) {
+            _uiState.update { it.copy(feedPostError = "Please sign in again.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPostingFeed = true,
+                    feedPostError = null,
+                    feedPostStatus = "Checking image on-device…",
+                )
+            }
+            try {
+                // Step 1: On-device ML Kit Face & Pose gate (fail-closed)
+                when (val check = HumanContentChecker.checkImage(app, imageUri)) {
+                    is HumanCheckResult.HumanDetected -> {
+                        _uiState.update {
+                            it.copy(
+                                isPostingFeed = false,
+                                feedPostStatus = null,
+                                feedPostError = check.reason,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    is HumanCheckResult.Error -> {
+                        _uiState.update {
+                            it.copy(
+                                isPostingFeed = false,
+                                feedPostStatus = null,
+                                feedPostError = check.message,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    HumanCheckResult.SafeNonHuman -> Unit
+                }
+
+                // Step 2: Compress photo to JPEG (max 1280px) on IO dispatcher
+                _uiState.update { it.copy(feedPostStatus = "Preparing photo…") }
+                val jpegBytes = withContext(Dispatchers.IO) {
+                    encodeFeedPhotoJpeg(imageUri)
+                }
+
+                // Step 3: Upload to R2 & create post
+                _uiState.update { it.copy(feedPostStatus = "Uploading photo…") }
+                val mediaUrl = apiClient.uploadFeedPhotoBytes(jpegBytes)
+                val created = apiClient.createFeedPost(
+                    token = token,
+                    caption = caption.trim(),
+                    mediaUrl = mediaUrl,
+                    mediaType = "image",
+                )
+
+                _uiState.update { state ->
+                    state.copy(
+                        feedPosts = listOf(created) + state.feedPosts.filterNot { it.id == created.id },
+                        isPostingFeed = false,
+                        feedPostStatus = null,
+                        feedPostError = null,
+                        feedPostSuccessNonce = state.feedPostSuccessNonce + 1,
+                    )
+                }
+                showToast("Posted to Pet Feed")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isPostingFeed = false,
+                        feedPostStatus = null,
+                        feedPostError = t.message ?: "Unable to publish post.",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun encodeFeedPhotoJpeg(imageUri: Uri): ByteArray {
+        val rawBitmap = app.contentResolver.openInputStream(imageUri)?.use { input ->
+            android.graphics.BitmapFactory.decodeStream(input)
+        } ?: throw IllegalStateException("Unable to decode selected photo.")
+        val maxDim = 1280
+        val w = rawBitmap.width
+        val h = rawBitmap.height
+        val scaled = if (w > maxDim || h > maxDim) {
+            val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
+            android.graphics.Bitmap.createScaledBitmap(
+                rawBitmap,
+                (w * ratio).toInt().coerceAtLeast(1),
+                (h * ratio).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            rawBitmap
+        }
+        val out = java.io.ByteArrayOutputStream()
+        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+        if (scaled !== rawBitmap) scaled.recycle()
+        rawBitmap.recycle()
+        return out.toByteArray()
+    }
+
+    fun reactToFeedPost(postId: String, reactionType: String) {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            try {
+                val (counts, myReaction) = apiClient.reactToFeedPost(token, postId, reactionType)
+                _uiState.update { state ->
+                    state.copy(
+                        feedPosts = state.feedPosts.map { post ->
+                            if (post.id == postId) {
+                                post.copy(
+                                    reactionCounts = counts,
+                                    myReaction = myReaction,
+                                )
+                            } else {
+                                post
+                            }
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to update reaction")
+            }
+        }
+    }
+
+    fun reportFeedPost(postId: String) {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            try {
+                apiClient.reportFeedPost(token, postId)
+                showToast("Post reported. Thank you.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to report post")
+            }
+        }
+    }
+
+    fun deleteFeedPost(postId: String) {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) return
+        viewModelScope.launch {
+            try {
+                apiClient.deleteFeedPost(token, postId)
+                _uiState.update { state ->
+                    state.copy(feedPosts = state.feedPosts.filterNot { it.id == postId })
+                }
+                showToast("Post deleted")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                showErrorToast(t.message ?: "Unable to delete post")
+            }
+        }
     }
 
     fun leaveMyRoom(room: MyRoomSummary) {

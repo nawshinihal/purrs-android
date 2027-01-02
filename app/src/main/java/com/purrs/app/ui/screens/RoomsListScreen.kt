@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -91,6 +92,7 @@ fun RoomsListScreen(
     onReportSyncedRoom: (MyRoomSummary, String, String) -> Unit,
     onBlockSyncedRoom: (MyRoomSummary, String) -> Unit,
     onUnblockUser: (BlockedEntry) -> Unit,
+    onOpenPetFeed: () -> Unit,
     onOpenByCode: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
     onJoinGroup: (secretCode: String, displayName: String) -> Unit,
@@ -173,6 +175,16 @@ fun RoomsListScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                IconButton(
+                    onClick = onOpenPetFeed,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pets,
+                        contentDescription = "Pet Feed",
+                        tint = colors.text,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 IconButton(
                     onClick = onRefreshRooms,
                     enabled = !state.isLoadingMyRooms,

@@ -170,6 +170,20 @@ data class FeedAuthResult(
     val user: FeedUser,
 )
 
+data class FeedPost(
+    val id: String,
+    val authorId: String,
+    val authorName: String,
+    val authorHandle: String = "",
+    val caption: String = "",
+    val mediaUrl: String? = null,
+    val mediaType: String? = null,
+    val reactionCounts: Map<String, Int> = emptyMap(),
+    val myReaction: String? = null,
+    val commentCount: Int = 0,
+    val createdAt: Long = 0L,
+)
+
 data class MyRoomSummary(
     val roomId: String,
     val roomCode: String,

@@ -22,6 +22,7 @@ import com.purrs.app.ui.components.UpdateDialog
 import com.purrs.app.ui.screens.AuthScreen
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
+import com.purrs.app.ui.screens.PetFeedScreen
 import com.purrs.app.ui.screens.RoomsListScreen
 import com.purrs.app.ui.screens.WelcomeScreen
 import com.purrs.app.ui.theme.PurrsTheme
@@ -86,6 +87,17 @@ class MainActivity : ComponentActivity() {
                             onSubmitGate = viewModel::submitGate,
                             onCancelJoinAnotherRoom = viewModel::cancelJoinAnotherRoom,
                         )
+                    } else if (state.showPetFeedScreen) {
+                        PetFeedScreen(
+                            state = state,
+                            onBack = viewModel::closePetFeed,
+                            onRefreshFeed = viewModel::fetchFeedPosts,
+                            onSubmitPost = viewModel::submitPetFeedPost,
+                            onClearPostFeedback = viewModel::clearFeedPostFeedback,
+                            onReactPost = viewModel::reactToFeedPost,
+                            onReportPost = viewModel::reportFeedPost,
+                            onDeletePost = viewModel::deleteFeedPost,
+                        )
                     } else {
                         RoomsListScreen(
                             state = state,
@@ -97,6 +109,7 @@ class MainActivity : ComponentActivity() {
                             onReportSyncedRoom = viewModel::reportSyncedRoom,
                             onBlockSyncedRoom = viewModel::blockSyncedRoom,
                             onUnblockUser = viewModel::unblockUser,
+                            onOpenPetFeed = viewModel::openPetFeed,
                             onOpenByCode = viewModel::openGateScreenFromRooms,
                             onCreateGroup = viewModel::createGroupRoom,
                             onJoinGroup = viewModel::joinGroupRoom,
