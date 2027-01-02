@@ -380,7 +380,7 @@ fun RoomSwitcherDrawer(
                 ) {
                     RoomQuickActionRow(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        label = "All Rooms",
+                        label = "Back Home",
                         onClick = {
                             onDismiss()
                             roomActions.onBackToRoomsList()
