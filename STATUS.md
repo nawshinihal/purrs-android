@@ -52,6 +52,6 @@ Branch: `main` (clean working tree, synced with `origin/main`)
 
 ### Remaining / Unverified items
 
-- **Task 2 (data/network layer complete, UI pending):** Added `FeedUser` / `FeedAuthResult` / `MyRoomSummary` models (`Models.kt`), `SessionStore` persistence (`feed_auth_token_v1`, `feed_auth_user_v1`), all 7 `/feed/auth/*` + `/feed/me` + `/api/rooms/mine` + `/api/rooms/leave` REST methods (`PurrsApiClient.kt`), and optional `Authorization: Bearer <token>` / Socket.IO `auth` + `join_room` token propagation (`PurrsApiClient.kt`, `PurrsSocketClient.kt`). UI screens and `PurrsViewModel` navigation are not wired yet.
+- **Task 3 (`AuthScreen` + wiring complete):** Added flat, matte `AuthScreen.kt` (Login, Register with debounced handle availability check, Reset PIN), startup `feedToken`/`feedUser` restore in `PurrsViewModel.kt`, root routing in `MainActivity.kt`, and `"Sign out"` in `SettingsDialog.kt` (clears Feed session without deleting saved room codes).
 - **Local build blocker:** `./gradlew assembleDebug` cannot run in this environment because `JAVA_HOME` / `java` and Android SDK are not installed here.
 - **Missing live logs:** Railway startup/request logs for `2chonk` (`cca8413`) and device logcat are still needed to verify live runtime behavior end-to-end.

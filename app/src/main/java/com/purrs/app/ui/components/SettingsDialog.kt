@@ -176,6 +176,8 @@ fun SettingsDrawer(
     onReconnectAndSync: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onShowToast: (String) -> Unit,
+    feedHandle: String? = null,
+    onSignOut: () -> Unit = {},
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
 ) {
@@ -476,6 +478,11 @@ fun SettingsDrawer(
                                 DrawerSectionLabel("Security")
                                 DrawerSecuritySection(
                                     preferences = preferences,
+                                    feedHandle = feedHandle,
+                                    onSignOut = {
+                                        onDismiss()
+                                        onSignOut()
+                                    },
                                     onLogout = {
                                         onDismiss()
                                         onLogout()
@@ -1585,10 +1592,19 @@ private fun DrawerDiagnosticsSection(
 @Composable
 private fun DrawerSecuritySection(
     preferences: UserPreferences,
+    feedHandle: String? = null,
+    onSignOut: () -> Unit = {},
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+
+    val signOutLabel = if (!feedHandle.isNullOrBlank()) "Sign out (@$feedHandle)" else "Sign out"
+    DrawerTextActionRow(
+        label = signOutLabel,
+        tint = colors.text,
+        onClick = onSignOut,
+    )
 
     DrawerTextActionRow(
         label = "Log Out (Forget Room)",

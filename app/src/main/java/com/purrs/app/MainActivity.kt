@@ -19,6 +19,7 @@ import com.purrs.app.data.RoomSwitcherActions
 import com.purrs.app.data.StorageMediaActions
 import com.purrs.app.ui.components.CrashTraceDialog
 import com.purrs.app.ui.components.UpdateDialog
+import com.purrs.app.ui.screens.AuthScreen
 import com.purrs.app.ui.screens.ChatScreen
 import com.purrs.app.ui.screens.GateScreen
 import com.purrs.app.ui.screens.WelcomeScreen
@@ -65,6 +66,15 @@ class MainActivity : ComponentActivity() {
                     if (state.showWelcome) {
                         WelcomeScreen(
                             onContinue = viewModel::completeWelcome,
+                        )
+                    } else if (!state.isFeedSignedIn) {
+                        AuthScreen(
+                            state = state,
+                            onCheckHandleAvailable = viewModel::checkFeedHandleAvailable,
+                            onLogin = viewModel::loginFeedUser,
+                            onRegister = viewModel::registerFeedUser,
+                            onResetPin = viewModel::resetFeedPin,
+                            onClearFeedback = viewModel::clearAuthFeedback,
                         )
                     } else {
                         GateScreen(
@@ -168,6 +178,7 @@ class MainActivity : ComponentActivity() {
                         onRemoveGroupMember = viewModel::removeGroupMember,
                         onDeleteGroup = viewModel::deleteCurrentGroup,
                         onExitGroup = viewModel::exitCurrentGroup,
+                        onSignOut = viewModel::signOutFeedAccount,
                         onLogout = viewModel::logout,
                         onPanicExit = viewModel::panicExit,
                         onShowToast = viewModel::showToast,

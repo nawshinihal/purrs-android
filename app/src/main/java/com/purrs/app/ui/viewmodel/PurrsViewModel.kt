@@ -26,6 +26,7 @@ import com.purrs.app.data.ActiveSession
 import com.purrs.app.data.ChatMessage
 import com.purrs.app.data.CloudStorageUsage
 import com.purrs.app.data.ExperienceMode
+import com.purrs.app.data.FeedUser
 import com.purrs.app.data.GameStateData
 import com.purrs.app.data.GroupMember
 import com.purrs.app.data.MediaExpiredException
@@ -96,6 +97,13 @@ sealed interface MediaSaveState {
 data class PurrsUiState(
     val isAuthenticated: Boolean = false,
     val showWelcome: Boolean = false,
+    // Feed profile auth state (@handle + 6-digit PIN)
+    val isFeedSignedIn: Boolean = false,
+    val feedUser: FeedUser? = null,
+    val isAuthLoading: Boolean = false,
+    val authError: String? = null,
+    val authSuccessMessage: String? = null,
+    val authResetSuccessNonce: Int = 0,
     // Gate state
     val secretCodeInput: String = "",
     val displayNameInput: String = "",
@@ -235,8 +243,11 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val initialPrefs = try { sessionStore.loadPreferences() } catch (_: Throwable) { UserPreferences() }
     private val initialSavedRooms = try { sessionStore.loadSavedRooms() } catch (_: Throwable) { emptyList() }
     private val initialUnreadCounts = try { sessionStore.loadRoomUnreadCounts() } catch (_: Throwable) { emptyMap() }
+    private val initialFeedToken = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+    private val initialFeedUser = try { sessionStore.loadFeedUser() } catch (_: Throwable) { null }
+    private val initialFeedSignedIn = !initialFeedToken.isNullOrBlank() && initialFeedUser != null
     private val initialShowWelcome = try {
-        !sessionStore.hasSeenWelcome() && sessionStore.loadSession() == null
+        !sessionStore.hasSeenWelcome() && sessionStore.loadSession() == null && !initialFeedSignedIn
     } catch (_: Throwable) {
         false
     }
@@ -250,6 +261,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         PurrsUiState(
             showWelcome = initialShowWelcome,
+            isFeedSignedIn = initialFeedSignedIn,
+            feedUser = if (initialFeedSignedIn) initialFeedUser else null,
             deviceUserId = deviceId,
             preferences = initialPrefs,
             savedRooms = initialSavedRooms,
@@ -295,20 +308,214 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
     private var lastOtherRoomsUnreadCheckAtMs: Long = 0L
 
     init {
+        if (initialFeedSignedIn) {
+            try {
+                apiClient.setAuthToken(initialFeedToken)
+                socketClient.setAuthToken(initialFeedToken)
+            } catch (_: Throwable) {
+                // Safe startup guard
+            }
+        }
         try {
             observeSocketEvents()
         } catch (_: Throwable) {
             // Safe startup guard
         }
-        try {
-            tryAutoResumeSession()
-        } catch (_: Throwable) {
-            // Safe startup guard
+        if (initialFeedSignedIn) {
+            try {
+                tryAutoResumeSession()
+            } catch (_: Throwable) {
+                // Safe startup guard
+            }
         }
         try {
             checkForUpdates(manual = false)
         } catch (_: Throwable) {
             // Safe startup guard
+        }
+    }
+
+    // ---------- Feed Profile Auth (@handle + 6-digit PIN) ----------
+
+    fun clearAuthFeedback() {
+        _uiState.update { it.copy(authError = null, authSuccessMessage = null) }
+    }
+
+    suspend fun checkFeedHandleAvailable(handle: String): Boolean? = try {
+        apiClient.checkHandleAvailable(handle)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun loginFeedUser(handle: String, pin: String) {
+        val cleanHandle = handle.trim().removePrefix("@")
+        val cleanPin = pin.trim()
+        if (cleanHandle.isEmpty() || cleanPin.length != 6) {
+            _uiState.update { it.copy(authError = "Enter a valid @handle and 6-digit PIN.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true, authError = null, authSuccessMessage = null) }
+            try {
+                val result = apiClient.loginFeedUser(cleanHandle, cleanPin)
+                sessionStore.saveFeedSession(result.token, result.user)
+                apiClient.setAuthToken(result.token)
+                socketClient.setAuthToken(result.token)
+                _uiState.update { state ->
+                    state.copy(
+                        isAuthLoading = false,
+                        isFeedSignedIn = true,
+                        feedUser = result.user,
+                        authError = null,
+                        authSuccessMessage = null,
+                        displayNameInput = state.displayNameInput.ifBlank { result.user.displayName },
+                    )
+                }
+                tryAutoResumeSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = t.message ?: "Unable to sign in.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun registerFeedUser(
+        handle: String,
+        displayName: String,
+        pin: String,
+        recoveryPhone: String,
+    ) {
+        val cleanHandle = handle.trim().removePrefix("@")
+        val cleanName = displayName.trim()
+        val cleanPin = pin.trim()
+        val cleanPhone = recoveryPhone.trim()
+        if (cleanHandle.isEmpty() || cleanName.isEmpty() || cleanPin.length != 6 || cleanPhone.isEmpty()) {
+            _uiState.update { it.copy(authError = "Please complete all required fields.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true, authError = null, authSuccessMessage = null) }
+            try {
+                val result = apiClient.registerFeedUser(
+                    handle = cleanHandle,
+                    displayName = cleanName,
+                    pin = cleanPin,
+                    recoveryPhone = cleanPhone,
+                )
+                sessionStore.saveFeedSession(result.token, result.user)
+                apiClient.setAuthToken(result.token)
+                socketClient.setAuthToken(result.token)
+                _uiState.update { state ->
+                    state.copy(
+                        isAuthLoading = false,
+                        isFeedSignedIn = true,
+                        feedUser = result.user,
+                        authError = null,
+                        authSuccessMessage = null,
+                        displayNameInput = state.displayNameInput.ifBlank { result.user.displayName },
+                    )
+                }
+                tryAutoResumeSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = t.message ?: "Unable to create account.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetFeedPin(
+        handle: String,
+        recoveryPhone: String,
+        newPin: String,
+    ) {
+        val cleanHandle = handle.trim().removePrefix("@")
+        val cleanPhone = recoveryPhone.trim()
+        val cleanPin = newPin.trim()
+        if (cleanHandle.isEmpty() || cleanPhone.isEmpty() || cleanPin.length != 6) {
+            _uiState.update { it.copy(authError = "Enter @handle, recovery phone, and new 6-digit PIN.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAuthLoading = true, authError = null, authSuccessMessage = null) }
+            try {
+                apiClient.resetFeedPin(
+                    handle = cleanHandle,
+                    recoveryPhone = cleanPhone,
+                    newPin = cleanPin,
+                )
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = null,
+                        authSuccessMessage = "PIN updated. You can sign in now.",
+                        authResetSuccessNonce = it.authResetSuccessNonce + 1,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isAuthLoading = false,
+                        authError = t.message ?: "Unable to reset PIN.",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Clears the Feed @handle session and returns to AuthScreen WITHOUT deleting saved room codes.
+     */
+    fun signOutFeedAccount() {
+        syncJob?.cancel()
+        otherRoomsUnreadPollJob?.cancel()
+        otherRoomsUnreadRefreshJob?.cancel()
+        setLocalTyping(false)
+        cancelVoiceRecording()
+        voicePlayer.stop()
+        socketClient.disconnect()
+        clearUnreadNotifications()
+
+        sessionStore.clearFeedSession()
+        apiClient.setAuthToken(null)
+        socketClient.setAuthToken(null)
+
+        isAwaitingCandidateJoin = false
+        evictingRoomHash = null
+        activeSession = null
+        hasCompletedInitialJoin = false
+        pinnedNoteToMessageId.clear()
+        pendingConnectErrorJob?.cancel()
+        pendingTextQueue.clear()
+        isFlushingTextQueue = false
+
+        _uiState.update {
+            PurrsUiState(
+                showWelcome = false,
+                isFeedSignedIn = false,
+                feedUser = null,
+                deviceUserId = deviceId,
+                preferences = it.preferences,
+                savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
+                unreadRoomCounts = runCatching { sessionStore.loadRoomUnreadCounts() }.getOrDefault(emptyMap()),
+                updateState = it.updateState,
+                showUpdateDialog = it.showUpdateDialog,
+            )
         }
     }
 
@@ -1653,6 +1860,8 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             PurrsUiState(
                 showWelcome = false,
+                isFeedSignedIn = it.isFeedSignedIn,
+                feedUser = it.feedUser,
                 deviceUserId = deviceId,
                 preferences = it.preferences,
                 savedRooms = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList()),
