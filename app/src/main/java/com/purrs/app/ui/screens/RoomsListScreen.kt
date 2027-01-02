@@ -1,9 +1,11 @@
 package com.purrs.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,12 +31,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,7 +74,7 @@ import com.purrs.app.ui.components.JoinGroupDialog
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.PurrsUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun RoomsListScreen(
     state: PurrsUiState,
@@ -77,6 +82,7 @@ fun RoomsListScreen(
     onOpenSavedRoom: (SavedRoom) -> Unit,
     onUnlockSyncedRoom: (MyRoomSummary, String) -> Unit,
     onClearUnlockRoomError: () -> Unit,
+    onLeaveSyncedRoom: (MyRoomSummary) -> Unit,
     onOpenByCode: () -> Unit,
     onCreateGroup: (groupName: String, secretCode: String, displayName: String) -> Unit,
     onJoinGroup: (secretCode: String, displayName: String) -> Unit,
@@ -92,6 +98,7 @@ fun RoomsListScreen(
     var showJoinGroupDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var roomToUnlock by remember { mutableStateOf<MyRoomSummary?>(null) }
+    var roomToLeave by remember { mutableStateOf<MyRoomSummary?>(null) }
 
     LaunchedEffect(Unit) {
         onRefreshRooms()
@@ -338,6 +345,9 @@ fun RoomsListScreen(
                                     roomToUnlock = room
                                 }
                             },
+                            onRequestLeave = {
+                                roomToLeave = room
+                            },
                         )
                     }
                 }
@@ -396,6 +406,18 @@ fun RoomsListScreen(
         )
     }
 
+    val pendingLeave = roomToLeave
+    if (pendingLeave != null) {
+        LeaveRoomConfirmDialog(
+            room = pendingLeave,
+            onDismiss = { roomToLeave = null },
+            onConfirm = {
+                roomToLeave = null
+                onLeaveSyncedRoom(pendingLeave)
+            },
+        )
+    }
+
     if (showSignOutConfirm) {
         SignOutConfirmDialog(
             handle = handle,
@@ -443,6 +465,7 @@ private fun RoomsActionButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SyncedRoomCard(
     room: MyRoomSummary,
@@ -450,8 +473,10 @@ private fun SyncedRoomCard(
     unreadCount: Int,
     isComfort: Boolean,
     onClick: () -> Unit,
+    onRequestLeave: () -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    var menuExpanded by remember { mutableStateOf(false) }
     val title = if (room.isGroup) {
         room.groupName.ifBlank { savedMatch?.groupName.orEmpty().ifBlank { "Group" } }
     } else {
@@ -468,8 +493,11 @@ private fun SyncedRoomCard(
             .clip(RoundedCornerShape(12.dp))
             .background(colors.surface)
             .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = if (isComfort) 14.dp else 12.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { menuExpanded = true },
+            )
+            .padding(start = 14.dp, end = 6.dp, top = if (isComfort) 14.dp else 12.dp, bottom = if (isComfort) 14.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -569,6 +597,43 @@ private fun SyncedRoomCard(
                 tint = colors.textMuted,
                 modifier = Modifier.size(16.dp),
             )
+        }
+
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Room options",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = colors.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                border = BorderStroke(1.dp, colors.borderStrong),
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (room.isGroup) "Leave group" else "Remove chat",
+                            color = colors.error,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onRequestLeave()
+                    },
+                )
+            }
         }
     }
 }
@@ -734,6 +799,81 @@ private fun UnlockSyncedRoomDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeaveRoomConfirmDialog(
+    room: MyRoomSummary,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = PurrsThemeTokens.colors
+    val title = if (room.isGroup) "Leave this group?" else "Remove this chat from your list?"
+    val body = if (room.isGroup) {
+        "You will leave this group and remove it from your synced rooms list."
+    } else {
+        "This removes the chat from your list on this device and your account."
+    }
+    val actionLabel = if (room.isGroup) "Leave group" else "Remove chat"
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surface)
+                .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                color = colors.text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = body,
+                color = colors.textMuted,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.textMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Button(
+                    onClick = onConfirm,
+                    shape = RoundedCornerShape(10.dp),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.error,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

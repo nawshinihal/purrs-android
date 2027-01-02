@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                             onOpenSavedRoom = viewModel::switchToSavedRoom,
                             onUnlockSyncedRoom = viewModel::unlockMyRoom,
                             onClearUnlockRoomError = viewModel::clearUnlockMyRoomError,
+                            onLeaveSyncedRoom = viewModel::leaveMyRoom,
                             onOpenByCode = viewModel::openGateScreenFromRooms,
                             onCreateGroup = viewModel::createGroupRoom,
                             onJoinGroup = viewModel::joinGroupRoom,

@@ -543,6 +543,68 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(unlockMyRoomError = null) }
     }
 
+    fun leaveMyRoom(room: MyRoomSummary) {
+        val token = try { sessionStore.loadFeedToken() } catch (_: Throwable) { null }
+        if (token.isNullOrBlank()) {
+            _uiState.update { it.copy(myRoomsError = "Please sign in again.") }
+            return
+        }
+        val targetCode = room.roomCode.ifBlank { room.codeHash }.trim()
+        if (targetCode.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMyRooms = true, myRoomsError = null) }
+            try {
+                apiClient.leaveRoom(token, targetCode)
+                withContext(Dispatchers.IO) {
+                    if (room.codeHash.isNotBlank()) {
+                        runCatching { sessionStore.removeSavedRoom(room.codeHash) }
+                    }
+                    if (room.roomCode.isNotBlank() && !room.roomCode.equals(room.codeHash, ignoreCase = true)) {
+                        runCatching { sessionStore.removeSavedRoom(room.roomCode) }
+                    }
+                    val currentSaved = runCatching { sessionStore.loadSession() }.getOrNull()
+                    if (currentSaved != null &&
+                        (currentSaved.roomHash.equals(room.codeHash, ignoreCase = true) ||
+                            currentSaved.roomHash.equals(room.roomCode, ignoreCase = true))
+                    ) {
+                        runCatching { sessionStore.clearSession() }
+                    }
+                }
+                if (room.codeHash.isNotBlank()) {
+                    clearRoomUnread(room.codeHash)
+                }
+                val refreshedSaved = runCatching { sessionStore.loadSavedRooms() }.getOrDefault(emptyList())
+                _uiState.update { state ->
+                    state.copy(
+                        myRooms = state.myRooms.filterNot {
+                            it.codeHash.equals(room.codeHash, ignoreCase = true) ||
+                                (it.roomCode.isNotBlank() && it.roomCode.equals(targetCode, ignoreCase = true))
+                        },
+                        savedRooms = refreshedSaved,
+                        unreadRoomCounts = state.unreadRoomCounts - room.codeHash,
+                        isLoadingMyRooms = false,
+                        myRoomsError = null,
+                    )
+                }
+                fetchMyRooms()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingMyRooms = false,
+                        myRoomsError = t.message ?: if (room.isGroup) {
+                            "Unable to leave group."
+                        } else {
+                            "Unable to remove chat."
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     fun unlockMyRoom(room: MyRoomSummary, secretCode: String) {
         val cleanCode = secretCode.trim()
         if (cleanCode.isEmpty()) {
