@@ -53,5 +53,6 @@ Branch: `main` (clean working tree, synced with `origin/main`)
 ### Remaining / Unverified items
 
 - **Task 3 (`AuthScreen` + wiring complete):** Added flat, matte `AuthScreen.kt` (Login, Register with debounced handle availability check, Reset PIN), startup `feedToken`/`feedUser` restore in `PurrsViewModel.kt`, root routing in `MainActivity.kt`, and `"Sign out"` in `SettingsDialog.kt` (clears Feed session without deleting saved room codes).
+- **VerifyError fix (`ChatScreenKt`):** Removed the `= {}` default parameter on `ChatScreen.onSignOut` (`ChatScreen.kt:249`, 76 params) and the 5 unused default values on `SettingsDrawer` (`SettingsDialog.kt:170-182`, 45 params) so both composables have 0 default parameters and emit no `$default` bitmasks. Both call sites (`MainActivity.kt:90` and `ChatScreen.kt:898`) already pass all arguments explicitly.
 - **Local build blocker:** `./gradlew assembleDebug` cannot run in this environment because `JAVA_HOME` / `java` and Android SDK are not installed here.
 - **Missing live logs:** Railway startup/request logs for `2chonk` (`cca8413`) and device logcat are still needed to verify live runtime behavior end-to-end.

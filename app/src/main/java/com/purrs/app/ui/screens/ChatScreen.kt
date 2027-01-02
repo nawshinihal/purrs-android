@@ -246,7 +246,7 @@ fun ChatScreen(
     onRemoveGroupMember: (GroupMember) -> Unit,
     onDeleteGroup: () -> Unit,
     onExitGroup: () -> Unit,
-    onSignOut: () -> Unit = {},
+    onSignOut: () -> Unit,
     onLogout: () -> Unit,
     onPanicExit: () -> Unit,
     onShowToast: (String) -> Unit,
