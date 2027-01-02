@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
@@ -68,9 +71,12 @@ import coil.request.ImageRequest
 import com.purrs.app.BuildConfig
 import com.purrs.app.data.FeedPost
 import com.purrs.app.data.PurrsApiClient
+import com.purrs.app.media.ContentCheckResult
+import com.purrs.app.media.HumanContentChecker
 import com.purrs.app.ui.components.FlatChipButton
 import com.purrs.app.ui.theme.PurrsThemeTokens
 import com.purrs.app.ui.viewmodel.PurrsUiState
+import kotlinx.coroutines.CancellationException
 
 private val PET_FEED_REACTIONS = listOf(
     "support" to "🐾",
@@ -531,14 +537,39 @@ private fun CreatePetPostDialog(
     onSubmit: (imageUri: Uri, caption: String) -> Unit,
 ) {
     val colors = PurrsThemeTokens.colors
+    val context = LocalContext.current
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
     var caption by remember { mutableStateOf("") }
     var hasSubmitted by remember { mutableStateOf(false) }
+    var isAnalyzing by remember { mutableStateOf(false) }
+    var analysisResult by remember { mutableStateOf<ContentCheckResult?>(null) }
     val initialSuccessNonce = remember { successNonce }
 
     LaunchedEffect(successNonce) {
         if (hasSubmitted && successNonce > initialSuccessNonce) {
             onSuccess()
+        }
+    }
+
+    LaunchedEffect(pickedUri) {
+        val uri = pickedUri
+        if (uri == null) {
+            isAnalyzing = false
+            analysisResult = null
+            return@LaunchedEffect
+        }
+        isAnalyzing = true
+        analysisResult = null
+        val result = try {
+            HumanContentChecker.analyzeImage(context, uri)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            ContentCheckResult(allowed = false, reason = t.message ?: "Unable to analyze photo.")
+        }
+        if (pickedUri == uri) {
+            isAnalyzing = false
+            analysisResult = result
         }
     }
 
@@ -550,7 +581,8 @@ private fun CreatePetPostDialog(
         }
     }
 
-    val canSubmit = !isPosting && pickedUri != null
+    val effectiveError = errorMessage ?: analysisResult?.takeIf { !it.allowed }?.reason
+    val canSubmit = !isPosting && !isAnalyzing && pickedUri != null && (analysisResult?.allowed == true)
 
     Dialog(onDismissRequest = { if (!isPosting) onDismiss() }) {
         Column(
@@ -559,6 +591,7 @@ private fun CreatePetPostDialog(
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.surface)
                 .border(BorderStroke(1.dp, colors.borderStrong), RoundedCornerShape(14.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -631,6 +664,111 @@ private fun CreatePetPostDialog(
                 }
             }
 
+            // Cover/printed face exception subtle note
+            val checked = analysisResult
+            if (checked != null && checked.allowed && checked.coverFaceOverride) {
+                Text(
+                    text = "Allowed · detected printed/cover face",
+                    color = colors.textMuted,
+                    fontSize = 11.5.sp,
+                )
+            }
+
+            // Auto-suggested #tag chips from ML Kit Image Labeling
+            if (checked != null && checked.allowed && checked.suggestedTags.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Suggested tags",
+                        color = colors.textMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(checked.suggestedTags, key = { it }) { tag ->
+                            val hashTag = "#$tag"
+                            val isApplied = caption.contains(hashTag, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isApplied) colors.surfaceSubtle else colors.bg)
+                                    .border(
+                                        BorderStroke(1.dp, if (isApplied) colors.accent else colors.border),
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .clickable(enabled = !isPosting) {
+                                        caption = if (isApplied) {
+                                            caption.replace(Regex("(?i)\\s*#${Regex.escape(tag)}\\b"), "").trim()
+                                        } else {
+                                            if (caption.isBlank()) hashTag else "${caption.trim()} $hashTag"
+                                        }.take(300)
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = hashTag,
+                                    color = if (isApplied) colors.text else colors.textMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isApplied) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // OCR detected text preview + append button
+            val ocrSnippet = checked?.takeIf { it.allowed }?.extractedText
+            if (!ocrSnippet.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.bg)
+                        .border(BorderStroke(1.dp, colors.border), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Detected text",
+                            color = colors.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = ocrSnippet,
+                            color = colors.text,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "+ Append",
+                        color = colors.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isPosting) {
+                                caption = if (caption.isBlank()) {
+                                    ocrSnippet
+                                } else {
+                                    "${caption.trim()}\n$ocrSnippet"
+                                }.take(300)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -661,7 +799,8 @@ private fun CreatePetPostDialog(
                 )
             }
 
-            if (!statusMessage.isNullOrBlank()) {
+            val activeStatus = statusMessage ?: if (isAnalyzing) "Analyzing photo on-device…" else null
+            if (!activeStatus.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -672,14 +811,14 @@ private fun CreatePetPostDialog(
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = statusMessage,
+                        text = activeStatus,
                         color = colors.textMuted,
                         fontSize = 12.5.sp,
                     )
                 }
             }
 
-            if (!errorMessage.isNullOrBlank()) {
+            if (!effectiveError.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -689,7 +828,7 @@ private fun CreatePetPostDialog(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = errorMessage,
+                        text = effectiveError,
                         color = colors.error,
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
