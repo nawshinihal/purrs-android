@@ -22,7 +22,7 @@ sealed interface HumanCheckResult {
 }
 
 /**
- * Lightweight on-device ML Kit validator for the non-humans-only Pet Feed.
+ * Lightweight on-device ML Kit validator for the non-humans-only Feed.
  * Runs lazily only when the user submits a photo (zero cold-start work).
  * Fails closed: rejects any image where a human face or confident human pose is detected,
  * or if the on-device check cannot run.
@@ -62,7 +62,7 @@ object HumanContentChecker {
             val faces = faceDetector.process(inputImage).awaitResult()
             if (faces.isNotEmpty()) {
                 return@withContext HumanCheckResult.HumanDetected(
-                    "Human face detected. Pet Feed is for pets & non-humans only."
+                    "Humans aren't allowed in this feed. Please pick a photo without people."
                 )
             }
         } catch (e: CancellationException) {
@@ -94,7 +94,7 @@ object HumanContentChecker {
             }
             if (confidentLandmarks >= MIN_POSE_LANDMARKS_FOR_HUMAN) {
                 return@withContext HumanCheckResult.HumanDetected(
-                    "Human figure detected. Pet Feed is for pets & non-humans only."
+                    "Humans aren't allowed in this feed. Please pick a photo without people."
                 )
             }
         } catch (e: CancellationException) {

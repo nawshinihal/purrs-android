@@ -713,7 +713,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isLoadingFeed = false,
-                        feedError = t.message ?: "Unable to load Pet Feed.",
+                        feedError = t.message ?: "Unable to load Feed.",
                     )
                 }
             }
@@ -787,7 +787,7 @@ class PurrsViewModel(application: Application) : AndroidViewModel(application) {
                         feedPostSuccessNonce = state.feedPostSuccessNonce + 1,
                     )
                 }
-                showToast("Posted to Pet Feed")
+                showToast("Posted to Feed")
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {

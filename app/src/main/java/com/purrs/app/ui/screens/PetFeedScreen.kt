@@ -132,7 +132,7 @@ fun PetFeedScreen(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "Pet Feed",
+                        text = "Feed",
                         color = colors.text,
                         fontSize = if (isComfort) 20.sp else 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -140,7 +140,7 @@ fun PetFeedScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Pets & non-humans only",
+                        text = "No humans · pets, tech, cars & more",
                         color = colors.textMuted,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -260,13 +260,13 @@ fun PetFeedScreen(
                             modifier = Modifier.size(28.dp),
                         )
                         Text(
-                            text = "No pet posts yet",
+                            text = "No posts yet",
                             color = colors.text,
                             fontSize = if (isComfort) 17.sp else 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Tap + Post to share a photo of your pet. On-device ML Kit checks every photo to keep this feed human-free.",
+                            text = "Share anything except humans — pets, tech, gadgets, writings, cars, plants, and more.",
                             color = colors.textMuted,
                             fontSize = if (isComfort) 14.sp else 13.sp,
                             lineHeight = 19.sp,
@@ -462,7 +462,7 @@ private fun PetFeedPostCard(
             }
             AsyncImage(
                 model = request,
-                contentDescription = post.caption.ifBlank { "Pet photo" },
+                contentDescription = post.caption.ifBlank { "Feed photo" },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -563,13 +563,13 @@ private fun CreatePetPostDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "New Pet Post",
+                text = "New Post",
                 color = colors.text,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Photos are checked on-device with ML Kit before upload. Images containing humans are rejected.",
+                text = "Pets, tech, gadgets, writings, cars, plants & more. Photos are checked on-device with ML Kit — no humans allowed.",
                 color = colors.textMuted,
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp,
@@ -592,7 +592,7 @@ private fun CreatePetPostDialog(
                 ) {
                     AsyncImage(
                         model = selected,
-                        contentDescription = "Selected pet photo",
+                        contentDescription = "Selected photo",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -623,7 +623,7 @@ private fun CreatePetPostDialog(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Choose pet photo",
+                        text = "Choose photo",
                         color = colors.text,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,

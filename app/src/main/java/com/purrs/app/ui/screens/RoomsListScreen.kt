@@ -180,7 +180,7 @@ fun RoomsListScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Pets,
-                        contentDescription = "Pet Feed",
+                        contentDescription = "Feed",
                         tint = colors.text,
                         modifier = Modifier.size(20.dp),
                     )
